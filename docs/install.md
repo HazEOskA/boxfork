@@ -928,7 +928,9 @@ Nothing ran on a cloud cluster or on a node with a GPU.
 - Pause and resume. The API gives the error `unsupported`.
 - A terminal session and a port bridge before Kubernetes 1.30. The API gives the error `unsupported`.
   From 1.30 they work, through the exec of the API server. The chart's exec policy needs 1.30 too: on an older cluster, install with `--set execPolicy.enabled=false`.
-- A terminal session and a port bridge through a control service. The control service gives the error `unsupported`.
+- A terminal session and a port bridge through a control service to an API service of 0.4.1 or earlier. The control service gives the error `unsupported`.
+  Upgrade the chart: an API service of a later release takes them through a control service as a daemon does.
+  No run of this section carried a session through a control service to a cluster.
 - A port bridge or a terminal in a sandbox from a pod made before the upgrade to this release: the error is `helper_too_old`. Create the sandbox again.
 - A cut of a port bridge through `kubectl port-forward`. The reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
   Reach the API service through a NodePort, a load balancer or an ingress that passes an upgrade.

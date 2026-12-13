@@ -15,18 +15,21 @@ The page [clusters.md](../clusters.md) tells a user how to set it up. The page [
 - The SQLite file records the clusters and the cluster of each sandbox, snapshot and pool. The first cluster that has an id in the file keeps it.
 - The router places a create with `place` and sends each other request to the cluster of its object. A list goes to each cluster at the same time.
 - If a cluster has no idle connection, a request waits for a maximum of `--wait`, 30 seconds by default, and then gets `cluster_unavailable`.
+- A port bridge and a terminal session go through the control service too. Each one holds one connection of the cluster of its sandbox while it is open.
+- The control service passes on the end of a session as it came. Only a session that ended on its own ends in the ordinary way. Each other end is a reset, or a frame with the reason.
 
 ## The parts
 
 | Part | Source | Function |
 |---|---|---|
 | Join, the half of the daemon | [internal/join/dial.go](../../internal/join/dial.go) | `Serve` keeps idle connections open to the control service and serves one request on each. |
-| Join, the half of the control service | [internal/join/hub.go](../../internal/join/hub.go) | `Hub` takes the connections of the daemons. `Hub.Transport` gives an `http.RoundTripper` that sends each request on one of them. |
+| Join, the half of the control service | [internal/join/hub.go](../../internal/join/hub.go) | `Hub` takes the connections of the daemons. `Hub.Transport` gives an `http.RoundTripper` that sends each request on one of them. `Hub.Take` gives one of them, with its `Hello`, for a session. |
 | The protocol | [internal/join/join.go](../../internal/join/join.go) | `Hello`, `GPU`, the name rules and the label rules. |
 | The join flags | [internal/join/flags.go](../../internal/join/flags.go) | `AddFlags` and `Flags.Config` for `boxfork serve` and `boxfork-testserver`. |
 | The SQLite file | [control/internal/store/store.go](../../control/internal/store/store.go) | `Store`: the clusters and the cluster of each object. |
 | The selection of a cluster | [control/internal/router/place.go](../../control/internal/router/place.go) | `place`: the clusters that can take a new object, in sequence. |
 | The HTTP API of the control service | [control/internal/router/router.go](../../control/internal/router/router.go), [tools.go](../../control/internal/router/tools.go) | `Server.Handler`: each route of the API. |
+| Port bridges and terminal sessions | [control/internal/router/stream.go](../../control/internal/router/stream.go) | `openSession` carries a session on one connection of a cluster. `Server.Close` ends each session when the service stops. |
 | The binary | [control/cmd/boxfork-control/main.go](../../control/cmd/boxfork-control/main.go) | `serve`, `token`, `forget`, `version`. |
 
 The package `internal/join` uses only the standard library, so the daemon stays without dependencies.
@@ -37,6 +40,7 @@ It also imports packages of `boxfork/internal`. Go permits this, because `boxfor
 
 A daemon that joins opens connections to the control service. It does not listen for the control service.
 Each connection carries exactly one request and its answer. Then the two ends close it.
+The code calls such a connection a tunnel, and `GET /v1/clusters` counts them in the field `tunnels`.
 
 ```mermaid
 sequenceDiagram
@@ -74,8 +78,10 @@ The `Hello` has these fields:
 | `labels` | The labels of the cluster. A key has 1 to 63 of `A-Z a-z 0-9 . / - _`. A value has 0 to 63 of `A-Z a-z 0-9 . - _`. |
 | `version` | The version of the daemon. |
 | `gpus` | Each GPU: `name`, `memory_mb`, and `free`. A GPU is free if no sandbox holds it and the GPU allocator does not mark it busy or missing. |
+| `sessions` | `true` when the daemon carries a port bridge and a terminal session on a tunnel with the ends of a direct connection. A daemon or an API service of 0.4.1 or earlier does not send the field. See [A cluster of an earlier release](#a-cluster-of-an-earlier-release). |
 
 The daemon reads the GPUs again only if its last read is older than 5 seconds. Each new connection thus does not ask the GPU allocator.
+The hub keeps the `Hello` of each connection with that connection. `Hub.Take` gives it to the router with the connection.
 
 The control service answers in one of these ways:
 
@@ -250,6 +256,145 @@ The router does not do a tool call itself. It sends the call to a daemon, which 
 
 The router records the `created` and `removed` sandboxes of each result, and the `snapshot_id` of `sandbox_snapshot`.
 
+## Port bridges and terminal sessions
+
+A port bridge and a terminal session are upgraded connections that stay open as long as the client needs them.
+The control service carries each of them on one tunnel of the cluster of the sandbox, and that tunnel carries nothing else.
+`openSession` in [control/internal/router/stream.go](../../control/internal/router/stream.go) does the work.
+The clients do not change. The CLI, the two SDKs and the Go client open a session on a control service as on a daemon.
+Decision 37 in [decisions.md](../decisions.md) gives the reasons.
+
+### How a session travels
+
+1. The client sends `POST /v1/sandboxes/{id}/ports/{port}` or `POST /v1/sandboxes/{id}/shell` with the key of the control service.
+2. The control service reads the body, a maximum of 8 MiB.
+3. `admit` takes a place of `--max-sessions`. At the limit, the answer is 429 `limit_reached`.
+4. `owner` finds the cluster of the sandbox, with the rules of [One cluster for each id](#one-cluster-for-each-id).
+5. `Hub.Take` takes an idle tunnel of that cluster. It waits for one as a request does.
+6. If the `Hello` of that tunnel does not have `sessions`, the answer is 501 `unsupported`.
+7. The control service sets a linger of 0 on the tunnel, and writes the request on it.
+8. It reads the answer of the daemon. An answer that is not 101 goes to the client.
+9. On 101, the control service takes over the connection of the client and sets a linger of 0 on it.
+10. It writes its own 101 to the client, with only the headers `Upgrade` and `Connection`.
+11. `splice` copies the bytes in both directions until both directions end.
+
+The daemon opens a new idle tunnel at once, as it does for each request.
+Thus no machine opens a port for a session, and an open session holds up no other call.
+The cost is one tunnel, one connection of the client and three goroutines in the control service for each open session.
+`GET /v1/clusters` gives the field `sessions` for each cluster: the sessions that the control service carries to it now.
+Each of them holds one of the tunnels that `tunnels` counts.
+
+### What the daemon gets
+
+The control service writes a new request on the tunnel. It has only these parts:
+
+- `Connection: Upgrade` and the `Upgrade` of the route, if the client asked for the upgrade. Without them the daemon answers 400 `upgrade_required`.
+- `Content-Type`, if the client gave one, and `Content-Length`.
+- `User-Agent: boxfork-control/<version>`.
+- The body of the client.
+
+Thus the key of the control service and each other header of the client stay in the control service.
+A header of the 101 of the daemon does not go to the client either.
+
+The control service gives the client each answer of the daemon before the upgrade, with its status, its body, `Content-Type` and `Retry-After`:
+
+| Answer of the daemon | Cause |
+|---|---|
+| 502 `port_closed` | Nothing in the sandbox listens on the port. |
+| 409 `helper_too_old` | The sandbox carries a helper of a build before the route. |
+| 429 `limit_reached` | The sandbox has `--max-sessions` of its daemon open. The answer has `Retry-After`. |
+| 400 `upgrade_required` | The request of the client did not ask for the upgrade. |
+| 404 `sandbox_not_found` | The sandbox is gone. The control service also forgets its record. |
+| 503 `daemon_stopping` | The daemon stops. |
+
+### The ends of a port bridge
+
+A bridge carries raw bytes, so the way that it ends is the whole of what the daemon can say after the upgrade.
+An ordinary end is the end that the program in the sandbox made, and each other end is a reset. Decision 26 gives the rule.
+The control service passes on each end as it came:
+
+| What ends | What the client gets | What the daemon gets |
+|---|---|---|
+| The daemon ends the tunnel in the ordinary way: it ends its write half, or over TLS it sends the goodbye of TLS. | An ordinary end, after the last byte. The control service then reads what the client still sends, until the client closes or 10 seconds pass, as a daemon does. | What the client still sends, which it reads away. Then the control service closes the tunnel in the ordinary way. |
+| Each other end of the tunnel: a reset, a break, or a daemon or API service that was killed. | A reset. | A reset, if its process still runs. |
+| The client ends its write half. | The bridge stays open, and the answer of the program still comes. | The end of the input of the program, which can still answer. |
+| The connection of the client breaks. | The client is gone. | A reset. The daemon reads a client that is gone, and ends the helper with the hangup. |
+| The control service is killed. | A reset. | A reset. The daemon ends the helper with the hangup at once. |
+| The control service stops with `SIGTERM`. | A reset. | A reset, as for a kill. |
+
+The system gives the reset of a connection to the first call after it, a read or a write. The calls after that read an ordinary end.
+Thus a failed write to the tunnel makes the end of the tunnel a cut, also when the read after it gets an ordinary end.
+A daemon that ended the bridge in the ordinary way still reads what the client sends, so no write fails before such an end.
+
+### The ends of a terminal session
+
+A terminal session carries frames, and its last frame says how it ended.
+The control service passes whole frames of the daemon, each a maximum of 1 MiB (`api.MaxShellFrame`).
+Thus it can add a frame of its own where the tunnel breaks:
+
+- After the last frame of the daemon, an exit frame or a cut frame, the client gets an ordinary end.
+- If the tunnel ends before the last frame, the control service resets the tunnel and sends a cut frame to the client.
+  The reason is `the connection between the control service and the cluster <name> ended before the session did (<error>); the program of the session was ended`.
+  The daemon reads a client that is gone, and it ends the program with the hangup.
+- A client whose connection breaks gets nothing more. The daemon gets a reset of the tunnel, and it ends the program with the hangup.
+- A control service that is killed resets both connections. The client reads a session without an exit frame, which is a cut.
+
+### Why each side sets a linger of 0
+
+The system closes the sockets of a process that is killed, and such a close is an ordinary end of the stream.
+A bridge then looks as if the program in the sandbox closed its side.
+So each side sets a linger of 0 on each connection of a bridge from the start.
+A close with that linger is a reset, also the close that the system does for a process that is gone.
+
+- The daemon and the API service set it on the connection of each bridge right after the upgrade. See `port` in [internal/api/ports.go](../../internal/api/ports.go).
+- The control service sets it on the tunnel before it writes the request, and on the connection of the client before it writes the 101.
+- Each side puts an ordinary close back only before the ordinary end of the session.
+
+A daemon, an API service or a control service that is killed thus resets each bridge that it carries, also on a direct connection.
+A crash of a machine sends nothing at all.
+The daemon and the control service put TCP keep-alive on their connections, and it finds that the peer is gone. The read then fails as a cut.
+
+The tunnel gives the connection under it with `NetConn`, as `tls.Conn` does. `api.Under` and `api.CloseWrite` use it.
+Thus the end of a write half and a reset reach the socket under TLS and under the wrappers of the join.
+
+### When the control service stops
+
+On `SIGTERM`, `serve` in [control/cmd/boxfork-control/main.go](../../control/cmd/boxfork-control/main.go) calls `Server.Close` before it shuts the HTTP server down.
+The HTTP server does not see a connection that it handed over, so `Close` ends each session as a daemon that stops does:
+
+- Each terminal session gets a cut frame with the reason `the control service stopped, and it ended the session; the sandbox keeps running in its cluster`.
+  The last frame gets 2 seconds. A client that reads nothing in that time gets a reset.
+- Each port bridge gets a reset.
+- The daemon of each session reads a client that is gone, and it ends what the session runs in the sandbox.
+- A new session gets 503 with the code `control_stopping`.
+
+`Close` waits for the sessions to end, for a maximum of 5 seconds.
+
+### A cluster of an earlier release
+
+A daemon or an API service of release 0.4.1 or earlier has the routes of the sessions.
+But its tunnel ends a cut and an ordinary end in the same way, so the control service cannot keep the two ends apart.
+Such a cluster sends no `sessions` in its `Hello`, and the control service sends it no session.
+The client gets 501 `unsupported` at once. The message names the cluster, its version and the version to upgrade to.
+
+We joined the test server of the tag `v0.4.1` to a control service of this build, on one computer.
+A bridge and a terminal session got 501 within 35 ms, and no request reached that daemon.
+The same daemon answered 502 `port_closed` on its own port, so it has the route.
+
+### The limit of sessions
+
+`--max-sessions` of `boxfork-control serve` bounds the port bridges and terminal sessions through the control service at one time. The default is 1024.
+The count holds the sessions that open and the sessions that run, so many opens at one time cannot pass it.
+One more session gets 429 `limit_reached` with `Retry-After: 5`, and a place comes back when a session ends.
+The limit of one sandbox still applies: its daemon refuses, and the client gets that answer.
+
+### HTTP/1.1 only
+
+Over HTTPS the control service speaks HTTP/1.1 only, and not HTTP/2. Its `TLSNextProto` is empty.
+A session is an upgrade of HTTP/1.1, and HTTP/2 has no such upgrade.
+A client that offers HTTP/2, as `curl` does over TLS, loses the headers of its upgrade on the way.
+The CLI and the SDKs speak HTTP/1.1.
+
 ## Failure cases
 
 | Case | What occurs |
@@ -265,6 +410,11 @@ The router records the `created` and `removed` sandboxes of each result, and the
 | Two daemons with the same name and token | The control service treats them as one cluster and sends requests to the two. Do not do this. |
 | A cluster says that it has the object of a different cluster | The cluster in the file keeps the object. If the file has no cluster for the object, the request gets `cluster_conflict` with status 409. |
 | A cluster did not answer when `owner` looks for an object that the file does not have | The request gets `cluster_unavailable` with status 503, also if a different cluster has the object. Send the request again later. |
+| The control service is killed while sessions are open | It resets both connections of each session. The client of a bridge reads a reset, and the client of a terminal session a session without an exit frame. The daemon reads a client that is gone, and it ends what the session ran in the sandbox at once. |
+| The control service stops with `SIGTERM` while sessions are open | Each terminal session gets a cut frame with the reason, and each bridge a reset. The daemon ends what each session ran. A new session gets 503 `control_stopping`. |
+| A daemon or an API service is killed while sessions are open | The tunnel of each bridge ends with a reset, and the client gets a reset. The client of a terminal session gets a cut frame that names the cluster. |
+| The tunnels of a cluster break, and both processes run on | The client of a bridge gets a reset, and the client of a terminal session a cut frame that names the cluster. The daemon reads a client that is gone, and it ends what each session ran. |
+| A cluster of 0.4.1 or earlier gets a request for a session | 501 `unsupported` at once. The request does not go to the cluster. |
 
 ## The API service of a Kubernetes cluster
 
@@ -296,19 +446,38 @@ The values of the Helm chart and the network policies are in [kubernetes.md](kub
 
 | Test | What it proves |
 |---|---|
-| [internal/join/join_test.go](../../internal/join/join_test.go) | Requests, a 1 MiB file, a streamed command, an upgraded connection and TLS go through the connections. A client that closes its connection stops its command. A wrong token or a wrong certificate does not join. A request waits for a daemon after a restart, and fails at once for a cluster that is away for a long time. |
+| [internal/join/join_test.go](../../internal/join/join_test.go) | Requests, a 1 MiB file, a streamed command, an upgraded connection and TLS go through the connections. A client that closes its connection stops its command. A wrong token or a wrong certificate does not join. A request waits for a daemon after a restart, and fails at once for a cluster that is away for a long time. The `Hello` of a daemon says `sessions`, and `Hub.Take` gives each tunnel with its `Hello`. |
 | [control/internal/store/store_test.go](../../control/internal/store/store_test.go) | Tokens, the `Hello`, writes that occur two times, `Reconcile`, `Forget`, and a second process that reads the file of the first. |
 | [control/internal/router/place_test.go](../../control/internal/router/place_test.go) | The rules and the sequence of `place`. |
 | [control/internal/router/router_test.go](../../control/internal/router/router_test.go) | Two daemons from `apitest` that join through real connections: placement, requests on objects, lists, forks, an object made directly on a daemon, a restart from the same file, a lost cluster, keys and tokens, volumes, pools and tool calls. |
+| [control/internal/router/ports_test.go](../../control/internal/router/ports_test.go) | A port bridge through the control service carries the bytes in both directions, 1 MiB each way, and the end of the input. A cut by the sandbox reaches the client as a reset, also with bytes on their way in each direction. A reset that a write to the tunnel takes first is a cut too. A client that goes away leaves nothing in the sandbox. The refusals of the daemon reach the client with their status, code and `Retry-After`. The limit of the control service holds with 12 opens at once for 3 places, and the limit of one sandbox holds too. A bridge needs the key of the control service, and the daemon gets no header of the client. A bridge goes only to the cluster of the record of its sandbox. A daemon of 0.4.1 gets no session. No goroutine and no connection is left after each kind of end. |
+| [control/internal/router/shell_test.go](../../control/internal/router/shell_test.go) | A terminal session through the control service: the input, a resize and the exit code. A kill of the sandbox gives the reason of the daemon. A break of the join connections alone gives a cut frame that names the cluster. A control service that is killed is a cut on each side. A control service that stops tells the client why, resets each bridge and refuses a new session with `control_stopping`. |
+| [control/cmd/boxfork-control/kill_test.go](../../control/cmd/boxfork-control/kill_test.go) | A control service and a test server, each a process of its own. `SIGKILL` of the test server under a bridge and a session gives the client `ErrBridgeCut` and a session without an exit code. `SIGKILL` of the control service does the same, and the daemon ends the helper of the bridge. Over TLS, the control service does not agree to HTTP/2. |
+| [scripts/proof/control-cuts.sh](../../scripts/proof/control-cuts.sh) | Through a control service, on a real engine: five cuts of a bridge of the Python SDK and a session of the CLI, with bytes on their way in each direction. The cuts are a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. After each cut, it checks that each client read a cut, and that no session, no connection and no helper is left. |
+| [scripts/proof/k8s-sessions.sh](../../scripts/proof/k8s-sessions.sh) with `CONTROL=yes` | The API service of a kind cluster joins a `boxfork-control` over HTTPS. Then `ports.sh`, `shell.sh` and `control-cuts.sh` go through the control service, with its address and its key only. |
+| [scripts/proof/behind-control](../../scripts/proof/behind-control) | A test server behind a control service, for the tests of the SDKs. It takes the place of `boxfork-testserver`, so each call of a test goes through the control service, over HTTP or HTTPS. |
 | [scripts/proof/control-phase3.sh](../../scripts/proof/control-phase3.sh) | Two `boxfork-testserver` processes join one `boxfork-control` process. The Python SDK does each check. The control service stops with `SIGKILL` and starts again from its file. The script reads the log to make sure that the restarted service did not ask the clusters for the objects. |
 | [operator/cmd/boxfork-operator/main_test.go](../../operator/cmd/boxfork-operator/main_test.go) | The API service of Kubernetes serves its API through the connections without a key, and on its port only with the key. Its `Hello` has the labels and no GPUs. Its start refuses `http://` to a different machine before it calls the Kubernetes API. If the join cannot start, the log gives the reason. `serve` returns only after the join stopped, when its context ends and also when its HTTP server fails. Thus a request through the control service ends before `serve` returns. |
 | [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) | The API services of two kind clusters and one test server join one `boxfork-control` over HTTPS. The SDK puts sandboxes by labels, and `kubectl` finds each on its cluster. Commands, files, a snapshot and a fork go through the control service to a cluster. The control service stops with `SIGKILL`, and the sandboxes continue. |
 
 A break-it check: a store that finds no record still routes each request, because `owner` asks each cluster. Only the check of the log in the proof script failed. Thus that check is necessary.
 
+These sessions ran through a control service by hand, on one arm64 Mac with Podman:
+
+- To a daemon in a container, with its own Docker and gVisor: `ports.sh` passed 117 checks and `shell.sh` passed 121 checks. None failed.
+- Through `behind-control`, over HTTP and over HTTPS: the 66 port tests of the Python SDK passed. The 21 port tests and the 4 runtime tests of the TypeScript SDK passed too.
+
+CI runs these proofs too. The page [testing.md](../testing.md#what-ci-runs) gives the jobs.
+
 ## Not proven
 
 - All runs were on one computer. No run used two machines or a real network.
+- On macOS, a reset that arrives on a loopback connection while its reader reads can be lost.
+  The end then arrives with TCP keep-alive, after 15 seconds on a connection that Go accepts.
+  The tests of the control service saw this on macOS. A probe on Linux lost no reset.
+- A device on the way that ends a connection with an ordinary end, and not with a reset, gives the client an ordinary end. The client then cannot see the cut.
+- No run on this page carried a session through a control service to the API service of a Kubernetes cluster. `k8s-sessions.sh` with `CONTROL=yes` is the proof for it.
+- No test crashed a machine under a session. Such a crash sends nothing, and TCP keep-alive is what finds it.
 - The Kubernetes clusters were kind clusters in the virtual machine of Podman. Their pods reached the control service through the network of Podman. No run used a cloud cluster.
 - No run used a real GPU. The GPUs of the test servers are stand-ins.
 - No test stopped the control service while a command ran through it. A test closed the client side of a streamed command.

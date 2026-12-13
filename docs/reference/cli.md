@@ -486,7 +486,7 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
 - A run that fails after the setup keeps the snapshot.
   The setup finished, so the next run of the recipe starts from it.
 - A session that the daemon refuses is a program that never started, so the sandbox goes.
-  A control service refuses each session, and so does a cluster on Kubernetes before 1.30.
+  A cluster on Kubernetes before 1.30 refuses each session. A control service refuses each session to a cluster of 0.4.1 or earlier.
   The run then removes the sandbox and the snapshot that it made, and writes the refusal of the daemon.
 
 #### What comes out of a sandbox
@@ -745,8 +745,18 @@ They are as trusted as the code in the sandbox: a program in the sandbox can giv
 A session that you ask for while the daemon stops is refused with the code `daemon_stopping`.
 The sandboxes keep running, so you can open the session again once the daemon runs.
 
-A control service refuses a session. A cluster on Kubernetes before 1.30 refuses one too.
+A session works through a control service, with the address and the key of the control service.
+The control service refuses a session to a cluster of 0.4.1 or earlier with the code `unsupported`.
+The message names the version to upgrade to.
+A cluster on Kubernetes before 1.30 refuses a session too.
 `boxfork shell` then prints the reason and gives status 1.
+
+Through a control service, a session can also end with a reason of the control service:
+
+- The connection between the control service and the cluster ended before the session did. The reason names the cluster.
+- The control service stopped. The sandbox keeps running in its cluster.
+
+A control service that is killed ends the session without a reason, and `boxfork shell` says that the session ended before the program.
 
 On Kubernetes 1.30 and later, a session works as on a daemon, with these differences:
 
@@ -818,12 +828,12 @@ What the command does with each connection:
   The reason goes on the standard error.
   Thus a local client that reads to the end of a stream does not read a part of an answer as the whole of it.
   See [http-api.md](http-api.md#how-the-connection-ends) for the ends that this covers.
-- Over HTTPS one end is outside that rule.
-  A daemon that `SIGKILL` or a crash of its machine ends resets nothing.
-  This command reads the end of such a TLS stream as the end of the program's own stream.
-  Its local client then gets the end of its stream, so it can read a part of an answer as the whole of it.
-  Every end the daemon itself makes still gives a reset.
-  The sync client of the Python SDK reads that one apart; the section `Sandbox.open_port` of [python-sdk.md](python-sdk.md) says how.
+- A daemon, an API service or a control service that is killed, with `SIGKILL` for example, resets each bridge. The local client then gets a reset too.
+  A crash of the machine of the daemon sends nothing at all.
+  The command puts TCP keep-alive on its connection to the daemon, and it finds that the daemon is gone. The local client then gets a reset.
+- What the local client sends can take the reset of a cut on its way. The system gives a reset to the first call after it.
+  So at the end of the stream the command asks the system for the state of its connection, on Linux and macOS.
+  A connection that the other side reset is a cut, and the local client gets a reset ([internal/api/reset.go](../../internal/api/reset.go)).
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 
@@ -849,8 +859,11 @@ On a daemon with `--isolation process`, each sandbox has a range of TCP ports of
 The daemon refuses a port outside that range, and the message names the range.
 A program in the sandbox reads the range from the variables `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX`, or it takes the one port that `BOXFORK_PORT` names.
 
-A control service refuses the bridge, and so does a cluster on Kubernetes before 1.30.
+The bridge works through a control service, with the address and the key of the control service.
+The control service refuses a bridge to a cluster of 0.4.1 or earlier with the code `unsupported`.
+A cluster on Kubernetes before 1.30 refuses one too.
 Each connection then prints the reason.
+A control service that stops or is killed gives each local connection a reset.
 
 On Kubernetes 1.30 and later, the bridge works as on a daemon, with these differences:
 

@@ -26,15 +26,15 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
 | 16 | The name is boxfork | Accepted on 5 December 2026 |
 | 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. Decision 19 changes the pools. |
-| 18 | The control service: connections that the daemons open, and a module of its own | Accepted on 5 December 2026 |
+| 18 | The control service: connections that the daemons open, and a module of its own | Accepted on 5 December 2026. Decision 37 adds sessions. |
 | 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026. Changed on 5 December 2026: a namespace for the agent, two logins of the registry. |
 | 20 | A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked | Accepted on 5 December 2026 |
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. Each release from 0.1.0 of 6 December 2026 uses it. |
-| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, and on Kubernetes with decision 36. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
-| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, and on Kubernetes with decision 36. |
+| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
@@ -43,7 +43,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 33 | A limit of GPUs for one session, in which a suspended sandbox keeps its share | Accepted on 13 December 2026 |
 | 34 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
-| 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Not through a control service yet. |
+| 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
+| 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -634,7 +635,7 @@ The first question was thus whether a session goes that way.
   Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The idle time starts again when it ends.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
-- A control service refuses a session with the code `unsupported`. A cluster on Kubernetes refused one too, until decision 36.
+- A control service refused a session with the code `unsupported`, until decision 37. A cluster on Kubernetes refused one too, until decision 36.
   An engine says beforehand that it holds no session (`engine.NoSessions`), so a suspended sandbox is not woken only to be refused.
 
 **Reason.**
@@ -696,7 +697,7 @@ The first question was thus whether a session goes that way.
   The examples in [guide.md](guide.md) and [reference/cli.md](reference/cli.md) give the flag, and a check of [../scripts/proof/shell.sh](../scripts/proof/shell.sh) runs the one with the file.
 - The route is the one route that is not a request and an answer. `curl` cannot drive it, and a proxy in front of the daemon must pass an upgrade through.
 - The SDKs do not have it. A client in a different language must speak the frames.
-- A control service cannot carry it. Each other call there is one request and one answer, which the service forwards or reads whole.
+- A control service did not carry it, until decision 37. Each other call there is one request and one answer, which the service forwards or reads whole.
 - A session does not use the kept connection, so each session costs one exec of the engine.
 - A client that goes away does not end the program by itself.
   The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
@@ -991,7 +992,7 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox ends it, and a kill or a reset ends it.
   One sandbox takes many bridges at the same time.
-- A control service refuses the route with the code `unsupported`, as it refuses a terminal session. A cluster on Kubernetes refused it too, until decision 36.
+- A control service refused the route with the code `unsupported`, as it refused a terminal session, until decision 37. A cluster on Kubernetes refused it too, until decision 36.
 - The CLI has `boxfork port-forward`. The Python SDK has `Sandbox.forward` and `Sandbox.open_port`, in both clients.
 
 **Reason.**
@@ -1666,7 +1667,7 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
   That is from the source code: nobody waited 4 hours.
 - Through `kubectl port-forward`, a reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
   A check of a cut needs a path that passes a reset, such as a NodePort or a load balancer.
-- A control service does not carry a session yet.
+- A control service did not carry a session, until decision 37.
 
 **Other choices.**
 
@@ -1687,3 +1688,94 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
 - The mark of the hangup only on the program, as before. Not selected: the hangup then did not reach the helper, and a helper whose program ended in another way stayed.
 - A time limit on an idle helper without a beat. Not selected: an idle session, such as a terminal that a person keeps open, must stay open for hours.
 - A limit of sessions that the API service reads from the pod. That is better than a fixed number, and it is a later issue.
+
+## 37. A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make
+
+**Context.** Decisions 24, 26 and 36 built terminal sessions and port bridges on a daemon and on Kubernetes.
+The control service of decision 18 refused both with 501 and the code `unsupported`.
+Thus a person who uses a fleet through its control service had no bridge and no terminal.
+The provider of OpenEnv did not run on a fleet either.
+
+A bridge carries raw bytes, so the end of its connection is all that it says (decision 26).
+An ordinary end is the end that the program in the sandbox made, and a reset is each other end.
+
+**Decision.**
+
+- The control service serves `POST /v1/sandboxes/{id}/ports/{port}` and `POST /v1/sandboxes/{id}/shell`.
+  It finds the cluster of the sandbox as for each other call, and takes one tunnel of that cluster with `Hub.Take`.
+  It writes the request on the tunnel and reads the answer.
+  [../control/internal/router/stream.go](../control/internal/router/stream.go) is the code.
+- A refusal before the upgrade goes to the client as the daemon gave it, with its status, its code and its `Retry-After`.
+  On 101 the control service takes over the connection of the client, writes its own 101, and copies the bytes in both directions.
+- The tunnel carries that session alone. The daemon opens a new idle tunnel at once, as for each request of decision 18.
+  Thus the join gets no new message, and no machine opens a port.
+- An ordinary end of the tunnel goes to the client as an ordinary end, after the last byte. Each other end of the tunnel goes to the client as a reset.
+- Each side sets a linger of 0 on the connection of a bridge from its start.
+  It puts an ordinary close in its place only for an ordinary end.
+  The daemon and the API service do this on their connection, and the control service on its two legs.
+  So the system resets the connections of a process that is killed, and does not close them with an ordinary end.
+- The tunnel gives the connection under it (`NetConn`). Thus the end of the write half and the reset of a daemon reach the socket under TLS and under the wrappers of the join.
+- A write to the tunnel records its failure under a lock, and the reader of the tunnel takes that lock before it believes an end.
+  The Go client and the sync Python client ask the system for the state of the connection at the end of the stream (`api.ResetSeen`, `_api.reset_seen`).
+- A terminal session goes to the client in whole frames. A tunnel that ends before the last frame gives the client `ShellCut` with the reason.
+- The `Hello` of a daemon of this build has `sessions: true`. The control service sends no session to a cluster without it.
+  Such a cluster gets 501 `unsupported` at once, with the version to upgrade to.
+- `boxfork-control serve --max-sessions`, 1024 by default, is the most sessions open at once. One more gets 429 `limit_reached` with `Retry-After: 5`.
+- A control service that stops ends its sessions as a daemon does.
+  A terminal session gets `ShellCut` with the reason, and a bridge gets a reset.
+  A new session then gets 503 with the code `control_stopping`.
+- The daemon gets none of the headers of the client. The client gets nothing of the daemon but its refusal.
+- The control service serves HTTP/1.1 alone. `GET /v1/clusters` counts the sessions of each cluster in `sessions`.
+
+**Reason.**
+
+- **A tunnel is already a connection of its own for each request.** It carries an upgraded connection as a direct connection does.
+  A message on the join that asks the daemon for a new connection adds a protocol and gives nothing.
+  The daemon replaces each tunnel that a request takes already.
+- **A linger of 0 from the start.** A process that is killed sends no reset of its own: the system closes its connections with an ordinary end.
+  A test kills a test server and a control service, each a process of its own, under a bridge and a session.
+  Without the linger, the client of the bridge read `io.EOF` for each of the two kills.
+- **The ends of the tunnel are the ends of the daemon.** Before this, the tunnel of the daemon gave neither the end of its write half nor a reset.
+  A kill of the sandbox then reached the client through a control service as an ordinary end. A test failed that way without `NetConn`.
+- **Only a cluster that says so.** A daemon of 0.4.1 has the routes, but its tunnel ends a cut and an ordinary end in the same way.
+  We joined the test server of the tag v0.4.1 to a new control service.
+  A bridge and a session each got 501 in 35 ms, and no request reached that daemon.
+- **A lock on the writes to the tunnel.** The system gives the reset of a connection to the first call after it, a read or a write.
+  The reads after that get the end of the stream. A client that sends while the daemon resets the tunnel can make the write of the control service take the reset.
+  On Linux, 4 kills of the sandbox in 4, under bytes in each direction, then gave the client an ordinary end with bytes missing.
+- **The state of the connection in the clients.** A client has the same race: a thread that sends can take the reset, and its read then gets an ordinary end.
+  Through a control service the sync Python client read 7 kills in 8 that way. With the check of the state, 8 in 8 were a cut.
+  A connection that the other side reset is closed.
+  A connection that the other side ended in the ordinary way waits for this side to close it.
+- **HTTP/1.1 alone.** curl offers HTTP/2 over TLS, and HTTP/2 has no upgrade.
+  `ports.sh` through a control service over HTTPS got 400 `upgrade_required` for each refusal that it checks, before this.
+- **A limit of the control service.** Each session holds two connections, three goroutines and one tunnel of its cluster.
+  A test opens 12 bridges at the same time for 3 places: 3 open and 9 get 429, and each place comes back when its session ends.
+
+**Cost.**
+
+- The control service ends TLS on each leg. Thus it has each byte of each session in clear in its memory.
+  [security.md](security.md) gives what that means.
+- One hop more for each byte, and one tunnel of the cluster for the life of each session.
+  We measured 3 turns of 100 requests over HTTP on one machine.
+  A new bridge took 34.7 to 35.5 ms through the control service, and 33.9 to 34.0 ms on the daemon.
+  A request on an open bridge took 0.2 ms more. A client over HTTPS also pays a handshake of TLS for each new bridge.
+  While 16 environments of OpenEnv ran, the control service used 3 % of a core.
+- A cluster of 0.4.1 or earlier gets no session. Upgrade each cluster to the release of the control service.
+- A device on the way that ends a connection with an ordinary end, and not with a reset, gives the client an ordinary end.
+- The check of the state of a connection is on Linux and macOS only. The TypeScript SDK does not do it.
+  The async Python client does not need it: asyncio gives a failed send to the reader as the failure.
+  A program that talks to the local port of a forward, and sends while it reads, must do the same check itself.
+- On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then comes with TCP keep-alive, 15 seconds later.
+  The tests of the control service on macOS kill a sandbox while the bridge is quiet for that reason.
+
+**Other choices.**
+
+- A message on the join that asks the daemon for a new connection for each session. Not selected: see the reason above.
+- `httputil.ReverseProxy`, which passes an upgrade through. Not selected: it closes both legs when one direction ends.
+  The end of the input of the client then ends the bridge.
+  The proxy also cannot set a linger or tell a reset from an end.
+- Frames on the tunnel for a bridge, with a mark for an ordinary end. Not selected: it changes the protocol of the daemon, and a copy of each frame costs each byte.
+  The linger and the lock give the same answer for each cut that we measured. Frames add only the case of a device on the way that ends a connection with an ordinary end.
+- The state of the connection in the control service, in place of the lock. Not selected: the control service ends the write half of the tunnel at the end of the input of the client.
+  A connection whose two halves ended in the ordinary way is closed as well, so the state then says nothing.

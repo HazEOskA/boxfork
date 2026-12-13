@@ -221,7 +221,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/sandbox](../internal/sandbox) | The core. `Manager` owns the records, the pools, the snapshots and the kept connections. See the table of files below. | `engine`, `gpu`, `guest` |
 | [internal/tools](../internal/tools) | The ten tools for a model: names, JSON Schema and the code that does each call (`Kit`). | `gpu`, `guest`, `sandbox` |
 | [control/cmd/boxfork-control](../control/cmd/boxfork-control) | The binary of the control service: `serve`, `token`, `forget`. | `router`, `store`, `apikey`, `join` |
-| [control/internal/router](../control/internal/router) | The HTTP API of the control service. It puts each new object in a cluster and sends each request to its cluster. | `store`, `api`, `join`, `sandbox`, `tools` |
+| [control/internal/router](../control/internal/router) | The HTTP API of the control service. It puts each new object in a cluster and sends each request to its cluster. It carries each port bridge and terminal session to the cluster of its sandbox. | `store`, `api`, `join`, `sandbox`, `tools` |
 | [control/internal/store](../control/internal/store) | The SQLite file of the control service: the clusters and the cluster of each object. | `modernc.org/sqlite`, `join` |
 | [sdk/python](../sdk/python) | The Python SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `Toolkit`, and the async client `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`. It has no dependencies. New features come here first. | The HTTP API |
 | [sdk/typescript](../sdk/typescript) | The TypeScript SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `PortForward`, `PortStream`, `runSteps` and `Toolkit`. It has no dependencies. It gets each new feature after the Python SDK. | The HTTP API |
@@ -1278,8 +1278,11 @@ Source: [internal/guest/proto.go](../internal/guest/proto.go), `boot` in [intern
 - **Cost.** One exec for each connection, about 10 ms. A client that keeps its connection open pays it once.
 - **Cost.** A client that goes away without a word keeps the connection open, as a client of a terminal session does. The daemon finds it at its next write, and otherwise the timeout of the sandbox ends the connection.
 - **Cost.** TCP only. A port of UDP is not reached.
+- **Choice.** A control service carries a bridge on one connection that the cluster of the sandbox opened, and it passes on each end as it came. Decision 37 has the record.
+- **Choice.** The daemon and the control service set a linger of 0 on each connection of a bridge from the start. A process that is killed thus resets its bridges, and a client never reads that end as the end of the program's stream.
+- **Cost.** A control service ends TLS on each connection, so it has each byte of each bridge in clear in its memory.
 
-Source: [internal/sandbox/bridge.go](../internal/sandbox/bridge.go), [internal/api/ports.go](../internal/api/ports.go), [internal/guest/bridge.go](../internal/guest/bridge.go). [decisions.md](decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) has the record.
+Source: [internal/sandbox/bridge.go](../internal/sandbox/bridge.go), [internal/api/ports.go](../internal/api/ports.go), [internal/guest/bridge.go](../internal/guest/bridge.go), [control/internal/router/stream.go](../control/internal/router/stream.go). [decisions.md](decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) has the record.
 
 ### One JSON state file
 

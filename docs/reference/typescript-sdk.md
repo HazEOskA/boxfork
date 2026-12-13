@@ -467,8 +467,11 @@ console.log(new TextDecoder().decode(Buffer.concat(pieces)));
 
 `recv` gives an empty array at the end of the stream of the program in the sandbox.
 That is the one end which means that the answer is whole.
-A bridge that did not end on its own throws `BridgeCut` instead.
-The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
+A bridge that did not end on its own throws `BridgeCut` instead. These are the causes:
+
+- The sandbox was killed or reset, or it reached its timeout.
+- The daemon, or a control service on the way, stopped or was killed.
+- The program in the sandbox reset its connection.
 
 On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
 The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
@@ -492,7 +495,7 @@ A sandbox of a build before this route throws `APIError` with the code `helper_t
 | What occurs | What `close()` does |
 |---|---|
 | The program closes its side. | It comes back. |
-| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It throws `BridgeCut`, because bytes on their way can be lost. If `recv` threw that `BridgeCut` before, `close()` does not throw it again. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon or a control service that stopped, or a program that reset its connection. | It throws `BridgeCut`, because bytes on their way can be lost. If `recv` threw that `BridgeCut` before, `close()` does not throw it again. |
 | The program does not close its side in 2 seconds. | It throws `CloseNotConfirmed`, because it is not known that the bytes arrived. |
 | `sendAll` sent no byte. | It closes the connection at once. No byte can be lost. |
 
@@ -547,9 +550,13 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 - A client that goes away without a word keeps the connection open. For a port that sends nothing, the timeout of the sandbox ends the connection.
 - A local connection of a forward that breaks reaches the program in the sandbox as the end of its input, and not as an error.
 - A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
-- A control service refuses both calls with `APIError` and the code `unsupported`. So does a cluster on Kubernetes before 1.30.
-  On Kubernetes 1.30 and later the route is the same as on a daemon. The TypeScript SDK did not run against a cluster.
-- A daemon that `SIGKILL` or a crash of its machine ends resets nothing. The system closes its connections, so over HTTP `recv` gives an empty array, as for a whole answer.
+- Both calls work through a control service, with its address and its key. It refuses them for a cluster of 0.4.1 or earlier with `APIError` and the code `unsupported`.
+  The port tests and the runtime tests of this SDK passed through a control service over HTTP and over HTTPS, with [scripts/proof/behind-control](../../scripts/proof/behind-control).
+- A cluster on Kubernetes before 1.30 refuses both calls with `APIError` and the code `unsupported`.
+  On Kubernetes 1.30 and later the route is the same as on a daemon. The TypeScript SDK did not run against a Kubernetes cluster.
+- A daemon, an API service or a control service that is killed, with `SIGKILL` for example, resets each bridge.
+  Each of them sets a linger of 0 on the connection of a bridge from the start. The close that the system does for a killed process is then a reset.
+- A crash of the machine of the daemon sends nothing at all, and this SDK puts no TCP keep-alive on a bridge.
 
 ## `SandboxInfo`
 
@@ -1029,6 +1036,8 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 ## Not proven
 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
+- A bridge that is cut while this SDK sends on it. The system gives a reset to the first call after it, and a send can take it.
+  The Go client and the sync Python client then ask the system for the state of the connection. This SDK does not, and no test sends while a bridge is cut.
 - The GPU options ran only against stand-ins, not against a real GPU.
 - The tests of the port bridge ran on macOS with Node 26 and Bun 1.3.11.
   They also ran on Linux on arm64 in a container with Node 22.23.5 and Bun 1.3.11.
@@ -1038,7 +1047,8 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
   No byte of the program arrives in either, and no error comes.
 - The rule that a request that changes something goes one time is measured on macOS with Bun 1.3.11 and Node 26.14.0.
   It uses the option `keepalive: false` of `fetch`. Bun reads that option as "no kept connection", and Node reads it as the default. Another version of a runtime can read it differently.
-- No test ends a daemon with `SIGKILL` under an open bridge. Over HTTPS, the TLS stream then ends without the goodbye of TLS.
-  The sync client of the Python SDK reads that as a `BridgeCut`. No test shows what `recv` of this SDK gives for it under Node or under Bun.
+- No test of this SDK ends a daemon or a control service with `SIGKILL` under an open bridge.
+  The tests of the control service do it with the Go client, and a reset reaches that client. No test shows what `recv` of this SDK gives for it under Node or under Bun.
+- No test crashed the machine of a daemon under a bridge.
 - The tests run the examples of this page against the test server, which runs each command on the machine of the test. No example ran on a daemon with gVisor.
 - Deno is not proven. It gets the transport of Node, through its `node:net`.

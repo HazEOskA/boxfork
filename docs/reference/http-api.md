@@ -149,8 +149,9 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. | Yes. The daemon gives the GPUs before it starts the container. | Wait for a free GPU, or ask for fewer GPUs. `GET /v1/gpus` shows who holds each GPU. |
 | `gpu_check_failed` | 502 | The container does not see the GPUs it was given, or its GPU driver fails. | Yes. A create or fork leaves no sandbox; a reset keeps the sandbox as it was; a failed wake leaves it suspended with its files. | Check the GPU setup of the container engine, for example `--gpu-driver`, then try again. |
-| `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. |
+| `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. Also: a sandbox, or a control service, carries the most terminal sessions and port bridges of its `--max-sessions`. Such an answer has `Retry-After: 5`. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. Close a session, or wait for one to end. |
 | `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. | Yes. The daemon answers before the upgrade of the connection, and opened nothing. | Send the request again when the daemon runs. |
+| `control_stopping` | 503 | Only from a control service: it stops, so it opens no terminal session and no port bridge. The sandboxes continue to run in their clusters. | Yes. The control service answers before it sends the request to a cluster. | Send the request again when the control service runs. |
 | `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. | | Do not send it again to this host. The message gives the reason. |
 | `not_permitted` | 403 | The daemon can do the operation, but its administrator did not permit it. Now this is a trusted sandbox on a daemon without `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). | Yes. The daemon refuses before it makes a container. A suspended sandbox stays suspended with its files. | Leave `isolation` out, or ask the administrator. The message names the flag. |
 | `too_large` | 413 | The request body is larger than the limit. | Yes. The helper discards a file upload that is cut. | Send a smaller body: a JSON body has a maximum of 8 MiB, and a file upload of 4 GiB. |
@@ -803,6 +804,8 @@ This happens in these cases:
 - On Kubernetes, the bytes of the session waited for 45 seconds.
 - On Kubernetes, the helper in the sandbox sent a frame that a helper does not send.
   The reason in the cut frame says which.
+- Through a control service, the connection to the cluster ended before the last frame, or the control service stopped.
+  The control service sends the cut frame in these two cases.
 
 The output, the error output, the exit code and the end of a session come from the program and the helper in the sandbox.
 They are as trusted as the code in the sandbox. A program in the sandbox can give any exit code and any output.
@@ -880,7 +883,8 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 503 | `daemon_stopping` | The daemon stops. It ends the sessions that it has, so it opens no new one. The sandboxes keep running. |
 
-A control service also answers 501 with `unsupported`: open the session on the daemon of the cluster of the sandbox.
+A control service serves this route too, with its own address and its own key.
+It gives these answers of its own: 429 `limit_reached`, 501 `unsupported` for a cluster of 0.4.1 or earlier, and 503 `control_stopping`.
 See [Through a control service](#through-a-control-service).
 
 The API service on Kubernetes 1.30 and later serves this route as a daemon does.
@@ -973,12 +977,16 @@ So the daemon reads the status before it ends a bridge in the ordinary way.
 It gives the engine 5 seconds for the status.
 A status that does not arrive is not an ordinary end either.
 
-**What an ordinary end does not promise.**
-A daemon that is killed outright, with `SIGKILL` or by a crash of the machine, resets nothing.
-The system closes its connections, and a client of HTTP then reads the end of its stream.
-A closed connection of TCP holds nothing that tells that end from the end of a whole answer.
-Over HTTPS the goodbye of TLS is absent, so a client that reads the TLS stream strictly reads a reset.
-The sync client of the Python SDK is such a client.
+**A daemon that is killed.**
+The daemon sets a linger of 0 on the connection of each bridge right after the upgrade.
+A close with that linger is a reset, also the close that the system does for a process that is gone.
+The daemon puts an ordinary close back only before the ordinary end.
+Thus a daemon or an API service that is killed, with `SIGKILL` for example, resets each bridge that it holds.
+[internal/api/ports.go](../../internal/api/ports.go) has the code.
+
+A crash of the machine sends nothing at all.
+The Go client and the CLI put TCP keep-alive on the connection of a bridge, and it finds that the daemon is gone. The read then fails as a cut.
+A control service on the way passes on each end as it came, and it resets its own connections when it is killed.
 
 Over HTTPS the two ends are the two ends of the TLS stream:
 
@@ -1044,7 +1052,8 @@ A sandbox can give the 500 to itself.
 The code under test in it can replace the helper, and a helper that answers nothing gets this answer.
 It reaches no other sandbox and no other client.
 
-A control service also answers 501 with `unsupported`: open the connection on the daemon of the cluster of the sandbox.
+A control service serves this route too, with its own address and its own key, and with the same ends of the connection.
+It gives these answers of its own: 429 `limit_reached`, 501 `unsupported` for a cluster of 0.4.1 or earlier, and 503 `control_stopping`.
 See [Through a control service](#through-a-control-service).
 
 The API service on Kubernetes 1.30 and later serves this route as a daemon does, with the same ends of the connection.
@@ -1951,15 +1960,32 @@ These routes are different:
 | `POST /v1/volumes` | A name that exists in a cluster gets `already_exists`. |
 | `DELETE /v1/volumes/{name}` | The control service deletes the volume in each cluster that has it. |
 | `POST /v1/pools` | A pool with the same shape in a different cluster is a different pool. Use `PATCH /v1/pools/{id}` to change the size of a pool. |
-| `POST /v1/sandboxes/{id}/shell` | 501 with `unsupported`. Each other call is one request and one answer, which the control service forwards or reads whole. A session is a connection that lasts as long as the person types, and nothing proves that the connection of a cluster stays open that long. Open the session on the daemon of the cluster of the sandbox. `GET /v1/clusters` gives the name of that cluster; it gives no address, and the control service knows none. |
+| `POST /v1/sandboxes/{id}/shell`, `POST /v1/sandboxes/{id}/ports/{port}` | The control service carries the session to the cluster of the sandbox. See the text below the table. |
 | `GET /v1/tools` | The control service answers with its own list. |
 | `POST /v1/tools/{name}` | The call goes to the cluster of its `sandbox_id`. `sandbox_create` goes to a cluster as a create does, without `placement`. `sandbox_list` and `gpu_list` ask each cluster. |
-| `GET /v1/clusters` | Only on a control service: the clusters, their labels, their connections and the GPUs that each reported. |
+| `GET /v1/clusters` | Only on a control service: the clusters, their labels, their connections and the GPUs that each reported. `tunnels` counts the open connections of a cluster. `sessions` counts the port bridges and terminal sessions that the control service carries to it now, and each holds one of those connections. |
 | `GET /v1/join` | Only on a control service: a daemon opens its connections here. It sends a join token, not the API key. See [../internals/control.md](../internals/control.md). |
 
 A request waits for a cluster without an open connection. The wait is 30 seconds, or the `--wait` value of `boxfork-control serve`.
 Then the answer is `cluster_unavailable`.
 The wait starts when the cluster lost its last connection. Thus a request for a cluster that is away for a long time gets the answer at once.
+
+A terminal session and a port bridge work through the control service as on a daemon, with the same frames, bytes and ends.
+The control service carries each one on one connection of the cluster of the sandbox.
+It sends a session only to the cluster in the record of the sandbox.
+The page [internals/control.md](../internals/control.md#port-bridges-and-terminal-sessions) gives the steps. These are the differences:
+
+- An answer of the daemon before the upgrade reaches the client with its status, its body, `Content-Type` and `Retry-After`. An example is 502 `port_closed`.
+- The 101 comes from the control service, with only `Upgrade` and `Connection`.
+- The daemon gets no header of the client: only the headers of the upgrade, `Content-Type`, `Content-Length` and `User-Agent: boxfork-control/<version>`.
+- The control service carries a maximum of `--max-sessions` sessions at one time, 1024 by default. One more gets 429 `limit_reached` with `Retry-After: 5`.
+- A cluster of release 0.4.1 or earlier gets no session. The answer is 501 `unsupported` at once, and the message names the cluster, its version and the version to upgrade to.
+- A control service that stops gives 503 `control_stopping` to a new session.
+  It ends each terminal session with a cut frame that says that the control service stopped, and each port bridge with a reset.
+- If the connection to the cluster ends before the last frame of a terminal session, the control service sends a cut frame. The reason names the cluster.
+- A control service that is killed resets the connections of each session, so the client reads a cut.
+
+Over HTTPS the control service speaks HTTP/1.1 only, because a session is an upgrade of HTTP/1.1.
 
 ## The process isolation mode
 
@@ -2022,8 +2048,18 @@ Two fields of `GET /v1/info` read differently in this mode:
 
 The API has no flag to change the first five limits.
 
+A terminal session and a port bridge are upgrades of HTTP/1.1, and HTTP/2 has no such upgrade.
+A daemon over HTTPS also offers HTTP/2, and `curl` takes it over TLS.
+The request then reaches the daemon without the headers of the upgrade, and the answer is 400 `upgrade_required`.
+Give `curl --http1.1` for such a request. A control service speaks only HTTP/1.1, so this does not occur there.
+The CLI and the SDKs speak HTTP/1.1.
+
 ## Not proven
 
 - The GPU fields and the error `gpu_unavailable` ran on one NVIDIA L4, through the CLI ([gcp.md](../gcp.md#what-ran-on-a-real-project)). A GPU request by model or by memory ran only against stand-ins.
 - The examples on this page show the correct field names. A person wrote the values in them by hand.
-- The control service ran only with daemons on the test engine on one machine. See [../internals/control.md](../internals/control.md).
+- The control service ran on one machine only. It ran with daemons on the test engine, with a daemon on Docker with gVisor, and with the API services of kind clusters.
+  See [../internals/control.md](../internals/control.md).
+- No run carried a terminal session or a port bridge through a control service to the API service of a Kubernetes cluster yet.
+- On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The client then reads the end after TCP keep-alive finds it. A probe on Linux lost no reset.
+- A device on the way can end a connection with an ordinary end, and not with a reset. The client of a bridge then reads an ordinary end.

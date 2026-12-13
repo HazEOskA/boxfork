@@ -35,7 +35,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
 | [self-hosting.md](self-hosting.md) | How to host boxfork yourself: the ways, what the machine needs, the path on one machine, operation, safety, removal |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
-| [clusters.md](clusters.md) | The control service: many daemons behind one address, placement, what stops when it stops |
+| [clusters.md](clusters.md) | The control service: many daemons behind one address, placement, port bridges and terminal sessions, what stops when it stops |
 | [aws.md](aws.md) | A guide for a machine on AWS |
 | [gcp.md](gcp.md) | A guide for a machine on Google Cloud |
 | [k3s.md](k3s.md) | A guide for a cluster of three Linux machines with k3s |

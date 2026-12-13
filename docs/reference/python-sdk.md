@@ -558,19 +558,29 @@ The async client raises over HTTPS; see [Ports in the async client](#ports-in-th
 
 `recv` gives `b""` at the end of the stream of the program in the sandbox.
 That is the one end which means that the answer is whole.
-A bridge that did not end on its own raises `BridgeCut` instead.
-The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
+A bridge that did not end on its own raises `BridgeCut` instead. These are the causes:
+
+- The sandbox was killed or reset, or it reached its timeout.
+- The daemon, or a control service on the way, stopped or was killed.
+- The program in the sandbox reset its connection.
 
 On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
 The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
 The bytes and the end of the stream come from the program in the sandbox. They are as trusted as the code in the sandbox.
 A client that reads an answer to the end of a stream must read the two ends apart.
 
-One end is outside this rule: a daemon that `SIGKILL` or a crash of its machine ends.
-Such a daemon resets nothing, and the system closes its connections.
-Over HTTP `recv` then gives `b""`, as it does for a whole answer.
-Over HTTPS the sync client raises `BridgeCut`, because the goodbye of TLS is absent.
-The async client gives `b""` there as well: `asyncio` reads a TLS stream that ends without the goodbye as an ordinary end.
+A daemon, an API service or a control service that is killed, with `SIGKILL` for example, resets each bridge.
+Each of them sets a linger of 0 on the connection of a bridge from the start.
+The close that the system does for a killed process is then a reset, and `recv` raises `BridgeCut`.
+A crash of the machine of the daemon sends nothing at all, and this SDK puts no TCP keep-alive on a bridge.
+
+**A send in another thread can take the reset.** The system gives a reset to the first call after it, a read or a write.
+The read after it then gets the end of the stream. The sync client thus asks the system for the state of the connection when `recv` gets that end.
+A connection that the other side reset is closed. `recv` then raises `BridgeCut`, while the input of the bridge did not end ([sandbox.py](../../sdk/python/src/boxfork/sandbox.py), `_api.reset_seen`).
+
+The forward does the same for its bridge, and resets its local client. This works on Linux and macOS.
+Over HTTPS, the TLS session that a send broke fails the next read, and each failure of TLS on an open bridge is `BridgeCut`.
+The async client needs no check: asyncio gives the failure of a send to the reader.
 
 ```python
 from boxfork import BridgeCut
@@ -600,7 +610,7 @@ with sbx.open_port(8000) as stream:
 | What occurs | What `close()` does |
 |---|---|
 | The program closes its side. | It comes back. |
-| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It raises `BridgeCut`, because bytes on their way can be lost. If `recv` raised that `BridgeCut` before, `close()` does not raise it again. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon or a control service that stopped, or a program that reset its connection. | It raises `BridgeCut`, because bytes on their way can be lost. If `recv` raised that `BridgeCut` before, `close()` does not raise it again. |
 | The program does not close its side in 2 seconds. | It raises `CloseNotConfirmed`, because it is not known that the bytes arrived. |
 | `sendall` sent no byte. | It closes the connection at once. No byte can be lost. |
 
@@ -726,7 +736,9 @@ Until then, the bridge, the helper and the lease of the sandbox stay too, and th
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
 - One sandbox takes many connections at the same time. Each is one exec of the engine, about 10 ms.
   It takes a maximum of 128 by default, the setting `--max-sessions` of the daemon, with its terminal sessions. The next one gives `APIError` with the code `limit_reached`.
-- A control service refuses both calls with `APIError` and the code `unsupported`. So does a cluster on Kubernetes before 1.30.
+- Both calls work through a control service, with its address and its key. It refuses them for a cluster of 0.4.1 or earlier with `APIError` and the code `unsupported`.
+  A cluster on Kubernetes before 1.30 refuses them with that code too.
+  The 66 port tests of this SDK passed through a control service over HTTP and over HTTPS, with [scripts/proof/behind-control](../../scripts/proof/behind-control).
 - On Kubernetes 1.30 and later, both calls work as on a daemon. Each connection is one exec of the API server, about 20 ms, and the API server carries each byte.
   A sandbox from a pod made before the upgrade gives `APIError` with the code `helper_too_old`: create the sandbox again.
   A client that reads nothing for 45 seconds gets `BridgeCut`, if the port has more to send than the buffers hold.
@@ -1438,5 +1450,8 @@ with Toolkit() as kit:
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
 - The GPU parameters ran only against stand-ins, not against a real GPU.
 - The async client ran with the event loop of the standard library only, not with `uvloop`.
+- No test of `make test-python` kills a daemon or a control service under an open bridge.
+  The script [scripts/proof/control-cuts.sh](../../scripts/proof/control-cuts.sh) does it with a bridge of the sync client, through a control service.
+  No test crashed the machine of a daemon under a bridge.
 - No test cancels a `download` in the middle. A test makes a download fail in the middle, and the client removes its temporary file. A cancel goes through the same code.
 - The tests of the async client through a proxy check the `CONNECT` request and that the key does not go to the proxy. No test sends a request through a real proxy to a daemon with TLS.

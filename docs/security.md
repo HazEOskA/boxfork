@@ -23,6 +23,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
 - On Kubernetes, the API server carries each byte of a port bridge and of a terminal. An admission policy holds the API service to the pods of its sandboxes.
+- A control service has each byte of each port bridge and terminal that it carries in clear in its memory. It ends TLS on each connection.
 - An MCP session keeps its agent to the sandboxes of the session. That rule prevents accidents between agents, but it is not a wall: the API key opens each sandbox.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
@@ -1114,6 +1115,30 @@ The API service has no right in that namespace.
 [scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) shows each of these refusals with the token of the API service's account.
 It shows the exec into the pods of two sandboxes too.
 
+### A port bridge and a terminal through a control service
+
+A control service, `boxfork-control`, carries a port bridge and a terminal session to the cluster of the sandbox.
+The page [clusters.md](clusters.md#port-bridges-and-terminal-sessions) tells a user how, and [internals/control.md](internals/control.md#port-bridges-and-terminal-sessions) gives the steps.
+
+Who can read the traffic of such a session on its way:
+
+- **TLS is for each connection, and the control service is an end of each.** The client connects to the control service with HTTPS when the control service has `--tls-cert`.
+  The daemon or the API service connects to the control service with HTTPS when its `--join` address is `https`.
+- **The control service has each byte in clear.** It ends TLS on the two connections of each session, so each byte of each bridge and terminal is in clear in its memory.
+  It does not write those bytes to its log. A person who controls the machine of the control service can read and change them.
+- **On Kubernetes, the API server and the kubelet can read them too.** See [A port bridge and a terminal on Kubernetes](#a-port-bridge-and-a-terminal-on-kubernetes).
+- **A session needs the key of the control service.** The control service sends the daemon no header of the client.
+  Of an answer of the daemon, the client gets only the status, the body, `Content-Type` and `Retry-After`.
+  The key of a daemon and the join token never go to the client.
+- **A join token gets the sessions of its cluster.** A program with the join token of a cluster can join in the place of that cluster.
+  It then gets the sessions of the sandboxes of that cluster, as it gets its other requests. Keep each join token as secret as an API key.
+- **A session goes only to the cluster of the record of its sandbox.** A cluster that says that it has the sandbox of another cluster does not get its sessions.
+  Two clusters can say that they have a sandbox that the control service does not know. The answer is then 409 `cluster_conflict`, and the session goes to neither.
+- **A kill of the control service is a cut for the client.** The control service sets a linger of 0 on each connection of a session from the start.
+  Thus a client never reads the end of a killed control service as the end of the program's stream.
+  The daemon reads a client that is gone, and it ends what the session ran in the sandbox.
+- **A control service has a limit of sessions.** `--max-sessions`, 1024 by default, bounds the sessions that it carries at one time. One more gets 429 `limit_reached`.
+
 ## What comes back from a sandbox is not trusted
 
 `boxfork run --out <dir>` and `boxfork cp <sandbox>:<dir> <dir>` copy a directory of a sandbox to the machine of the person.
@@ -1375,6 +1400,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - In the process isolation mode, these are not proven: a kernel with a Landlock ABI below 4, MIG, and arm64 with a GPU.
   The provider of OpenEnv did not run in a rented container.
 - An unprivileged pod of Kubernetes and a runner of a build service are not proven.
+- A port bridge and a terminal through a control service ran on one computer only.
+  They ran in the tests of the control service, and by hand to a daemon on Docker with gVisor.
+  No run used two machines or a real network between the client, the control service and the daemon.
 - In the process isolation mode, no program of the x32 ABI ran, and no program for i386 or AArch32 ran.
   The refusal of their calls comes from the code and from a test that runs the program of the filter for amd64 and for arm64.
 - In a container with the default rights of Docker, the profile of Docker refuses the namespace flags of `clone` and `clone3` first.

@@ -18,6 +18,7 @@ The CLI, the Python SDK, the TypeScript SDK, the MCP server and the tool kit wor
 - A cluster is one daemon or the API service of one Kubernetes cluster. Both join with a join token.
 - A client selects a cluster with a placement, for example `placement={"cloud": "aws"}`. A daemon ignores the placement.
 - When the control service stops, the sandboxes continue to run, but the requests through it fail.
+- A port bridge and a terminal session go through the control service too. Each cluster must run a daemon or an API service of a release after 0.4.1.
 - Keep each join token as secret as an API key: a program with the token gets the requests of that cluster.
 - No run used two machines, a real network or a real GPU.
 
@@ -85,6 +86,7 @@ Each `token` command sets the labels again, so a command without `--label` remov
 | `--tls-cert <file>` | none | The certificate file, in PEM format with its chain. It needs `--tls-key`. |
 | `--tls-key <file>` | none | The private key file, in PEM format. |
 | `--wait <duration>` | `30s` | The maximum time that a request waits for a cluster without an open connection. |
+| `--max-sessions <n>` | `1024` | The maximum of port bridges and terminal sessions open through the control service at one time. One more gets 429 `limit_reached`. See [Port bridges and terminal sessions](#port-bridges-and-terminal-sessions). |
 
 ## Join a daemon
 
@@ -149,6 +151,8 @@ curl -H "Authorization: Bearer $CONTROL_KEY" https://control.example.com:7443/v1
 ```
 
 The answer has one item for each cluster. `connected` is `true` when the cluster has an open connection.
+`tunnels` counts the open connections of the cluster, and `sessions` counts the port bridges and terminal sessions that the control service carries to it.
+Each session holds one of those connections.
 `gpus` gives the GPUs that the daemon reported when its last connection opened.
 
 ## Use the control service
@@ -198,6 +202,41 @@ Then the control service puts these clusters in a sequence and tries them one af
 A fork stays in the cluster of its sandbox, because the fork needs the files of that sandbox.
 If no cluster agrees with the rules, the answer is `no_cluster`, or `gpu_unavailable` for a GPU.
 
+## Port bridges and terminal sessions
+
+A port bridge and a terminal session work through the control service, with its address and its API key.
+These clients need no change: `boxfork port-forward`, `boxfork shell`, `forward` and `open_port` of the Python SDK, and `forward` and `openPort` of the TypeScript SDK.
+
+The control service sends each session to the cluster of its sandbox, on one of the connections that the cluster opened.
+That connection carries the session and nothing else, and the daemon opens a new connection at once.
+Thus the machine of a daemon opens no port for a session, and an open session holds up no other call.
+The page [internals/control.md](internals/control.md#port-bridges-and-terminal-sessions) gives the steps.
+
+A session ends as it ends on a daemon:
+
+- A bridge ends in the ordinary way only when the program in the sandbox closed its side.
+  Each other end is a reset, which the clients report as a cut: `BridgeCut` in the SDKs, and a reset of the local connection in `boxfork port-forward`.
+- A terminal session ends with the exit code of its program, or with the reason why it ended without one.
+  If the connection to the cluster breaks, the reason names the cluster.
+- A kill or a stop of the control service is a cut for the client. The daemon then ends what the session ran in the sandbox.
+
+The answers of the daemon before the session opens reach the client as the daemon gave them, for example 502 `port_closed`.
+The control service itself gives these answers:
+
+| Answer | Cause | What to do |
+|---|---|---|
+| 429 `limit_reached`, with `Retry-After: 5` | The control service carries `--max-sessions` sessions, 1024 by default. | Close a session, or try again later. |
+| 501 `unsupported` | The cluster of the sandbox runs a daemon or an API service of 0.4.1 or earlier. The message names the cluster, its version and the version to upgrade to. | Upgrade that cluster. |
+| 503 `control_stopping` | The control service stops. | Open the session again when the control service runs. |
+| 503 `cluster_unavailable` | The cluster of the sandbox has no open connection. | Open the session again when the cluster is back. |
+| 409 `cluster_conflict` | Two or more clusters say that they have the sandbox. | Tell the operator of the control service. |
+
+**Upgrade each cluster.** A daemon or an API service of 0.4.1 or earlier ends a cut and an ordinary end of its connection in the same way.
+So the control service sends no session to such a cluster. The other calls to that cluster work as before.
+
+Over HTTPS the control service speaks HTTP/1.1 only.
+A session is an upgrade of HTTP/1.1, and HTTP/2 has no such upgrade. The CLI and the SDKs speak HTTP/1.1.
+
 ## What stops when the control service stops
 
 The control service holds no sandbox: all sandboxes are on the daemons.
@@ -208,6 +247,7 @@ Thus the sandboxes continue to run when it stops, but the requests through it st
 | Sandboxes | They continue to run. Each daemon applies the timeouts and the idle suspend. |
 | A request through the control service | It fails at once: the client cannot connect. The Python SDK raises `DaemonUnreachable`. |
 | A command that runs through the control service | It stops, as when a client closes its connection. A command in the background continues. |
+| A port bridge or a terminal session through the control service | A stop with `SIGTERM` ends it. A terminal session gets the reason, and a bridge gets a reset. A kill ends it as a cut. The daemon ends what the session ran in the sandbox. |
 | New sandboxes through the control service | None. |
 | A request directly to a daemon | It works, with the address and the API key of that daemon. |
 | The daemons | They try to connect again, first after 250 ms, then up to each 5 seconds. |
@@ -243,7 +283,9 @@ Each item below gives one risk and, where one exists, the way to limit it:
 
 - A person with the API key of the control service can use all sandboxes of all clusters.
 - A request that comes through the connection of a daemon does not need the API key of that daemon. The join token made the connection trusted.
-- A program with the join token of a cluster can join in the place of that cluster. It then gets the requests for that cluster: commands, files and their contents. Keep each join token as secret as an API key.
+- A program with the join token of a cluster can join in the place of that cluster. It then gets the requests for that cluster: commands, files and their contents, port bridges and terminal sessions. Keep each join token as secret as an API key.
+- The control service ends TLS on each connection. It thus has each byte of each port bridge and terminal session in clear in its memory. It does not write them to its log. See [security.md](security.md#a-port-bridge-and-a-terminal-through-a-control-service).
+- A session through the control service needs the API key of the control service. The key of a daemon and the join token never go to the client.
 - The labels of a cluster select the cluster for a placement. Without `--label` on `token`, the control service trusts the labels that the daemon reports. A daemon can then report the labels of a different cluster and get its new sandboxes. Give `--label` to prevent this.
 - The control service also trusts the GPUs that a daemon reports. A daemon can thus report GPUs that it does not have, and then get the sandboxes that ask for a GPU. The control service uses the GPU report only to select a cluster.
 - A cluster cannot get the requests for a sandbox, a snapshot or a pool of a different cluster. The first cluster that has an id keeps it, also if a different cluster lists the id. If two clusters say that they have an unknown object, the answer is `cluster_conflict`, and the request goes to neither.
@@ -260,11 +302,17 @@ Each item below gives one risk and, where one exists, the way to limit it:
 - The GPUs of a cluster are as the daemon reported them when its last connection opened. The daemon of the cluster makes the last decision.
 - The API service of a Kubernetes cluster reports no GPUs, because it cannot make a sandbox with a GPU yet. A sandbox with a GPU thus goes only to a daemon.
 - The tool kit and the MCP server cannot give a placement, so their `sandbox_create` goes to a cluster by the GPUs only.
+- A cluster of 0.4.1 or earlier gets no port bridge and no terminal session through the control service. Upgrade it.
+- A device on the way that ends a connection with an ordinary end, and not with a reset, gives the client an ordinary end. The client then cannot see a cut.
+- Over HTTPS the control service speaks HTTP/1.1 only.
 
 ## Not proven
 
 - The control service ran with daemons on the test engine, and with the API services of two kind clusters, all on one computer. See [internals/control.md](internals/control.md) for the checks.
+- Port bridges and terminal sessions ran through the control service by hand to a daemon on Docker with gVisor, on one arm64 Mac. `ports.sh` passed 117 checks and `shell.sh` passed 121 checks.
+  No run on this page carried a session through the control service to the API service of a Kubernetes cluster.
+- On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then arrives with TCP keep-alive, after 15 seconds. A probe on Linux lost no reset.
 - No run used a real GPU. The GPUs were stand-ins.
 - No run used two machines, a real network or a cloud cluster.
-- No run used the MCP server or the CLI through the control service. The tests used the Python SDK, the Go client and the HTTP API through it.
+- No run used the MCP server through the control service. The CLI ran through it in `ports.sh` and `shell.sh`. The tests used the Python SDK, the TypeScript SDK, the Go client and the HTTP API through it.
 - A test stopped a streamed command when its client closed the connection. No test stopped the control service while a command ran.

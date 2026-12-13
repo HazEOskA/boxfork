@@ -200,9 +200,11 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 
 - **The provider cannot read the `CMD` of an image.** The daemon clears that `CMD` when it creates the sandbox, and its API reports no part of the configuration of an image. An image without `openenv.yaml` needs `cmd`.
 - **One connection for each step costs one exec.** A client of OpenEnv keeps one WebSocket open, so it pays that cost one time. A client that opens a connection for each step pays about 10 ms for each step.
-- **A control service refuses a forward, and so does a cluster on Kubernetes before 1.30.** They answer the code `unsupported`.
-  Point the provider at the daemon of one machine, or at the API service of a cluster of 1.30 or later.
-  The provider did not run against a cluster yet: `scripts/proof/ports.sh` ran the `forward` of the SDK there.
+- **A cluster on Kubernetes before 1.30 refuses a forward.** It answers the code `unsupported`.
+  Point the provider at the daemon of one machine, at the API service of a cluster of 1.30 or later, or at a control service.
+  The provider ran against a kind cluster, directly and through a control service. See [On Kubernetes and through a control service](#on-kubernetes-and-through-a-control-service).
+- **A control service does not refuse a forward.** It carries the forward to the cluster of the sandbox, as a daemon carries one.
+  The cluster must run a daemon or an API service of a release after 0.4.1. A cluster of 0.4.1 or earlier gets the code `unsupported`.
 - **The port of `openenv.yaml` is not read.** The provider uses `BOXFORK_PORT` of the sandbox or port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
 - **The question for the port is one command, in the process isolation mode only.** Each start in a sandbox of that mode runs one command that reads `BOXFORK_PORT` and `TMPDIR`. A sandbox that is a container is asked nothing.
 - **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.
@@ -275,12 +277,43 @@ So a pool helps a short episode much more than it helps a cold start of a traine
 
 Four runs of the steps each second gave 41.0, 45.8, 39.3 and 30.2 without a pool, and 34.2, 33.4, 52.7 and 32.2 with one.
 
+## On Kubernetes and through a control service
+
+The same echo environment ran with the sandbox on Kubernetes, and through `boxfork-control` to a daemon and to a cluster.
+Each row is 3 runs of `many` of [openenv_client.py](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv_client.py), without a pool, 5 episodes for each environment.
+The client was a container of the image of the environment, which has OpenEnv in it.
+
+| Where the sandbox is, and the address of the client | The start of one environment | Steps each second, 1 environment | The start of 16 at the same time, median (at most) | Steps each second, 16 environments | CPU while 16 run |
+|---|---|---|---|---|---|
+| A kind cluster, the API service through a NodePort (HTTP) | 12.3, 12.7, 13.7 s | 19.1, 22.1, 19.2 | 52.2 (64.5), 47.6 (59.9), 50.5 (62.8) s | 13.1, 10.8, 13.6 | The API server of the cluster: 16, 16 and 17 % of a core |
+| The same cluster, through a control service (HTTPS) that its API service joined | 13.1, 12.7, 12.6 s | 21.0, 19.1, 19.5 | 60.9 (73.8), 55.0 (68.3), 63.3 (77.2) s | 9.3, 10.8, 14.4 | The API server: 17, 17 and 18 %. The control service: 3, 3 and 3 % |
+| A daemon on Docker with gVisor, through a control service (HTTP) that the daemon joined | 8.2, 8.2, 8.2 s | 19.8, 19.9, 21.8 | 63.7 (66.4), 76.0 (79.9), 77.6 (80.8) s | 19.4, 22.5, 26.6 | The control service: 3.0, 3.4 and 3.4 % |
+
+The control service took 2.2 to 3.0 seconds of CPU in a run of 16 environments, which lasted 73 to 87 seconds.
+The API server of the cluster took the same share with the control service and without it.
+Each byte of a step goes through the API server in both rows of Kubernetes, because each bridge there is an exec (decision 36).
+
+Read these numbers as runs of one machine:
+
+- The start of 16 environments is most of all the start of 16 servers of Python on 9 cores.
+  One environment alone starts in 8 to 14 seconds, and the 16 share the cores.
+- The steps each second of 16 environments count the span from the first episode to the last one.
+  Each environment does its 15 steps in about one second, and the 16 start over 10 to 15 seconds. That spread, and not the bridge, holds the number down.
+- The time of one bridge, measured beside the environments with `ports.sh` check 12, 3 turns of 100 requests:
+  - A daemon over HTTP: a new bridge 33.9 to 34.0 ms on the daemon, and 34.7 to 35.5 ms through the control service. A request on an open bridge took 0.2 ms more.
+  - Kubernetes: a new bridge 36.0 to 36.3 ms on the API service over HTTP, and 78.9 to 79.1 ms through the control service over HTTPS.
+    The new connection to the control service has a handshake of TLS in it, which the HTTP of the API service has not. A request on an open bridge took 0.3 ms more.
+
+The machine: an arm64 Mac, with a virtual machine of Podman of 9 cores and 12.5 GB of memory, kernel 7.1.8.
+The cluster was kind with Kubernetes 1.37.0, a control plane and 2 workers, and gVisor `release-20261130.0` in each node.
+The daemon ran in a container with Docker 29.10.2 and the same gVisor. The control service ran in a container on the network of kind, or in the container of the daemon.
+
 ## Not proven
 
 - One live proof ran: [openenv.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv.sh) with the echo environment of OpenEnv, under gVisor on arm64. The other environments of OpenEnv are not tested.
 - The image that OpenEnv publishes for the echo environment is amd64 only. The proof builds the same environment for arm64 from the published Space.
 - A GPU for an environment is not tested. `BoxforkProvider` takes no `gpu` option at this time.
-- The provider runs against the daemon of one machine. A control service is not tested, and a forward through one is refused.
+- The provider ran on one machine: against a daemon, against a kind cluster, and through a control service to each. No run used a cloud cluster, two machines or a real network.
 - `train` of [examples/trl_grpo.py](https://github.com/mvplab-ai/boxfork/blob/main/integrations/openenv/examples/trl_grpo.py) ran for one optimiser step on a CPU. It used `Qwen/Qwen2.5-0.5B-Instruct`, trl 1.19.0 and transformers 5.27.0, against the real API of the daemon on the engine in memory of `make testserver`. The policy called the tool, the environment answered, and the reward of the rollout came from that answer. A GPU, vLLM, a run of many steps, and the example against a container engine are not tested.
 - The sandboxes of that engine are ordinary processes of one machine and share its network. So the two environments of that run reached one server through two forwards. [openenv.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv.sh) proves many environments with a server of their own, under gVisor. It drives the client of OpenEnv and not the example.
 - The reward of an echo is 1 for every well formed call. A group whose rollouts all call the tool thus has no spread of reward, and the step moves no weight. The example proves the path and not a task to learn from.
