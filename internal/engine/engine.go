@@ -90,6 +90,11 @@ type CreateSpec struct {
 	PidsLimit  int64
 	// Runtime is the OCI runtime, such as "runsc"; empty is the engine default.
 	Runtime string
+	// NoCapabilities takes every Linux capability from the container, not
+	// only the few that no sandbox needs. A container that shares the
+	// kernel of the host gets it: under gVisor a capability is one of
+	// gVisor's own kernel, but in a plain container it is one of the host's.
+	NoCapabilities bool
 	// Network is "none" or a network name; empty is the engine default.
 	Network string
 	GPU     *GPURequest

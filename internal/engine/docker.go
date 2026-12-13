@@ -336,6 +336,11 @@ func (d *Docker) Create(ctx context.Context, spec CreateSpec) (string, error) {
 		// audit records are nothing a sandbox needs to create.
 		"CapDrop": []string{"NET_RAW", "MKNOD", "AUDIT_WRITE"},
 	}
+	if spec.NoCapabilities {
+		// The engine's default seccomp profile stays: nothing here names
+		// another one.
+		host["CapDrop"] = []string{"ALL"}
+	}
 	if spec.CPUs > 0 {
 		host["NanoCpus"] = int64(spec.CPUs * 1e9)
 	}

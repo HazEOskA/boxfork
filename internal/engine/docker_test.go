@@ -516,6 +516,34 @@ func TestCreateSendsLimitsHardeningAndGPUs(t *testing.T) {
 	}
 }
 
+// A container that shares the kernel of the host gets no capability of it,
+// cannot gain privileges, and keeps the engine's default seccomp profile:
+// nothing asks for another one or for none.
+func TestACreateWithoutCapabilitiesDropsThemAllAndKeepsTheRest(t *testing.T) {
+	f, d := startFakeAPI(t)
+	if _, err := d.Create(context.Background(), CreateSpec{Image: "ubuntu:24.04", Runtime: "runc", NoCapabilities: true, PidsLimit: 64, MemoryMB: 256}); err != nil {
+		t.Fatal(err)
+	}
+	host := f.created["HostConfig"].(map[string]any)
+	if got := host["CapDrop"]; !reflect.DeepEqual(got, []any{"ALL"}) {
+		t.Fatalf("CapDrop = %v, want [ALL]", got)
+	}
+	if _, set := host["CapAdd"]; set {
+		t.Fatalf("CapAdd sent: %v", host["CapAdd"])
+	}
+	if got := host["SecurityOpt"]; !reflect.DeepEqual(got, []any{"no-new-privileges"}) {
+		t.Fatalf("SecurityOpt = %v, want only no-new-privileges (the default seccomp profile stays)", got)
+	}
+	if host["Runtime"] != "runc" || host["PidsLimit"] != float64(64) || host["Memory"] != float64(256<<20) {
+		t.Fatalf("the runtime or a limit is missing: %v", host)
+	}
+	for _, key := range []string{"Privileged", "Devices", "Binds"} {
+		if _, set := host[key]; set {
+			t.Fatalf("%s sent: %v", key, host[key])
+		}
+	}
+}
+
 func TestCreateWithCDIAndWithoutOptionalSettings(t *testing.T) {
 	f, d := startFakeAPI(t)
 	ctx := context.Background()
