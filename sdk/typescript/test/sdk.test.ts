@@ -966,6 +966,12 @@ async function listener(status = 200, headers: string[] = [], body = '{"sandboxe
 
 const PROXY_NAMES = ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "NODE_USE_ENV_PROXY", "NODE_OPTIONS"];
 
+/** The variables that the error of a refused proxy says to start the program with. */
+function toSet(error: string | undefined): Record<string, string> {
+  const line = /Start the program again with (.+) in its environment/.exec(error ?? "")?.[1] ?? "";
+  return Object.fromEntries(line.split(" ").map((one) => one.split("=") as [string, string]));
+}
+
 describe("the key goes nowhere else", () => {
   // One use of the SDK in a program of its own, as the runtimes read their
   // proxy settings when they start.
@@ -1014,25 +1020,29 @@ describe("the key goes nowhere else", () => {
       // around it for one request, so the SDK sends nothing and says what to set.
       let r = await inItsOwnProgram("bun", set);
       expect(r.kind).toBe("BoxforkError");
-      expect(r.error).toContain("NO_PROXY");
       expect(r.error).toContain("Nothing was sent");
-      // With the daemon's host exempt, Bun goes there directly, and so does the SDK.
+      // The error names the line to start the program with, with the daemon's host in it.
+      expect(toSet(r.error)).toEqual({ NO_PROXY: "127.0.0.1" });
+      // With that line, Bun goes to the daemon directly, and so does the SDK.
+      expect(await inItsOwnProgram("bun", { ...set, ...toSet(r.error) })).toEqual({ ok: "direct\n" });
       expect(await inItsOwnProgram("bun", { ...set, NO_PROXY: "example.com, 127.0.0.1" })).toEqual({ ok: "direct\n" });
       // An exemption only counts if the runtime will act on it: one variable
-      // exempting the host and the other not is no exemption.
+      // exempting the host and the other not is no exemption. The line keeps what that variable lists.
       r = await inItsOwnProgram("bun", { ...set, NO_PROXY: "127.0.0.1", no_proxy: "example.com" });
-      expect(r.error).toContain("NO_PROXY");
+      expect(toSet(r.error)).toEqual({ no_proxy: "example.com,127.0.0.1" });
+      expect(await inItsOwnProgram("bun", { ...set, NO_PROXY: "127.0.0.1", ...toSet(r.error) })).toEqual({ ok: "direct\n" });
       // A program that drops the proxy from its own environment once it is
       // running has not changed what the runtime read when it started.
       r = await inItsOwnProgram("bun", { ...set, BOXFORK_TEST_UNSETS: "1" });
-      expect(r.error).toContain("NO_PROXY");
+      expect(toSet(r.error)).toEqual({ NO_PROXY: "127.0.0.1" });
       // Plain Node pays a proxy in the environment no attention: nothing to refuse.
       expect(await inItsOwnProgram("node", set)).toEqual({ ok: "direct\n" });
       // Told to follow it, Node is as Bun.
       for (const told of [{ NODE_USE_ENV_PROXY: "1" }, { NODE_OPTIONS: "--use-env-proxy" }] as Record<string, string>[]) {
         r = await inItsOwnProgram("node", { ...set, ...told });
         expect([told, r.kind]).toEqual([told, "BoxforkError"]);
-        expect(r.error).toContain("NO_PROXY");
+        expect(toSet(r.error)).toEqual({ NO_PROXY: "127.0.0.1" });
+        expect(await inItsOwnProgram("node", { ...set, ...told, ...toSet(r.error) })).toEqual({ ok: "direct\n" });
         expect(await inItsOwnProgram("node", { ...set, ...told, no_proxy: "127.0.0.1" })).toEqual({ ok: "direct\n" });
       }
       // A proxy for another scheme is not in the way.
@@ -1066,8 +1076,15 @@ describe("the key goes nowhere else", () => {
         for (const name of PROXY_NAMES) delete process.env[name];
         Object.assign(process.env, { http_proxy: proxy.url }, env);
         const listing = Sandbox.list(url ? { url } : {});
-        if (works) expect([env, await listing]).toEqual([env, []]);
-        else expect([env, (await rejects(listing, BoxforkError)).message.includes("NO_PROXY")]).toEqual([env, true]);
+        if (works) {
+          expect([env, await listing]).toEqual([env, []]);
+          continue;
+        }
+        // The line that the error names ends with the host of the daemon, and lets the next request through.
+        const fix = toSet((await rejects(listing, BoxforkError)).message);
+        expect([env, Object.values(fix).every((list) => list.endsWith(url ? "localhost" : "127.0.0.1"))]).toEqual([env, true]);
+        Object.assign(process.env, fix);
+        expect([env, await Sandbox.list(url ? { url } : {})]).toEqual([env, []]);
       }
       expect(proxy.heard).toEqual([]);
       // A daemon elsewhere is reached as the environment says: only the local case is special.

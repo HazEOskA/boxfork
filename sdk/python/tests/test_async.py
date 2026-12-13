@@ -456,6 +456,30 @@ class TestAsyncOnly(Base):
 
 
 class TestErrors(unittest.TestCase):
+    def test_a_command_whose_connection_is_lost_is_sent_one_time(self):
+        """The fetch of Bun sends a request again when a kept connection closes with no answer.
+        Neither client does: the sync client keeps no connection, and the async one sends each request one time."""
+        def answer(method, _path, _body):
+            if method == "GET":
+                return 200, a_sandbox("sbx_1")
+            return None  # the daemon took the command, and the connection closes with no answer
+
+        sync = FakeDaemon(self, answer)
+        with self.assertRaises(boxfork.DaemonUnreachable):
+            Sandbox.connect("sbx_1", url=sync.url, api_key=SOME_KEY).run("echo one")
+        self.assertEqual([(m, p) for m, p, _b in sync.heard], [("GET", "/v1/sandboxes/sbx_1"), ("POST", "/v1/sandboxes/sbx_1/exec")])
+
+        kept = FakeDaemon(self, answer)
+
+        async def main():
+            sbx = await AsyncSandbox.connect("sbx_1", url=kept.url, api_key=SOME_KEY)
+            with self.assertRaises(boxfork.DaemonUnreachable):
+                await sbx.run("echo one")
+
+        run(main)
+        self.assertEqual([(m, p) for m, p, _b in kept.heard], [("GET", "/v1/sandboxes/sbx_1"), ("POST", "/v1/sandboxes/sbx_1/exec")])
+        self.assertEqual(kept.ports[1], kept.ports[0])  # the command went on the kept connection of the GET
+
     def test_a_tls_handshake_that_times_out(self):
         """asyncio.TimeoutError is not an OSError before Python 3.11; it is DaemonUnreachable all the same."""
         async def main():
