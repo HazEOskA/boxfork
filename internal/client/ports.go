@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"boxfork/internal/api"
@@ -26,6 +27,8 @@ type Bridge struct {
 	// conn is the connection under the answer. EndInput needs it: the body
 	// of an upgraded answer offers no way to close one half.
 	conn net.Conn
+	// ended is set once EndInput closed the write half.
+	ended atomic.Bool
 }
 
 // Bridge opens a connection to a port of a sandbox. The daemon hands the
@@ -124,8 +127,15 @@ var ErrBridgeCut = errors.New("the connection to the port of the sandbox ended b
 // start, with a linger of 0, so a process that is killed resets it too. A
 // crash of a machine sends nothing at all: the read then waits until TCP
 // keep-alive finds that the peer is gone, and fails with a cut.
+//
+// A Write in another goroutine can take the reset, and this read then gets
+// an end of the stream: the state of the connection says which end it was
+// (api.ResetSeen).
 func (b *Bridge) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
+	if errors.Is(err, io.EOF) && b.conn != nil && !b.ended.Load() && api.ResetSeen(b.conn) {
+		return n, fmt.Errorf("%w (a write took the reset of the connection)", ErrBridgeCut)
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 		// net.ErrClosed is this caller's own Close, which is not an end the
 		// daemon said anything about.
@@ -142,6 +152,7 @@ func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }
 // program whose caller closed the write half of its connection does.
 func (b *Bridge) EndInput() error {
 	if cw, ok := b.conn.(interface{ CloseWrite() error }); ok {
+		b.ended.Store(true)
 		return cw.CloseWrite()
 	}
 	return errors.New("this connection cannot be closed one way, so the program in the sandbox cannot be told that the input ended")

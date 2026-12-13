@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+	"time"
 
 	"boxfork/internal/client"
 )
@@ -145,6 +146,60 @@ func TestABridgeThatTheSandboxEndedIsAnErrorAndNotIoEOF(t *testing.T) {
 	}
 	if !errors.Is(rerr, client.ErrBridgeCut) {
 		t.Fatalf("the bridge ended with %v, want an error that wraps ErrBridgeCut", rerr)
+	}
+}
+
+// The system gives the reset of a connection to the first call after it.
+// Here a goroutine writes while the sandbox is killed, so its Write takes
+// the reset, and the Read after it gets the end of the stream: on Linux,
+// without the state of the connection, that read as a whole answer.
+func TestACutThatAWriteTakesIsStillACut(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(conn net.Conn) {
+		conn.Write([]byte("hi"))
+		go io.Copy(io.Discard, conn)
+		<-held
+		conn.Close()
+	})
+	b, err := c.Bridge(ctx, sb.ID, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, err := io.ReadFull(b, make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		chunk := make([]byte, 64<<10)
+		for {
+			if _, err := b.Write(chunk); err != nil {
+				wrote <- err
+				return
+			}
+		}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := c.Kill(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wrote:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the writes did not end with the kill")
+	}
+	rerr := within(t, "the end of the bridge", func() error {
+		_, err := io.ReadAll(b)
+		return err
+	})
+	if !errors.Is(rerr, client.ErrBridgeCut) {
+		t.Fatalf("after a kill under writes the bridge ended with %v, want an error that wraps ErrBridgeCut", rerr)
 	}
 }
 

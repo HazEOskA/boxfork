@@ -18,6 +18,7 @@ import secrets
 import socket
 import ssl
 import struct
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -1025,11 +1026,52 @@ BRIDGE_CUT = ("the connection to the port of the sandbox ended before the progra
 #: Both are in the list because a system does not report a reset under TLS
 #: the same way on every version of Python: 3.10, 3.11 and 3.12 give the
 #: end of the TLS stream where 3.9, 3.13 and later give the reset.
-BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
+#:
+#: Each other failure of TLS on an open bridge is one too. A send in another
+#: thread that takes the reset leaves the TLS session broken, and the next
+#: read then fails with a plain ssl.SSLError: the stream did not end on its
+#: own either way.
+BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLError)
 
 
 def bridge_cut(why: BaseException) -> BridgeCut:
     return BridgeCut(f"{BRIDGE_CUT} ({why})")
+
+
+#: The option that gives the state of a TCP connection in its first byte,
+#: and the state of a connection that the system reset: TCP_INFO and
+#: TCP_CLOSE on Linux, TCP_CONNECTION_INFO and TCPS_CLOSED on macOS.
+_TCP_STATE = {"linux": (getattr(socket, "TCP_INFO", 11), 7), "darwin": (0x106, 0)}
+
+
+def reset_seen(sock: Any) -> bool:
+    """Whether the system reset the TCP connection under a plain socket.
+
+    The system gives the reset of a connection to the first call after it,
+    a read or a write, and the reads after that get the end of the stream.
+    So a thread that sends while the bridge is cut can take the reset, and
+    a recv then reads an ordinary end of a stream that was cut short. The
+    state of the connection still says it: a connection that the other side
+    reset is closed, and one that it ended in the ordinary way waits for
+    this side to close it.
+
+    It holds only while this side did not end its own write half: a
+    connection whose two halves ended in the ordinary way is closed too. A
+    side that ended its input sends nothing more, so its recv gets the reset
+    itself. A socket of TLS is not asked: a TLS stream without its goodbye
+    is a cut already (see :data:`BRIDGE_CUT_ERRORS`).
+    """
+    if isinstance(sock, ssl.SSLSocket):
+        return False
+    platform = "linux" if sys.platform.startswith("linux") else sys.platform
+    if platform not in _TCP_STATE:
+        return False
+    option, closed = _TCP_STATE[platform]
+    try:
+        state = sock.getsockopt(socket.IPPROTO_TCP, option, 1)
+    except (OSError, ValueError):
+        return False
+    return len(state) == 1 and state[0] == closed
 
 
 def reset_on_close(sock: socket.socket) -> None:

@@ -3270,6 +3270,69 @@ class TestPortsOfTheSyncClient(Base):
     TestPortsOfTheAsyncClient.
     """
 
+    def test_a_cut_that_a_send_takes_is_still_a_cut(self):
+        """The system gives the reset of a connection to the first call after
+        it. Here a thread sends while the sandbox is killed, so its sendall
+        takes the reset, and the recv after it reads an end of the stream: on
+        Linux, without the state of the connection, that read as a whole
+        answer. It must raise BridgeCut, and the forward must reset its local
+        client.
+        """
+        port = InTheSandbox(self, _a_part_then_silence).port
+        for url in (None, self.over_https()):
+            sbx = self.Sandbox.create(url=url)
+            with sbx.open_port(port) as stream:
+                self.assertEqual(stream.recv(), _PART)
+                failed = []
+
+                def send():
+                    try:
+                        while True:
+                            stream.sendall(b"u" * 65536)
+                    except OSError as e:
+                        failed.append(e)
+                sender = threading.Thread(target=send, daemon=True)
+                sender.start()
+                time.sleep(0.2)
+                sbx.kill()
+                sender.join(30)
+                self.assertTrue(failed, "the send did not end with the kill")
+                stream.raw.settimeout(30)
+                with self.assertRaises(BridgeCut):
+                    while stream.recv():
+                        pass
+
+        sbx = self.Sandbox.create()
+        with sbx.forward(port) as ports:
+            local = socket.create_connection(ports.address)
+            self.addCleanup(local.close)
+            self.assertEqual(local.recv(len(_PART)), _PART)
+            failed = []
+
+            def send_local():
+                try:
+                    while True:
+                        local.sendall(b"u" * 65536)
+                except OSError as e:
+                    failed.append(e)
+            sender = threading.Thread(target=send_local, daemon=True)
+            sender.start()
+            time.sleep(0.2)
+            sbx.kill()
+            sender.join(30)
+            local.settimeout(30)
+            end = "clean"
+            try:
+                while local.recv(65536):
+                    pass
+            except ConnectionResetError:
+                end = "a reset"
+            # The sender of this local client can take the reset of the
+            # forward in the same way: the state of its connection says it.
+            if end == "clean" and boxfork._api.reset_seen(local):
+                end = "a reset"
+            self.assertEqual(end, "a reset")
+
     def test_the_end_of_the_input_reaches_the_port_over_https(self):
         """The daemon serves TLS, and the end of the input goes under it.
 
