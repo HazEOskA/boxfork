@@ -126,6 +126,16 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/faultproxy" ./scripts/proof/faultproxy
           sudo env URL="$URL" PROXY="$RUNNER_TEMP/faultproxy" sh scripts/proof/reset-faults.sh 2>&1 | tee "$LOGS/reset-faults.log"
 
+      # Restarts the service with and without --allow-trusted, and leaves it
+      # without, as the installer made it.
+      - name: "a trusted sandbox, without gVisor (scripts/proof/trusted.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" \
+            ALLOW='sed -i "s/^BOXFORK_EXTRA_ARGS=.*/BOXFORK_EXTRA_ARGS=--allow-trusted/" /etc/boxfork/boxfork.env && systemctl restart boxfork' \
+            DENY='sed -i "s/^BOXFORK_EXTRA_ARGS=.*/BOXFORK_EXTRA_ARGS=/" /etc/boxfork/boxfork.env && systemctl restart boxfork' \
+            sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/trusted.sh' 2>&1 | tee "$LOGS/trusted.log"
+
       - name: nothing of boxfork is left
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
