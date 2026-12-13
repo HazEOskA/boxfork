@@ -289,6 +289,8 @@ Most limits come from a flag of `boxfork serve`, and the daemon does not start a
 | Message | HTTP status and code | Limit | Action |
 |---|---|---|---|
 | `this host is at its limit of <n> sandboxes` | 429 `limit_reached` | `--max-sandboxes` | Kill the sandboxes that you do not need, or increase the limit. |
+| `the sandbox has <n> terminal sessions and port bridges open` | 429 `limit_reached` | `--max-sessions` | Close a session or a connection of a forward. Each is a process in the sandbox, so raise `--max-sessions` only with `--pids-limit`. |
+| `the list of the pods that the API service may run a process in is full` | 429 `limit_reached` | The list of the exec policy on Kubernetes: 20,000 pods | Remove sandboxes of the release. See [internals/kubernetes.md](internals/kubernetes.md#the-admission-policy-of-the-exec). |
 | `this host does not allow sandboxes without a timeout; the most is <duration>` | 400 `invalid_request` | `--max-timeout` | Give a timeout, for example `--timeout 30m`. |
 | `timeout <duration> is over this host's limit of <duration>` | 400 `invalid_request` | `--max-timeout` | Give a shorter timeout. |
 | `this host has no GPUs` | 409 `gpu_unavailable` | The GPUs that the daemon found at its start | See [A GPU is not seen](#a-gpu-is-not-seen). |

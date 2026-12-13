@@ -818,6 +818,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
+| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open, 128 by default. Close one. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 503 | `daemon_stopping` | The daemon stops. It ends the sessions that it has, so it opens no new one. The sandboxes keep running. |
 
@@ -826,9 +827,10 @@ See [Through a control service](#through-a-control-service).
 
 The API service on Kubernetes 1.30 and later serves this route as a daemon does.
 Each session is one exec of the API server.
-A client that reads nothing for more than about 61 seconds gets the end of the stream without an exit frame.
-That occurs only while the program has more to write than the buffers hold.
-After the program ended, the time is 10 seconds: the API server writes the exit status with that deadline.
+
+A client that reads nothing for 45 seconds, while output waits for it, gets the end of the stream without an exit frame.
+That occurs only while the program has more to write than the buffers hold. It occurs also after the program ended.
+A program that takes none of its input for 45 seconds ends the session in the same way. That occurs only while the client has more to send than the buffers hold.
 [internals/kubernetes.md](../internals/kubernetes.md#sessions) gives the details.
 
 `curl` cannot drive this route: it sends a request and reads an answer, and a session is neither.
@@ -974,6 +976,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
 | 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. On Kubernetes, also a helper before the session command. Create the sandbox again, or make it again from a snapshot of it. |
+| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open, 128 by default. Close one. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 500 | `internal` | The sandbox did not say whether the port is open. The message gives what went wrong: no answer in 30 seconds, an answer longer than 4 KiB with no end of a line, an answer that is neither `OK` nor `ERR`, or a helper that could not run at all. |
 | 502 | `port_closed` | Nothing in the sandbox listens on that port. The message gives what the sandbox said. Start the program that serves the port, and then open the bridge again. |
 | 501 | `unsupported` | This engine holds no connection that lasts into a sandbox. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
@@ -988,10 +991,8 @@ See [Through a control service](#through-a-control-service).
 
 The API service on Kubernetes 1.30 and later serves this route as a daemon does, with the same ends of the connection.
 Each connection is one exec of the API server, which carries each byte.
-A client that reads nothing for more than about 61 seconds reads a reset.
-That occurs only while the port has more to send than the buffers hold.
-After the program closed its side, the time is 10 seconds.
-The API server writes the exit status of the helper with that deadline.
+A client that reads nothing for 45 seconds, while the port has more to send than the buffers hold, reads a reset.
+That holds also after the program closed its side.
 [internals/kubernetes.md](../internals/kubernetes.md#sessions) gives the details.
 
 #### Clients

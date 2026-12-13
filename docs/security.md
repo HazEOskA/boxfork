@@ -826,12 +826,16 @@ What that means:
 
 - **The API server and the kubelet carry each byte, and they can read it.** Each part of the path uses TLS, but the API server and the kubelet are ends of it.
   A person who controls the API server, a kubelet or containerd of the node can read and change the traffic of each bridge and terminal.
-- **The audit log of the API server keeps no secret of a session.** The command line of each session is `/.boxfork/guest session`.
-  The program, its variables and its folder go on the input of the exec, after the request.
+- **The audit log of the API server keeps nothing of a session.** The command line of each session is `/.boxfork/guest session`, and that of each hangup is `/.boxfork/guest hangup`.
+  The program, its variables, its folder and the mark of the hangup go on the input of the exec, after the request.
   The audit log keeps the request, and not what goes through the stream.
-- **A reset is a cut also on Kubernetes.** The client reads a reset where the exec ended without its program, also where client-go ended a WebSocket whose reader waited for about 61 seconds.
+- **A reset is a cut also on Kubernetes.** The client reads a reset where the exec ended without the status of its program.
+  It reads one too where the bytes of the session waited for 45 seconds: the API service then cuts the session.
   Through `kubectl port-forward` a reset reaches the client as an ordinary end.
   Use a path that passes a reset, such as a NodePort or a load balancer.
+- **A session cannot fill its sandbox with processes.** Each session and bridge is a process of the helper in the sandbox, two on Kubernetes.
+  One sandbox has a maximum of 128 open at once (`--max-sessions`), and the next one gets 429 with the code `limit_reached`.
+  A sandbox at its limit of processes cannot start a command, and on Kubernetes such a sandbox ended.
 
 ### What a person who controls the API service can do on Kubernetes
 
@@ -851,6 +855,11 @@ Without the policy, the same person can also run a program in the pod of the ope
 Those rights make, change and delete pods of the namespace at the Pod Security level `baseline`, with each service account of the namespace.
 They also write the status of each Sandbox object, and delete the budgets of the moves.
 The same person also reaches each other pod of the namespace, such as the pods of a second release.
+
+The API service can read the list, to say why the policy refuses an exec, and it cannot change it.
+The list holds a maximum of 20,000 pods. A pod that it leaves out gets no exec, and the name of a pod that is gone always leaves the list.
+While the operator does not run, the list does not change: the name of a pod that is gone stays on it.
+Someone else can make a pod with that name in the namespace. Until the operator runs again, a person who controls the API service can run a process in that pod.
 
 In both cases, the node agent and the registry are in a namespace of their own.
 The API service has no right in that namespace.

@@ -27,13 +27,19 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 - The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
   Its tool kit refuses a negative `gpu` at the start.
 - [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
+- A limit of terminal sessions and port bridges for one sandbox: `--max-sessions` of the daemon and of the API service, and `api.maxSessions` of the chart.
+  The default is the limit of processes of a sandbox divided by 32, thus 128. The next session gets 429 with the code `limit_reached`.
+  Before, many bridges to one sandbox took its processes, and then no command started in it. On Kubernetes such a sandbox ended.
 - A port bridge and a terminal session on Kubernetes 1.30 and later ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
   `boxfork port-forward`, `boxfork shell`, and `forward` and `open_port` of the Python SDK now work against the API service of a cluster.
   Each session is one exec of the API server over a WebSocket, which carries each byte.
   The helper is now version 7: a sandbox from a pod made before the upgrade gives the code `helper_too_old`.
 
-  A client that reads nothing for more than about 61 seconds, while the port has more to send, gets a cut.
-  After the program ended, the time is 10 seconds, the deadline of the API server for the exit status.
+  The helper of a session carries the program in frames, and it ends only after the API service read the status of the program.
+  Thus a client that pauses after the program ended still gets each byte and the status.
+  A client that reads nothing for 45 seconds, while the port has more to send, gets a cut. The API service cuts the session before client-go ends its WebSocket, which leaves nothing behind.
+  A sandbox that ends on its own cuts its sessions after 5 seconds.
+
   Decision 32 in [docs/decisions.md](docs/decisions.md) gives the design.
   The routes are the same as on a daemon, so `Sandbox.forward` and `Sandbox.openPort` of the TypeScript SDK reach a cluster too.
   They did not run against one.
@@ -46,6 +52,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
   The value `execPolicy.enabled` is on by default, and it needs Kubernetes 1.30. On an older cluster the chart refuses to install until you set it to `false`.
   The policy reads the new custom resource `SandboxPodSet`. Before `helm upgrade`, run `kubectl apply --server-side -f operator/chart/crds/`.
+  The list holds a maximum of 20,000 pods. A sandbox whose pod the full list leaves out gets 429 with the code `limit_reached` for each exec.
+- The helper reads the mark of a hangup from its input, so the audit log of the API server of Kubernetes does not keep it.
 
 ### Changed
 
@@ -61,6 +69,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- On Kubernetes, each sandbox left a goroutine of client-go in the API service, with a connection to the API server.
+  Its connection for commands closes after a minute without a command, and the end of its input then timed out.
+  The goroutine logged `Websocket Ping failed` each 5 seconds until the API service stopped. Now such an exec is cut without the end of its input.
 - Under Bun, the TypeScript SDK sent a command, a write or another request that changes something two times or more, with no error.
   This occurred when the daemon closed the kept connection of the request before the answer ([#168](https://github.com/mvplab-ai/boxfork/issues/168)).
   Now the SDK sends each such request one time, under Bun and under Node. A `GET` keeps the kept connection.

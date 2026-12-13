@@ -367,6 +367,7 @@ The first four rows are options of the installer. Give each other flag in `--ext
 | `--max-snapshots <n>` | `0`: no limit | The maximum number of snapshots at one time. |
 | `--max-volumes <n>` | `0`: no limit | The maximum number of volumes at one time. |
 | `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. `0` keeps none. |
+| `--max-sessions <n>` | `0`: `--pids-limit` divided by 32, thus 128 | The maximum number of terminal sessions and port bridges of one sandbox at one time. |
 | `--default-timeout <duration>` | `5m` | The life of a sandbox that sets none. |
 | `--max-timeout <duration>` | `0`: no limit | The longest life that a sandbox can ask for. With this flag, the daemon refuses a sandbox without a timeout. |
 | `--default-image <image>` | `ubuntu:24.04` | The image of a sandbox that names none. |

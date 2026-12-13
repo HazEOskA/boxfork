@@ -932,6 +932,9 @@ Nothing ran on a cloud cluster or on a node with a GPU.
 - A port bridge or a terminal in a sandbox from a pod made before the upgrade to this release: the error is `helper_too_old`. Create the sandbox again.
 - A cut of a port bridge through `kubectl port-forward`. The reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
   Reach the API service through a NodePort, a load balancer or an ingress that passes an upgrade.
+- A client of a terminal session or a port bridge that reads nothing for 45 seconds, while output waits for it. The API service cuts the session.
+- More than 20,000 sandboxes of one release with an exec. The list of the exec policy holds no more, and a sandbox that it leaves out gets the error `limit_reached`.
+  While the operator does not run, a new sandbox gets no exec: the policy refuses it after 10 seconds.
 
 **Caution:** Before a `helm upgrade` to a release with the exec policy, apply the CRDs. Helm does not change them at an upgrade.
 Without the CRD of `SandboxPodSet`, the operator cannot write its list, and the policy refuses each exec of the API service:
