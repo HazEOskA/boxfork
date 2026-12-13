@@ -8,6 +8,15 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ## Unreleased
 
+### Added
+
+- The TypeScript SDK has the calls of the Python SDK ([#55](https://github.com/mvplab-ai/boxfork/issues/55)).
+  New are the pool calls, `Volume.create` with a placement, and the port bridge: `Sandbox.forward`, `Sandbox.openPort` and `BridgeCut`.
+  Under Bun over HTTPS, a port bridge has no end of an input.
+- The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
+  Its tool kit refuses a negative `gpu` at the start.
+- [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
+
 ### Changed
 
 - A fork keeps the model and minimum memory of the original GPU request. A count

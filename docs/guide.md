@@ -337,6 +337,8 @@ with sbx.open_port(8000) as stream:
     print(stream.recv())
 ```
 
+The TypeScript SDK has the same two calls, `forward` and `openPort`. [typescript-sdk.md](reference/typescript-sdk.md#ports) gives them.
+
 What to know about a port:
 
 - The port is a port of the sandbox's own loopback. A sandbox without a network has its loopback, so this works there too.
@@ -841,7 +843,7 @@ The daemon does not do this work for you yet. Issue [#137](https://github.com/mv
 - A proof of a sandbox that runs for days ([#136](https://github.com/mvplab-ai/boxfork/issues/136)). No sandbox of boxfork ran for longer than hours in a test.
 
 The helper of the Python SDK is built ([#135](https://github.com/mvplab-ai/boxfork/issues/135)): `run_steps` above.
-The TypeScript SDK does not have it.
+The TypeScript SDK has the same helper, `runSteps`, with the same rules. [typescript-sdk.md](reference/typescript-sdk.md#the-helper-for-a-long-task) gives it.
 
 ## What a sandbox can reach
 

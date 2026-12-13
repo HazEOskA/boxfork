@@ -57,6 +57,7 @@ With the MCP tools: `sandbox_exec` with `command`, `sandbox_write_file` and `san
 - [MCP server and tools](https://boxfork.dev/reference/mcp-and-tools/)
 - [CLI](https://boxfork.dev/reference/cli/)
 - [Python SDK](https://boxfork.dev/reference/python-sdk/)
+- [TypeScript SDK](https://boxfork.dev/reference/typescript-sdk/)
 - [HTTP API](https://boxfork.dev/reference/http-api/)
 - [Security model](https://boxfork.dev/security/): what a sandbox can reach, and what boxfork does not protect
 - [Host boxfork yourself](https://boxfork.dev/self-hosting/): which machine needs what, the install, the safety rules
