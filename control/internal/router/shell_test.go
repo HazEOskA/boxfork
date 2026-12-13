@@ -235,6 +235,10 @@ func TestAJoinConnectionThatBreaksCutsItsSessions(t *testing.T) {
 	if !errors.Is(err, client.ErrShellCutShort) || !strings.Contains(err.Error(), "between the control service and the cluster a") {
 		t.Fatalf("the session ended with %v", err)
 	}
+	// The reason names the cluster and no address of a machine on the way.
+	if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "tcp ") {
+		t.Fatalf("the reason of the cut names an address: %v", err)
+	}
 	sh.Close()
 	noSession(t, a)
 	deadline := time.Now().Add(wait)

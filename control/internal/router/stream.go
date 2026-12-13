@@ -528,7 +528,7 @@ func (s *Server) splice(ss *session) {
 // goes to the log alone.
 func tunnelCut(cluster string, err error) string {
 	if errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, os.ErrDeadlineExceeded) {
-		return fmt.Sprintf("the cluster %s took no bytes of the session for %s, so the connection to it ended; the program of the session was ended", cluster, tcpstate.UserTimeout)
+		return fmt.Sprintf("the cluster %s took no bytes of the session for %d seconds, so the connection to it ended; the program of the session was ended", cluster, int(tcpstate.UserTimeout/time.Second))
 	}
 	return fmt.Sprintf("the connection between the control service and the cluster %s ended before the session did; the program of the session was ended", cluster)
 }
