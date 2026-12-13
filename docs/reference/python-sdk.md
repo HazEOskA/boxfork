@@ -572,8 +572,22 @@ with sbx.open_port(8000) as stream:
 |---|---|
 | The program closes its side. | It comes back. |
 | The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It raises `BridgeCut`, because bytes on their way can be lost. If `recv` raised that `BridgeCut` before, `close()` does not raise it again. |
-| The program does not close its side in 2 seconds. | It raises `BoxforkError`, because it is not known that the bytes arrived. |
+| The program does not close its side in 2 seconds. | It raises `CloseNotConfirmed`, because it is not known that the bytes arrived. |
 | `sendall` sent no byte. | It closes the connection at once. No byte can be lost. |
+
+What `close()` gives for each client and each daemon, after a `sendall`:
+
+| Client and daemon | The program closes its side at the end of its input | The program sends while `close()` waits | The program holds its side open | The bridge is cut |
+|---|---|---|---|---|
+| Sync, `http://` or `https://` | It comes back. | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Async, `http://` | It comes back. | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Async, `https://` | It comes back. | `CloseNotConfirmed`: bytes can be lost | `CloseNotConfirmed` | `BridgeCut` |
+
+So no client raises on an ordinary close, where the program reads its input to the end and then closes its side.
+
+At the end of a `with` or `async with` block that raised, the bridge closes and the error of the block goes out.
+The close then raises no `BridgeCut` and no `CloseNotConfirmed` over it.
+At the end of a block that did not raise, the block raises what `close()` raises.
 
 The reason is Linux.
 On Linux, a close of a socket with unread bytes of the port is a reset.
@@ -653,11 +667,15 @@ The async client writes no such end, so it cuts no input short.
 
 Over an `http://` daemon, `close()` does what [`close()` of the sync client](#what-close-of-a-bridge-does) does.
 
-Over HTTPS, `asyncio` has no end of an input to give.
-Its close of the connection drops the bytes on their way when the program in the sandbox sends while it reads.
-And nothing tells that close from the program's own.
-So over HTTPS `close()` raises `BoxforkError` unless the program closed its side before `close()` began.
-Read the answer of the port to its end before `close()`, so that the program closes its side first, or use the sync client.
+Over HTTPS, `asyncio` has no end of an input but its close.
+That close sends what `asyncio` holds and the goodbye of TLS.
+It completes when the goodbye of the daemon arrives, and the daemon sends that when the program closes its side.
+So a close that completes in 2 seconds is the close of the program, and `close()` comes back.
+
+If the program sends while the close waits, `asyncio` ends the close at once with an `SSLError`, and bytes on their way go with it.
+`close()` then raises `CloseNotConfirmed`.
+To prevent this, read the answer of the port to its end before `close()`, or use the sync client.
+We measured the three cases on Linux with Python 3.9.25, 3.10.22, 3.12.16 and 3.15.3, and each version gave the same result.
 
 `close()` closes the connection in all cases: `asyncio` sends what it still holds, and then the goodbye of TLS.
 `close()` waits a maximum of 2 seconds for that, and `asyncio` finishes it in the background after that.
@@ -1045,6 +1063,7 @@ BoxforkError
 │   ├── GPUUnavailable
 │   └── SandboxReset
 ├── BridgeCut
+├── CloseNotConfirmed
 ├── CommandError
 │   └── StepFailed
 ├── TooManyRestarts
@@ -1061,6 +1080,7 @@ BoxforkError
 | `GPUUnavailable` | The code is `gpu_unavailable`. | The same as `APIError`. |
 | `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. Run it again if necessary. | The same as `APIError`. |
 | `BridgeCut` | A connection to a port of a sandbox ended before the program in the sandbox closed its side. What was read is not a whole answer. | none |
+| `CloseNotConfirmed` | `close()` of a bridge could not confirm that the program in the sandbox has every byte that `sendall` took, so bytes can be lost. The connection is closed. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). | none |
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
 | `StepFailed` | A step of [`run_steps`](#the-helper-for-a-long-task) failed for a reason of its own. | `step` (`int`), `command`, `completed`, and the fields of `CommandError` |
 | `TooManyRestarts` | The sandbox of a [`run_steps`](#the-helper-for-a-long-task) task ended again after `max_restarts` new sandboxes. | `step` (`int`), `command`, `restarts` (`int`), `reason` (`BoxforkError`), `completed` |

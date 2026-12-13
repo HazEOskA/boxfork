@@ -66,9 +66,10 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A kill of the sandbox right after `close()` cut the bytes that were still on their way. The program in the sandbox read an ordinary end of a short input.
 
   Now `close()` ends the input, reads and drops the answer, and waits a maximum of 2 seconds for the program to close its side.
-  It throws `BridgeCut` for a cut, and `BoxforkError` for a program that does not close its side in that time.
-  Under Bun over HTTPS and in the async Python client over HTTPS, `close()` cannot know that the bytes arrived.
-  There it throws `BoxforkError` unless the program closed its side first.
+  It throws `BridgeCut` for a cut, and the new `CloseNotConfirmed` for a program that does not close its side in that time.
+  The async Python client over HTTPS also raises `CloseNotConfirmed` when the program sends while `close()` waits.
+  Under Bun over HTTPS, `close()` cannot know that the bytes arrived, so it throws `CloseNotConfirmed` unless the program closed its side first.
+  At the end of a Python `with` block that raised, the error of the block goes out, and no error of the close hides it.
 
 ## 0.4.1 - 11 December 2026
 
