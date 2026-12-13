@@ -122,9 +122,10 @@ export class Toolkit {
   constructor(options: ToolkitOptions = {}) {
     this.idleTimeout = options.idleTimeout ?? 1800;
     if (!(this.idleTimeout > 0)) throw new BoxforkError("idleTimeout must be more than zero");
+    this.gpu = options.gpu ?? 0;
+    if (this.gpu < 0) throw new BoxforkError("gpu cannot be negative");
     this.connection = new Connection(options);
     this.image = options.image;
-    this.gpu = options.gpu ?? 0;
     this.maxSandboxes = options.maxSandboxes ?? 16;
     this.keep = options.keep ?? false;
   }
