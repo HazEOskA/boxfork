@@ -14,7 +14,11 @@
 #   c. scripts/proof/ports.sh, with PLATFORM=kubernetes;
 #   d. scripts/proof/shell.sh, with PLATFORM=kubernetes, a rollout of the
 #      API service as the restart, and the connections of the API pod for
-#      the check of TCP keep-alive.
+#      the check of TCP keep-alive;
+#   e. with CONTROL=yes, c and d and scripts/proof/control-cuts.sh go
+#      through a boxfork-control in the container of the client, over
+#      HTTPS: the API service joins it with the values of join, and the
+#      proofs get only its address and its key.
 #
 # The pods land where the scheduler puts them, on a cluster of one node or
 # of more. A measure of the API service runs on the node of its pod at the
@@ -32,7 +36,9 @@
 # cluster, default boxfork), NS (namespace, default boxfork), RELEASE
 # (default bf), TAG (image tag, default dev), BUILD (no: use the images in
 # the nodes), CLIENT (the name of the container of the client, default
-# boxfork-proof-client), ONLY (ports or shell: run that proof alone).
+# boxfork-proof-client), ONLY (ports, shell or cuts: run that proof alone),
+# CONTROL (yes: through a control service; see e), KEEP (yes: keep the
+# container of the client, with a control service in it, and the probes).
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 
@@ -43,6 +49,10 @@ TAG="${TAG:-dev}"
 BUILD="${BUILD:-yes}"
 CLIENT="${CLIENT:-boxfork-proof-client}"
 ONLY="${ONLY:-}"
+CONTROL="${CONTROL:-no}"
+# The variables that make the client trust the authority of the proof's own
+# control service: curl, Python and Go each read one of them.
+CAENV=""
 PROBE_NS="${PROBE_NS:-boxfork-proof-probe}"
 [ -n "${KUBECONFIG:-}" ] || { echo "set KUBECONFIG to the kubeconfig of the kind cluster"; exit 2; }
 if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" = podman ]; then ENGINE=podman; else ENGINE=docker; fi
@@ -54,8 +64,12 @@ bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 kc() { kubectl -n "$NS" "$@"; }
 nodes() { kind get nodes --name "$CLUSTER" 2>/dev/null; }
 cleanup() {
-	$ENGINE rm -f "$CLIENT" >/dev/null 2>&1
 	kc delete sandbox proof-sessions-kubectl --ignore-not-found --wait=false >/dev/null 2>&1
+	if [ "${KEEP:-no}" = yes ]; then
+		echo "== kept: the container $CLIENT, the probes and $T"
+		return
+	fi
+	$ENGINE rm -f "$CLIENT" >/dev/null 2>&1
 	kubectl delete namespace "$PROBE_NS" --ignore-not-found --wait=false >/dev/null 2>&1
 	rm -rf "$T"
 }
@@ -156,7 +170,8 @@ chmod +x "$T/bin/restart"
 $ENGINE rm -f "$CLIENT" >/dev/null 2>&1
 $ENGINE run -d --name "$CLIENT" --network kind \
 	-v "$PWD:/src:ro" -v "$T/bin:/opt/proof:ro" docker.io/library/alpine:3.22 sleep 86400 >/dev/null || exit 1
-$ENGINE exec "$CLIENT" apk add -q python3 curl >/dev/null || { echo "the client's tools did not install"; exit 1; }
+# iproute2: ss, for the connections of a control service in this container.
+$ENGINE exec "$CLIENT" apk add -q python3 curl iproute2 >/dev/null || { echo "the client's tools did not install"; exit 1; }
 # The image of the probes comes from this machine, as the client's did.
 $ENGINE save -o "$T/alpine.tar" docker.io/library/alpine:3.22 >/dev/null 2>&1 &&
 	kind load image-archive --name "$CLUSTER" "$T/alpine.tar" >/dev/null 2>&1 || { echo "the image of the probes did not load into the nodes"; exit 1; }
@@ -191,12 +206,89 @@ spec:
       volumes: [{name: host, hostPath: {path: /}}]
 EOF
 kubectl -n "$PROBE_NS" rollout status daemonset/probe --timeout=3m >/dev/null 2>&1 || { bad "the probes do not run on each node"; exit 1; }
-in_client() { $ENGINE exec -e PATH=/opt/proof:/usr/sbin:/usr/bin:/sbin:/bin -e KUBECONFIG=/opt/proof/kubeconfig "$@"; }
+# CAENV is a list of options, split on purpose.
+in_client() { $ENGINE exec -e PATH=/opt/proof:/usr/sbin:/usr/bin:/sbin:/bin -e KUBECONFIG=/opt/proof/kubeconfig $CAENV "$@"; }
 if in_client "$CLIENT" curl -fsS "$URL/v1/health" >/dev/null; then
 	pass "the client reaches the API service at $URL"
 else
 	bad "the client does not reach the API service at $URL"
 	exit 1
+fi
+
+if [ "$CONTROL" = yes ]; then
+	echo "== e. a boxfork-control in the container of the client; the API service joins it over HTTPS"
+	cip="$($ENGINE inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "$CLIENT")"
+	[ -n "$cip" ] || { bad "the address of the client on the network of kind is not known"; exit 1; }
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 -subj "/CN=boxfork proof CA" \
+		-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+		-keyout "$T/ca.key" -out "$T/bin/ca.pem" >/dev/null 2>&1 || { bad "openssl could not make the certificate authority"; exit 1; }
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=boxfork-control" \
+		-keyout "$T/bin/tls.key" -out "$T/tls.csr" >/dev/null 2>&1 || exit 1
+	printf 'subjectAltName=IP:127.0.0.1,IP:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$cip" >"$T/tls.ext"
+	openssl x509 -req -in "$T/tls.csr" -CA "$T/bin/ca.pem" -CAkey "$T/ca.key" -CAcreateserial -days 7 \
+		-extfile "$T/tls.ext" -out "$T/bin/tls.pem" >/dev/null 2>&1 || { bad "openssl could not make the certificate"; exit 1; }
+	# The key of a throwaway certificate, read by the container's root.
+	chmod 644 "$T/bin/tls.key"
+	(cd control && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$T/bin/boxfork-control" ./cmd/boxfork-control) || { echo "boxfork-control did not build"; exit 1; }
+	in_client "$CLIENT" boxfork-control token --data-dir /tmp/control kind >"$T/join-token" || { bad "boxfork-control token"; exit 1; }
+	$ENGINE exec -d "$CLIENT" sh -c 'exec /opt/proof/boxfork-control serve --listen 0.0.0.0:7443 --data-dir /tmp/control --tls-cert /opt/proof/tls.pem --tls-key /opt/proof/tls.key >/tmp/control.log 2>&1'
+	CAENV="-e SSL_CERT_FILE=/opt/proof/ca.pem -e CURL_CA_BUNDLE=/opt/proof/ca.pem"
+	URL="https://127.0.0.1:7443"
+	k=0
+	until in_client "$CLIENT" curl -fsS "$URL/v1/health" >/dev/null 2>&1; do
+		k=$((k + 1))
+		[ "$k" -lt 100 ] || { bad "the control service does not answer at $URL"; exit 1; }
+		sleep 0.2
+	done
+	KEY="$(in_client "$CLIENT" cat /tmp/control/api-key)"
+	kc create secret generic "$RELEASE-join" --from-file=token="$T/join-token" >/dev/null || exit 1
+	kc create secret generic "$RELEASE-join-ca" --from-file=ca.crt="$T/bin/ca.pem" >/dev/null || exit 1
+	if helm upgrade "$RELEASE" operator/chart -n "$NS" --reuse-values \
+		--set join.control="https://$cip:7443" --set join.clusterName=kind \
+		--set join.tokenSecret.name="$RELEASE-join" --set join.caSecret.name="$RELEASE-join-ca" \
+		--wait --timeout 6m >"$T/helm" 2>&1 && kc rollout status "deploy/$RELEASE-api" --timeout=5m >/dev/null 2>&1; then
+		pass "helm upgrade with join.control=https://$cip:7443, the token and the authority from Secrets"
+	else
+		bad "helm upgrade with the values of join: $(tail -n 3 "$T/helm")"
+		exit 1
+	fi
+	k=0
+	until in_client "$CLIENT" curl -fsS -H "Authorization: Bearer $KEY" "$URL/v1/clusters" 2>/dev/null | grep -q '"connected":true'; do
+		k=$((k + 1))
+		[ "$k" -lt 300 ] || { bad "the API service did not join the control service"; exit 1; }
+		sleep 1
+	done
+	pass "the API service joined the control service; the proofs go to $URL with the key of the control service"
+	# The commands of control-cuts.sh, which runs in the container of the
+	# client. joined waits until the cluster has its idle tunnels again.
+	cat >"$T/bin/joined" <<'EOF'
+#!/bin/sh
+k=0
+until curl -fsS -H "Authorization: Bearer $BOXFORK_API_KEY" "$BOXFORK_URL/v1/clusters" 2>/dev/null | grep -q '"connected":true,"tunnels":[4-9]'; do
+	k=$((k + 1)); [ "$k" -lt 600 ] || exit 1
+	sleep 0.5
+done
+EOF
+	# control-restart <signal>: the control service ends with the signal,
+	# KILL as a crash or TERM as a stop, and starts again.
+	cat >"$T/bin/control-restart" <<'EOF'
+#!/bin/sh
+pkill "-$1" -f 'boxfork-control serve'
+while pgrep -f 'boxfork-control serve' >/dev/null; do sleep 0.1; done
+setsid /opt/proof/boxfork-control serve --listen 0.0.0.0:7443 --data-dir /tmp/control --tls-cert /opt/proof/tls.pem --tls-key /opt/proof/tls.key >>/tmp/control.log 2>&1 </dev/null &
+exec joined
+EOF
+	# join-cut: for two seconds a firewall in the network of the API pod
+	# resets each packet of the join connections, as a network that breaks
+	# them; the API service and the control service run on.
+	cat >"$T/bin/join-cut" <<'EOF'
+#!/bin/sh
+rules='-p tcp --dport 7443 -j REJECT --reject-with tcp-reset'
+back='-p tcp --sport 7443 -j REJECT --reject-with tcp-reset'
+api-node "nsenter -t \$API -n sh -c 'iptables -I OUTPUT $rules && iptables -I INPUT $back && sleep 2; iptables -D OUTPUT $rules; iptables -D INPUT $back'" || exit 1
+exec joined
+EOF
+	chmod +x "$T/bin/joined" "$T/bin/control-restart" "$T/bin/join-cut"
 fi
 
 echo "== b. the exec policy holds the API service to the pods of sandboxes"
@@ -277,10 +369,23 @@ if [ -z "$ONLY" ] || [ "$ONLY" = shell ]; then
 	# The connections of the API service's own port, from the network of
 	# its pod, on the node where the pod runs at the time.
 	sockets="api-ss -tno state established 'sport = :7070'"
+	# Through a control service the client holds connections of the control
+	# service, and shell.sh reads them with ss in this container.
+	[ "$CONTROL" = yes ] && sockets=""
 	conns="api-ss -tn state established 'dport = :443 or dport = :6443'"
 	proof -e RESTART=/opt/proof/restart -e KILL_API=api-kill -e SOCKETS="$sockets" -e API_CONNS="$conns" -e API_DEPLOY="$RELEASE-api" "$CLIENT" sh /src/scripts/proof/shell.sh 2>&1 | tee "$T/shell" | sed 's/^/      /'
 	n="$(grep -c '^FAIL' "$T/shell")"
 	if grep -q '^== done, 0 failed' "$T/shell"; then pass "shell.sh: $(grep -c '^PASS' "$T/shell") checks passed"; else bad "shell.sh: $n checks failed"; fi
+fi
+if [ "$CONTROL" = yes ] && { [ -z "$ONLY" ] || [ "$ONLY" = cuts ]; }; then
+	echo "== f. scripts/proof/control-cuts.sh through the control service"
+	proof -e CLUSTER=kind -e KILL_DAEMON="api-kill && joined" -e CUT_JOIN=join-cut \
+		-e KILL_CONTROL="control-restart KILL" -e STOP_CONTROL="control-restart TERM" \
+		-e CONTROL_CONNS="ss -tn state established '( sport = :7443 )'" \
+		-e DAEMON_CONNS="api-ss -tn state established '( dport = :7443 )'" \
+		"$CLIENT" sh /src/scripts/proof/control-cuts.sh 2>&1 | tee "$T/cuts" | sed 's/^/      /'
+	n="$(grep -c '^FAIL' "$T/cuts")"
+	if grep -q '^== done, 0 failed' "$T/cuts"; then pass "control-cuts.sh: $(grep -c '^PASS' "$T/cuts") checks passed"; else bad "control-cuts.sh: $n checks failed"; fi
 fi
 
 echo "== done, $FAILS failed"

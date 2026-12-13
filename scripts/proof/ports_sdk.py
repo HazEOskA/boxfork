@@ -34,6 +34,7 @@ import socket
 import statistics
 import struct
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -488,6 +489,52 @@ def check_stall(sandbox_id, port, seconds):
     say(got=got, want=want, end=end, whole="yes" if got == want else "no")
 
 
+def check_twoway(sandbox_id, port, flowing):
+    """A bridge with bytes on their way in each direction until it ends.
+
+    One thread sends without end; this one reads the 256 MiB of the flood
+    server. Once a mebibyte came in each direction, the file named flowing
+    is made, and the caller cuts something on the way. The check then says
+    how the stream ended. A clean end must hold every byte.
+    """
+    sbx = connect(sandbox_id)
+    want = FLOOD_MIB << 20
+    got = 0
+    sent = [0]
+    stopped = [""]
+    stream = sbx.open_port(int(port))
+
+    def send():
+        piece = b"u" * 65536
+        try:
+            while True:
+                stream.sendall(piece)
+                sent[0] += len(piece)
+        except (BoxforkError, OSError) as e:
+            # The cut ends the sending as well; the end of the reading is
+            # what the check says, and this is said beside it.
+            stopped[0] = type(e).__name__
+    threading.Thread(target=send, daemon=True).start()
+    told = False
+    try:
+        while True:
+            piece = stream.recv()
+            if not piece:
+                break
+            got += len(piece)
+            if not told and got >= 1 << 20 and sent[0] >= 1 << 20:
+                open(flowing, "w").close()
+                told = True
+        end = "clean"
+    except BridgeCut:
+        end = "a cut"
+    except OSError as e:
+        end = "%s: %s" % (type(e).__name__, e)
+    stream.raw.close()
+    say(got=got, want=want, sent=sent[0], end=end, whole="yes" if got == want else "no", flowed="yes" if told else "no",
+        send_stopped=stopped[0])
+
+
 def check_listens(sandbox_id, port):
     """A bridge to a port, and the first line of what the program answers.
 
@@ -810,7 +857,7 @@ CHECKS = {
     "many": check_many, "closed": check_closed, "refused": check_refused, "limit": check_limit,
     "gone": check_gone, "killed": check_killed, "closes": check_closes,
     "acloses": check_acloses, "cutcli": check_cutcli, "reset": check_reset,
-    "listens": check_listens, "latency": check_latency,
+    "listens": check_listens, "latency": check_latency, "twoway": check_twoway,
 }
 
 
