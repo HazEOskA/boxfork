@@ -104,7 +104,10 @@ This applies in the two directions.
 A sandbox under gVisor does not get a plain container, because that is less isolation than it reports.
 A sandbox of the isolation `container` does not get gVisor either. Its code can need what gVisor does not have, and its report is then wrong.
 To use such a sandbox again, start the daemon in its mode, or kill the sandbox.
-A fork and a new sandbox get the isolation of the daemon as it runs now, and report it.
+
+A new sandbox gets the isolation of the daemon as it runs now, and reports it.
+A fork of such a sandbox that names no level gives copies of the isolation of the daemon now. Each copy is a new sandbox and reports what it runs under.
+A snapshot and a fork of a suspended sandbox of that kind also work. They use its saved files and make no container for it.
 
 ### Keep gVisor current
 
