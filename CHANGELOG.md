@@ -46,6 +46,14 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   leaves it suspended with its files. `run_steps` gives the error to its caller
   instead of treating the sandbox as ended (pull request [#165](https://github.com/mvplab-ai/boxfork/pull/165)).
 
+### Security
+
+- A sandbox keeps its isolation ([#169](https://github.com/mvplab-ai/boxfork/issues/169)). Before, a daemon that started again with `--isolation container` reset or woke a sandbox under gVisor in a plain container.
+  That sandbox still reported `gvisor`. Now the daemon gives a sandbox no container of another isolation, in the two directions.
+  A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
+- The files of a snapshot start a sandbox only through the field `snapshot`. The field `image` gets 400 for them, by a name, an ID, a part of an ID, a digest or a tag.
+  Before, a request named the image of a snapshot by its ID. The sandbox then did not count as a user of the snapshot.
+
 ## 0.4.1 - 11 December 2026
 
 ### Fixed
