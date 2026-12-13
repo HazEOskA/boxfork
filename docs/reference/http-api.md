@@ -64,6 +64,9 @@ The examples on this page use `http://127.0.0.1:7070` and the environment variab
 - A request body is JSON. An empty body is the same as `{}`.
 - The maximum size of a JSON body is 8 MiB.
 - A field that the API does not know is an error. The daemon does not ignore a field with a wrong name.
+- The daemon finds the name of a field in all cases of letters, for example `Isolation` for `isolation`.
+- A body that gives one field more than one time is an error, also in different cases of letters. For example, `{"isolation": "trusted", "Isolation": "gvisor"}` gets 400 `invalid_request`.
+  Such a body has a different meaning for different readers. The control service refuses it with the same answer.
 - A body that contains more than one JSON value is an error.
 - An answer is JSON with the header `Content-Type: application/json`. The file download and the streamed command are the exceptions.
 - A time is in RFC 3339 format, in UTC.

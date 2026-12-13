@@ -65,6 +65,10 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
 - The files of a snapshot start a sandbox only through the field `snapshot`. The field `image` gets 400 for them, by a name, an ID, a part of an ID, a digest or a tag.
   Before, a request named the image of a snapshot by its ID. The sandbox then did not count as a user of the snapshot.
+- A body that gives one field more than one time gets 400 `invalid_request`, also in different cases of letters, for example `isolation` and `Isolation`.
+  Before, the daemon took the last value, and the control service sent the daemon a body with the fields in a different sequence.
+  Thus `{"isolation": "trusted", "Isolation": "gvisor"}` gave a sandbox under gVisor from a daemon, and a trusted sandbox through the control service.
+  Now the daemon and the control service refuse such a body with the same answer.
 
 ## 0.4.1 - 11 December 2026
 

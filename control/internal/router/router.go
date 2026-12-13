@@ -476,13 +476,15 @@ func (s *Server) remove(kind store.Kind) http.HandlerFunc {
 }
 
 // ownFields are the fields of a create that the control service reads.
-var ownFields = []string{"placement", "gpu", "volumes", "snapshot", "name"}
+var ownFields = []string{"placement", "gpu", "volumes", "snapshot", "name", "isolation"}
 
 // readBody reads a JSON object body into its fields. An empty body is {}.
+// The fields are written out again for the daemon, in another order, and a
+// map keeps apart two names that the daemon takes as one: a body that
+// names a field more than one time is refused, as the daemon refuses it
+// (api.OneName). So the daemon reads the same as from the body itself.
 // The daemon matches the name of a field in any case, as encoding/json
-// does, so readBody gives each of ownFields the name it is looked up by. A
-// body with two names for one of them is refused: the daemon takes the
-// last, which a map does not keep.
+// does, so readBody gives each of ownFields the name it is looked up by.
 func readBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	if err != nil {
@@ -492,23 +494,18 @@ func readBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessag
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return fields, nil
 	}
+	if err := api.OneName(raw); err != nil {
+		return nil, invalid("invalid JSON body: %s", err)
+	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, invalid("invalid JSON body: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
 	for _, name := range ownFields {
-		var names []string
-		for k := range fields {
-			if strings.EqualFold(k, name) {
-				names = append(names, k)
+		for k, v := range fields {
+			if k != name && strings.EqualFold(k, name) {
+				fields[name] = v
+				delete(fields, k)
 			}
-		}
-		switch {
-		case len(names) > 1:
-			slices.Sort(names)
-			return nil, invalid("the body has the field %s more than one time: %s", name, strings.Join(names, ", "))
-		case len(names) == 1 && names[0] != name:
-			fields[name] = fields[names[0]]
-			delete(fields, names[0])
 		}
 	}
 	return fields, nil

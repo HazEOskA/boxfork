@@ -1245,7 +1245,7 @@ The other defences protect the machine, the API and the records:
 - **Network.** The network `boxfork` has traffic between containers off. `Docker.EnsureNetwork` reads the option back from the engine, and `boxfork info` shows the result.
 - **Metadata service.** `hostfw.Block` puts rules in the `DOCKER-USER` chain. The rules reject traffic from the sandbox network to the metadata addresses, but port 53 stays open ([hostfw.go](../internal/hostfw/hostfw.go)).
 - **API key.** `Server.auth` compares in constant time. `loadKey` refuses a key file that other users can read. The Go client follows no redirect, thus the key goes to no other address.
-- **Requests.** `decode` refuses unknown fields and large bodies.
+- **Requests.** `decode` refuses unknown fields and large bodies. `OneName` refuses a body that gives one field more than one time, in any case of letters.
 - **Clients that go away.** `Server.unheard` kills a sandbox when its client is gone before the answer.
 - **State file.** `save` writes a temporary file, calls `Sync` and renames.
 - **Plain HTTP.** `serve` writes a warning when the API listens on an address that is not loopback without TLS.
