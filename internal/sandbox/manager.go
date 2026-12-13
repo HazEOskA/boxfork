@@ -466,7 +466,7 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 		}
 		return plain, nil
 	}
-	reason, err := tryRuntime(ctx, eng, "runsc", image, helper)
+	reason, err := tryRuntime(ctx, eng, "runsc", false, image, helper)
 	if err != nil {
 		return Detection{}, fmt.Errorf("could not check whether gVisor works: %w", err)
 	}
@@ -480,10 +480,42 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 	return Detection{Runtime: "runsc", Isolation: IsolationGVisor}, nil
 }
 
-// tryRuntime starts and removes one container with the runtime. A reason means
-// the runtime does not work; an error means the trial itself could not be run,
-// so nothing is known.
-func tryRuntime(ctx context.Context, eng engine.Engine, runtime, image string, helper func(arch string) ([]byte, error)) (reason string, err error) {
+// DetectTrusted picks the runtime of a trusted sandbox for --allow-trusted:
+// the engine's default where that is a plain runtime, and runc where the
+// default is gVisor's or not named. A runtime is gVisor's by its program
+// (Info.GVisor), whatever its name. A trial container without capabilities
+// then proves that the engine runs it under that runtime, as Detect proves
+// gVisor; boot checks each trusted sandbox again.
+func DetectTrusted(ctx context.Context, eng engine.Engine, image string, helper func(arch string) ([]byte, error)) (string, error) {
+	info, err := eng.Info(ctx)
+	if err != nil {
+		return "", err
+	}
+	runtime := info.DefaultRuntime
+	if runtime == "" || info.GVisor(runtime) {
+		runtime = "runc"
+		if !info.HasRuntime(runtime) || info.GVisor(runtime) {
+			return "", fmt.Errorf("--allow-trusted needs a plain container runtime for trusted sandboxes, and the container engine runs its containers with %q by default and offers no runc beside gVisor (it offers: %s)", info.DefaultRuntime, strings.Join(info.Runtimes, ", "))
+		}
+	}
+	if !info.HasRuntime(runtime) {
+		return "", fmt.Errorf("--allow-trusted: the container engine names %q as its default runtime but does not offer it (it offers: %s)", runtime, strings.Join(info.Runtimes, ", "))
+	}
+	reason, err := tryRuntime(ctx, eng, runtime, true, image, helper)
+	if err != nil {
+		return "", fmt.Errorf("--allow-trusted: could not check the runtime %q for trusted sandboxes: %w", runtime, err)
+	}
+	if reason != "" {
+		return "", fmt.Errorf("--allow-trusted: the runtime %q for trusted sandboxes does not work: %s", runtime, reason)
+	}
+	return runtime, nil
+}
+
+// tryRuntime starts and removes one container with the runtime, without
+// capabilities where noCaps says so. A reason means the runtime does not
+// work; an error means the trial itself could not be run, so nothing is
+// known.
+func tryRuntime(ctx context.Context, eng engine.Engine, runtime string, noCaps bool, image string, helper func(arch string) ([]byte, error)) (reason string, err error) {
 	img, err := eng.EnsureImage(ctx, image)
 	if err != nil {
 		return "", err
@@ -500,12 +532,13 @@ func tryRuntime(ctx context.Context, eng engine.Engine, runtime, image string, h
 		Entrypoint: []string{guest.Path, "init"},
 		Labels:     map[string]string{LabelManaged: "true", LabelID: "probe"},
 		// No GPUs, whatever the image's own environment asks for.
-		Env:       map[string]string{gpuEnv: "void"},
-		CPUs:      1,
-		MemoryMB:  256,
-		PidsLimit: 64,
-		Runtime:   runtime,
-		Network:   "none",
+		Env:            map[string]string{gpuEnv: "void"},
+		CPUs:           1,
+		MemoryMB:       256,
+		PidsLimit:      64,
+		Runtime:        runtime,
+		NoCapabilities: noCaps,
+		Network:        "none",
 	})
 	if err != nil {
 		return err.Error(), nil

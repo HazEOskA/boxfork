@@ -114,7 +114,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case p == "/info":
 		io.WriteString(w, `{"Name":"fake","ServerVersion":"29.1.0","Architecture":"aarch64","OSType":"linux",
-			"DefaultRuntime":"runc","Runtimes":{"runc":{},"runsc":{"path":"/usr/bin/runsc"}},
+			"DefaultRuntime":"runc","Runtimes":{"runc":{},"runsc":{"path":"/usr/bin/runsc"},"fast":{"path":"/opt/gvisor/runsc"},"gv":{"runtimeType":"io.containerd.runsc.v1"},"crun":{"path":"/usr/bin/crun"}},
 			"DiscoveredDevices":[{"Source":"cdi","ID":"nvidia.com/gpu=0"},{"Source":"other","ID":"x"}]}`)
 
 	case strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
@@ -445,6 +445,12 @@ func TestInfo(t *testing.T) {
 	}
 	if !info.HasRuntime("runsc") || info.HasRuntime("kata") {
 		t.Fatalf("runtimes = %v", info.Runtimes)
+	}
+	// gVisor is known by its program, whatever name the engine gives it.
+	for name, gvisor := range map[string]bool{"runsc": true, "fast": true, "gv": true, "runc": false, "crun": false} {
+		if info.GVisor(name) != gvisor {
+			t.Errorf("runtime %s (%q) is gVisor: %v, want %v", name, info.RuntimePaths[name], info.GVisor(name), gvisor)
+		}
 	}
 	if !reflect.DeepEqual(info.CDIDevices, []string{"nvidia.com/gpu=0"}) {
 		t.Fatalf("cdi devices = %v", info.CDIDevices)

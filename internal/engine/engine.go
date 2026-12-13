@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -24,9 +26,20 @@ type Info struct {
 	OS             string
 	Runtimes       []string
 	DefaultRuntime string
+	// RuntimePaths is the program of each runtime that the engine names
+	// one for: its path, or the type of its containerd shim.
+	RuntimePaths map[string]string
 	// CDIDevices are the device names the engine can inject through the
 	// Container Device Interface, such as "nvidia.com/gpu=0".
 	CDIDevices []string
+}
+
+// GVisor reports whether a runtime of the engine is gVisor's, by whatever
+// name the engine gives it: "runsc", or a name of its own whose program is
+// runsc or the containerd shim of runsc, such as "runsc-kvm".
+func (i Info) GVisor(name string) bool {
+	program := i.RuntimePaths[name]
+	return name == "runsc" || path.Base(program) == "runsc" || strings.Contains(program, "runsc")
 }
 
 // HasRuntime reports whether the engine offers an OCI runtime by that name.

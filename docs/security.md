@@ -186,9 +186,13 @@ They are not a wall: a defect of the kernel that a process without capabilities 
 | The check of the runtime | `boot` reads the runtime of the container back, and removes a container that did not get the plain runtime. |
 
 The runtime of a trusted sandbox is the default runtime of the engine, for example `runc` on Docker, or `crun`.
-If the engine runs each container under gVisor by default, the daemon uses `runc`.
-If the engine has no runtime other than `runsc`, the daemon does not start with `--allow-trusted`.
-`trustedRuntime` in [cmd/boxfork/trusted.go](../cmd/boxfork/trusted.go) makes this selection.
+The daemon knows a runtime of gVisor by its program, `runsc` or the containerd shim of `runsc`, also under another name such as `runsc-kvm`.
+If the default runtime is one of gVisor, or the engine names no default, the daemon uses `runc`.
+If the engine has no plain runtime that it names, the daemon does not start with `--allow-trusted`.
+
+At its start, the daemon then starts one trial container without capabilities under the selected runtime.
+If the engine does not run it under that runtime, the daemon does not start.
+`DetectTrusted` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) makes this selection and the trial.
 
 Without capabilities, root in a trusted sandbox cannot do these operations.
 The proof script tries each of them as root, and each one fails:

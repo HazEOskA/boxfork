@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -150,12 +151,15 @@ func (d *Docker) call(ctx context.Context, method, p string, query url.Values, i
 
 func (d *Docker) Info(ctx context.Context) (Info, error) {
 	var raw struct {
-		Name              string
-		ServerVersion     string
-		Architecture      string
-		OSType            string
-		DefaultRuntime    string
-		Runtimes          map[string]json.RawMessage
+		Name           string
+		ServerVersion  string
+		Architecture   string
+		OSType         string
+		DefaultRuntime string
+		Runtimes       map[string]struct {
+			Path        string `json:"path"`
+			RuntimeType string `json:"runtimeType"`
+		}
 		DiscoveredDevices []struct{ Source, ID string }
 	}
 	if err := d.call(ctx, "GET", "/info", nil, nil, &raw); err != nil {
@@ -165,8 +169,14 @@ func (d *Docker) Info(ctx context.Context) (Info, error) {
 		Name: raw.Name, Version: raw.ServerVersion, Arch: raw.Architecture,
 		OS: raw.OSType, DefaultRuntime: raw.DefaultRuntime,
 	}
-	for name := range raw.Runtimes {
+	for name, rt := range raw.Runtimes {
 		info.Runtimes = append(info.Runtimes, name)
+		if program := cmp.Or(rt.Path, rt.RuntimeType); program != "" {
+			if info.RuntimePaths == nil {
+				info.RuntimePaths = map[string]string{}
+			}
+			info.RuntimePaths[name] = program
+		}
 	}
 	sort.Strings(info.Runtimes)
 	// Podman answers the same API; which one this is matters to a person
@@ -207,7 +217,7 @@ func (d *Docker) inspectImage(ctx context.Context, ref string) (Image, error) {
 			Volumes map[string]struct{}
 			Labels  map[string]string
 		}
-		RootFS               struct{ Layers []string }
+		RootFS struct{ Layers []string }
 	}
 	if err := d.call(ctx, "GET", "/images/"+ref+"/json", nil, nil, &raw); err != nil {
 		return Image{}, err

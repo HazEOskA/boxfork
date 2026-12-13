@@ -968,7 +968,7 @@ At its start, the daemon compares the state file with the engine. It keeps the r
 Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
 1. `serve` reads the flags and the TLS files. `engine.NewDocker` makes the engine client, and `Engine.Info` makes sure that the engine answers.
-   With `--allow-trusted`, `trustedRuntime` selects the runtime of a trusted sandbox from the runtimes of the engine.
+   With `--allow-trusted`, `sandbox.DetectTrusted` selects the plain runtime of a trusted sandbox, and a trial container proves it.
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
 3. `gpu.NewAllocator` reads the GPUs one time with `nvidia-smi`. With zero GPUs, the daemon has no GPU allocator.
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.

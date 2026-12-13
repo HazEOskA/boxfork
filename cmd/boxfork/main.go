@@ -272,7 +272,7 @@ func serve(args []string) error {
 			log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
 		}
 		if *allowTrusted {
-			if trusted, err = trustedRuntime(einfo); err != nil {
+			if trusted, err = sandbox.DetectTrusted(ctx, dockerEng, *image, guestbin.For); err != nil {
 				return err
 			}
 			log.Warn("trusted sandboxes are permitted (--allow-trusted): a request, and a model that a client gives the tools, can ask for a sandbox without gVisor, and the kernel of this machine is open to the code in it. See docs/security.md.",

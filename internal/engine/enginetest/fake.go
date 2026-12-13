@@ -69,6 +69,8 @@ type Fake struct {
 	// OnCommit, when set, is called with the container id in the middle of
 	// each commit, while the container is frozen as the real engine has it.
 	OnCommit func(id string)
+	// OnCreate, when set, is told the spec of each container made.
+	OnCreate func(spec engine.CreateSpec)
 	// OnRemove, when set, is called with the id before each removal.
 	OnRemove func(id string)
 	// ExecHook, when it returns a stream, stands in for the helper.
@@ -344,6 +346,9 @@ func (f *Fake) NetworkSubnets(_ context.Context, name string) ([]string, error) 
 }
 
 func (f *Fake) Create(_ context.Context, spec engine.CreateSpec) (string, error) {
+	if hook := f.OnCreate; hook != nil {
+		hook(spec)
+	}
 	if err := f.fail("Create"); err != nil {
 		return "", err
 	}

@@ -1261,7 +1261,7 @@ Issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) asks for such a leve
 - A volume carries files from a sandbox under gVisor to a trusted sandbox. The daemon keeps no record of who wrote a file in a volume.
 - Kubernetes has no trusted level. Podman, `crun` and a GPU in a trusted sandbox are not proven.
 
-Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `trustedRuntime` in [cmd/boxfork/trusted.go](../cmd/boxfork/trusted.go). [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.
+Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `DetectTrusted` in the same file. [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.
 
 ## 30. A sandbox keeps its isolation: the daemon gives it no container of another isolation
 
