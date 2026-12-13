@@ -37,12 +37,12 @@ const CLOSE_LINGER = 2_000;
 
 const BRIDGE_CUT =
   "the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
-  "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, the daemon stopped, " +
+  "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, the daemon or a control service on the way stopped, " +
   "or, on Kubernetes, this client took no bytes for 45 seconds";
 
 const CLOSE_CUT =
   "the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
-  "so bytes that sendAll took can be lost: the sandbox was killed or reset, it reached its timeout, the daemon stopped, " +
+  "so bytes that sendAll took can be lost: the sandbox was killed or reset, it reached its timeout, the daemon or a control service on the way stopped, " +
   "or the program reset its connection";
 
 const CLOSE_NOT_KNOWN =

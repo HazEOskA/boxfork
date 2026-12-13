@@ -56,7 +56,8 @@ class BridgeCut(BoxforkError):
 
     The daemon resets the connection for that, which is the one thing it can
     say in a stream of raw bytes: the sandbox was killed or reset, it reached
-    its timeout, or the daemon stopped. What was read is not a whole answer.
+    its timeout, or the daemon or a control service on the way stopped. What
+    was read is not a whole answer.
     """
 
 

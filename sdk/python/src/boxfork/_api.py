@@ -989,7 +989,7 @@ CLOSE_LINGER = 2.0
 #: What close() raises as BridgeCut for a bridge that was cut while it waited.
 CLOSE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
              "so bytes that sendall took can be lost: the sandbox was killed or reset, it reached its timeout, "
-             "the daemon stopped, or the program reset its connection")
+             "the daemon or a control service on the way stopped, or the program reset its connection")
 
 #: What close() raises when the program did not close its side in time.
 CLOSE_NOT_KNOWN = (f"the program in the sandbox did not close its side of the connection in {CLOSE_LINGER:g} seconds "
@@ -1013,7 +1013,7 @@ CLOSE_NOT_KNOWN_ASYNC_TLS = (
 #: the whole of it.
 BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
               "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
-              "the daemon stopped, or, on Kubernetes, this client took no bytes for 45 seconds")
+              "the daemon or a control service on the way stopped, or, on Kubernetes, this client took no bytes for 45 seconds")
 
 
 #: What a bridge that did not end on its own looks like to a client.
