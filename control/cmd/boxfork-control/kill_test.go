@@ -3,9 +3,16 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -237,6 +244,57 @@ func ends(t *testing.T, b *client.Bridge, sh *client.Shell) (bridge, session err
 		t.Fatalf("the bridge and the session did not end in %v", wait)
 	}
 	return bridge, session
+}
+
+// A control service over HTTPS speaks HTTP/1.1 also to a client that
+// offers HTTP/2, as curl does: HTTP/2 has no upgrade, and a request for a
+// bridge over it would reach the daemon without the headers of its
+// upgrade.
+func TestOverHTTPSABridgeIsAskedForInHTTP11(t *testing.T) {
+	control, _ := build(t)
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kder, _ := x509.MarshalECPrivateKey(key)
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	data := filepath.Join(dir, "data")
+	start(t, nil, control, "serve", "--listen", addr, "--data-dir", data, "--tls-cert", certFile, "--tls-key", keyFile)
+	roots := x509.NewCertPool()
+	cert, _ := x509.ParseCertificate(der)
+	roots.AddCert(cert)
+	deadline := time.Now().Add(wait)
+	for {
+		conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, NextProtos: []string{"h2", "http/1.1"}})
+		if err == nil {
+			got := conn.ConnectionState().NegotiatedProtocol
+			conn.Close()
+			if got == "h2" {
+				t.Fatal("the control service agreed to HTTP/2")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the control service did not answer over TLS: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // A daemon that is killed, and a control service that is killed, are cuts

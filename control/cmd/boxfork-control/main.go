@@ -137,7 +137,12 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: rt.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Handler: rt.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		// HTTP/1.1 only: a port bridge and a terminal session are upgrades
+		// of HTTP/1.1, which HTTP/2 does not have. A client that offers
+		// HTTP/2 over TLS, as curl does, would lose the headers of its
+		// upgrade on the way. The SDKs and the CLI speak HTTP/1.1.
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){}}
 	go rt.Sweep(ctx, 5*time.Minute)
 	clusters, _ := st.Clusters()
 	log.Info("boxfork-control is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "clusters", len(clusters), "data_dir", *dataDir)
