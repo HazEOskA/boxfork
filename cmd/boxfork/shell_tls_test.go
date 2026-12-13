@@ -94,6 +94,9 @@ func TestAShellSessionOnADaemonThatServesHTTPS(t *testing.T) {
 	srv := &http.Server{Handler: handler, TLSConfig: conf}
 	go serveOn(srv, ln)
 	t.Cleanup(func() { srv.Close() })
+	// Before the server closes, the daemon stops, as a daemon stops before
+	// its API: no write of a session lands in its folder after the test.
+	t.Cleanup(d.Close)
 
 	t.Setenv(client.PinEnv, certPath)
 	c, err := client.New("https://"+ln.Addr().String(), apitest.Key)
