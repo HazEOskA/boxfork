@@ -767,3 +767,37 @@ func TestALastingRefusalOfThePolicySaysWhy(t *testing.T) {
 		t.Fatalf("a pod that the full list left out gave %v, want the limit", err)
 	}
 }
+
+// The engine sends its beat to the helper, which ends a session whose
+// engine fell silent for four beats: a session that writes nothing for
+// longer than that stays open and ends with its program.
+func TestTheEngineKeepsAnIdleSessionWithItsBeats(t *testing.T) {
+	h := &theHelper{}
+	_, b, id := onKubernetes(t, h)
+	b.e.cfg.SessionBeat = 200 * time.Millisecond
+	st, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"sh", "-c", "sleep 3; echo alive"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var out strings.Builder
+	buf := make([]byte, 64)
+	for {
+		n, _, err := st.Next(buf)
+		out.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("an idle session ended with %v after %q", err, out.String())
+		}
+	}
+	if code, err := st.Wait(ctx); out.String() != "alive\n" || code != 0 || err != nil {
+		t.Fatalf("an idle session gave %q, %d, %v", out.String(), code, err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.specs) != 1 || h.specs[0].BeatMS != 200 {
+		t.Fatalf("the spec told the helper of beats %+v", h.specs)
+	}
+}

@@ -78,6 +78,14 @@ const maxHandshake = 4 << 10
 // and its close ends each of them.
 const DefaultSessionStall = 45 * time.Second
 
+// DefaultSessionBeat is how often the engine sends the helper of a session
+// a frame at the latest: FrameBeat where nothing else goes. A helper that
+// gets no frame for four beats, while it waits for one, takes the engine for
+// gone, ends each process of its session and then itself. So an API service
+// that was killed leaves no session in a pod for longer than that, and an
+// idle session that the API service holds stays open for hours.
+const DefaultSessionBeat = 15 * time.Second
+
 // SessionIO is what a session's exec carries.
 type SessionIO struct {
 	Stdin          io.Reader
@@ -168,7 +176,7 @@ func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, t
 	if err != nil {
 		return nil, err
 	}
-	frame, err := sessionFrame(spec, term)
+	frame, err := sessionFrame(spec, term, e.cfg.SessionBeat)
 	if err != nil {
 		return nil, err
 	}
@@ -228,6 +236,8 @@ func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, t
 		return nil, err
 	}
 
+	go s.beat(sctx, e.cfg.SessionBeat)
+
 	stream := &engine.ExecStream{
 		Stdin:  writerFunc(s.input),
 		Stderr: s.stderrSeen,
@@ -248,7 +258,7 @@ func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, t
 }
 
 // sessionFrame is the spec of a session as the helper reads it.
-func sessionFrame(spec engine.ExecSpec, term *guest.TermSize) ([]byte, error) {
+func sessionFrame(spec engine.ExecSpec, term *guest.TermSize, beat time.Duration) ([]byte, error) {
 	env := make(map[string]string, len(spec.Env))
 	for _, kv := range spec.Env {
 		k, v, ok := strings.Cut(kv, "=")
@@ -260,7 +270,7 @@ func sessionFrame(spec engine.ExecSpec, term *guest.TermSize) ([]byte, error) {
 	if term != nil && (term.Cols == 0 || term.Rows == 0) {
 		return nil, fmt.Errorf("%w: a terminal of %dx%d has no room", engine.ErrInvalid, term.Cols, term.Rows)
 	}
-	p, err := json.Marshal(guest.SessionSpec{Argv: spec.Argv, Env: env, Cwd: spec.WorkingDir, Term: term})
+	p, err := json.Marshal(guest.SessionSpec{Argv: spec.Argv, Env: env, Cwd: spec.WorkingDir, Term: term, BeatMS: beat.Milliseconds()})
 	if err != nil {
 		return nil, err
 	}
@@ -380,6 +390,28 @@ func (s *sessionStream) run(out io.Reader, in io.Writer, frame []byte, started c
 		default:
 			s.end(fmt.Errorf("the sandbox's helper sent a frame of type 0x%02x, which a session does not have", typ), 0)
 			return
+		}
+	}
+}
+
+// beat sends FrameBeat each period, so that the helper knows that the
+// engine is there: see DefaultSessionBeat. It ends with the session.
+func (s *sessionStream) beat(ctx context.Context, period time.Duration) {
+	if period <= 0 {
+		return
+	}
+	tick := time.NewTicker(period)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-s.stop:
+			return
+		case <-tick.C:
+			s.fw.Write(guest.FrameBeat, nil)
 		}
 	}
 }

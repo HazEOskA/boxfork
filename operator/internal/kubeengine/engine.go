@@ -97,6 +97,9 @@ type Config struct {
 	// either direction, before the engine cuts the session: see
 	// DefaultSessionStall.
 	SessionStall time.Duration
+	// SessionBeat is how often the engine sends a frame to the helper of a
+	// session at the latest: see DefaultSessionBeat.
+	SessionBeat time.Duration
 	// GoneGrace is how long a session or a command keeps its exec once its
 	// sandbox is gone or ended on its own: an exec that the end of its pod
 	// does not end is cut then.
@@ -174,6 +177,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.SessionStall == 0 {
 		cfg.SessionStall = DefaultSessionStall
+	}
+	if cfg.SessionBeat == 0 {
+		cfg.SessionBeat = DefaultSessionBeat
 	}
 	if cfg.GoneGrace == 0 {
 		cfg.GoneGrace = 5 * time.Second
