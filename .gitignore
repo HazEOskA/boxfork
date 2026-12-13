@@ -1,4 +1,9 @@
 /bin/
+# A program that "go build ./cmd/..." puts in the root.
+/boxfork
+/boxfork-guest
+/boxfork-testserver
+/boxfork-control
 /dist/
 internal/guestbin/bin/boxfork-guest-*
 *.test

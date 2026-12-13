@@ -103,6 +103,8 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - name: make docs-check
         run: make docs-check
+      - name: make tree-check
+        run: make tree-check
       - name: build the site and check its links and diagrams
         working-directory: site
         # The diagrams come from site/src/mermaid/. A diagram that changed
