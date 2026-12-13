@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -104,29 +105,39 @@ func SessionHandshake(in io.Reader, out io.Writer) (SessionSpec, error) {
 }
 
 // runSession implements `guest session`: the handshake, and then the
-// program in place of this process.
+// program. With a terminal the program takes the place of this process.
+// Without one this process stays as its parent: see superviseSession.
 func runSession(in io.Reader, out, errOut io.Writer) int {
+	tty := terminalOf(in) != nil
 	spec, err := SessionHandshake(in, out)
 	if err != nil {
 		fmt.Fprintf(errOut, "guest session: %v\n", err)
 		return 2
 	}
-	return execSession(spec, errOut)
+	path, env, code := prepareSession(spec, errOut)
+	if code != 0 {
+		return code
+	}
+	if tty {
+		return execSession(path, spec, env, errOut)
+	}
+	return superviseSession(path, spec, env, in, out, errOut)
 }
 
-// execSession replaces this process with the program of the spec. It
-// returns only when that cannot be done, with the status a shell gives for
-// the same failure: 127 for a program that is not there, and 126 for one
-// that cannot run.
-func execSession(spec SessionSpec, errOut io.Writer) int {
+// prepareSession moves to the folder of the spec, gives this process the
+// environment of the spec, and finds the program on the PATH of that
+// environment, as a shell finds it. The process carries the mark of the
+// session with that, so the hangup ends it too. A failure gives the status
+// a shell gives: 127 for a program that is not there, and 126 for one that
+// cannot run or a folder that is not there.
+func prepareSession(spec SessionSpec, errOut io.Writer) (path string, env []string, code int) {
 	if spec.Cwd != "" {
 		if err := os.Chdir(spec.Cwd); err != nil {
 			fmt.Fprintf(errOut, "guest session: %v\n", err)
-			return 126
+			return "", nil, 126
 		}
 	}
-	env := mergeEnv(os.Environ(), spec.Env)
-	// The program is found on the PATH it gets, as a shell finds it.
+	env = mergeEnv(os.Environ(), spec.Env)
 	os.Clearenv()
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -136,14 +147,79 @@ func execSession(spec SessionSpec, errOut io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(errOut, "guest session: %v\n", err)
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			return 127
+			return "", nil, 127
 		}
-		return 126
+		return "", nil, 126
 	}
-	err = syscall.Exec(path, spec.Argv, env)
+	return path, env, 0
+}
+
+// execSession replaces this process with the program. The program then has
+// the terminal of the exec as its own, with its signals and its status. It
+// returns only when that cannot be done.
+func execSession(path string, spec SessionSpec, env []string, errOut io.Writer) int {
+	err := syscall.Exec(path, spec.Argv, env)
 	fmt.Fprintf(errOut, "guest session: %s: %v\n", spec.Argv[0], err)
 	if errors.Is(err, os.ErrNotExist) {
 		return 127
 	}
 	return 126
+}
+
+// superviseSession runs the program as a child, with this process's input,
+// and copies its two outputs to this process's own. Once the program ends,
+// the outputs get drainGrace more, as a command of `guest run` does, and
+// this process ends with the status of the program.
+//
+// The reason is the exec of Kubernetes: its stream ends only when the last
+// process that holds its output closes it. A job that the program leaves in
+// the background holds it, so a session that this process left to the
+// program would stay open for as long as that job runs. A terminal has no
+// such end to wait for, so a session on one does not need this.
+func superviseSession(path string, spec SessionSpec, env []string, in io.Reader, out, errOut io.Writer) int {
+	cmd := exec.Command(path, spec.Argv[1:]...)
+	cmd.Args[0] = spec.Argv[0]
+	cmd.Env = env
+	cmd.Stdin = in
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintf(errOut, "guest session: %v\n", err)
+		return 126
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintf(errOut, "guest session: %v\n", err)
+		return 126
+	}
+	cmd.Stdout, cmd.Stderr = outW, errW
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(errOut, "guest session: %s: %v\n", spec.Argv[0], err)
+		return 126
+	}
+	outW.Close()
+	errW.Close()
+	var pumps sync.WaitGroup
+	pumps.Add(2)
+	go func() { defer pumps.Done(); io.Copy(out, outR) }()
+	go func() { defer pumps.Done(); io.Copy(errOut, errR) }()
+	err = cmd.Wait()
+	drained := make(chan struct{})
+	go func() { pumps.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(drainGrace):
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return exit.ExitCode()
+	default:
+		fmt.Fprintf(errOut, "guest session: %s: %v\n", spec.Argv[0], err)
+		return 126
+	}
 }

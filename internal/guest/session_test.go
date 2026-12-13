@@ -195,3 +195,36 @@ func TestMainNamesTheSessionCommandInItsUsage(t *testing.T) {
 		t.Fatalf("usage: %d %q", code, errOut.String())
 	}
 }
+
+// A session without a terminal ends when its program ends, also while a
+// job that the program left in the background holds the two outputs: the
+// exec of Kubernetes ends only when the last writer of its output closes
+// it, and that job can run for an hour. The job runs on, as on Docker.
+func TestASessionEndsWithItsProgramAndNotWithItsBackgroundJob(t *testing.T) {
+	cmd := sessionCmd(t)
+	cmd.Stdin = bytes.NewReader(specFrame(t, SessionSpec{Argv: []string{"sh", "-c", "sleep 30 & echo started; exit 4"}}))
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 4 {
+			t.Fatalf("the session ended with %v, want the program's status 4", err)
+		}
+	case <-time.After(10 * time.Second):
+		cmd.Process.Kill()
+		t.Fatal("the session waited for the job that its program left in the background")
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the session ended after %v", took)
+	}
+	if want := SessionReady + "\n" + SessionStart + "\nstarted\n"; out.String() != want {
+		t.Fatalf("the output is %q, want %q", out.String(), want)
+	}
+}
