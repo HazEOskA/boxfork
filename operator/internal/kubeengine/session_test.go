@@ -574,6 +574,40 @@ func (f sessionFunc) Session(ctx context.Context, _, pod, _ string, _ []string, 
 	return f(ctx, pod, s)
 }
 
+// A sandbox that ended on its own, as one that its pids limit ended, cuts
+// its sessions after a short grace, where the exec does not end by itself:
+// a client then sees a cut and not a bridge that hangs.
+func TestASandboxThatEndedCutsItsSessions(t *testing.T) {
+	_, b, id := onKubernetes(t, &theHelper{})
+	b.e.cfg.GoneGrace = 300 * time.Millisecond
+	st, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"sleep", "30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := st.Next(make([]byte, 64))
+		read <- err
+	}()
+	b.setStatus(id, func(s *v1alpha1.SandboxStatus) {
+		s.Phase = v1alpha1.PhaseFailed
+		s.Message = "the sandbox's process ended"
+	})
+	start := time.Now()
+	select {
+	case err := <-read:
+		if err == nil || errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "ended on its own") || !strings.Contains(err.Error(), "the sandbox's process ended") {
+			t.Fatalf("the session ended with %v, want a cut that says that the sandbox ended", err)
+		}
+		if took := time.Since(start); took < 250*time.Millisecond {
+			t.Fatalf("the cut came after %v, before the grace", took)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a sandbox that ended did not cut its session")
+	}
+}
+
 // A refusal of the policy that lasts says why. A pod that the operator
 // left off its full list is at a limit, and the client gets that limit; a
 // pod that the operator did not list is one that the operator does not

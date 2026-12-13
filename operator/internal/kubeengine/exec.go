@@ -120,6 +120,11 @@ func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, erro
 // only where that is safe. The pod stays paused until the API service has
 // long seen the move: the agent resumes it only to kill it, after the next
 // pod runs, or after the move failed.
+//
+// A sandbox that is gone, or that ended on its own, gives a goneError: its
+// exec should end with its pod, but an exec of a container that the pids
+// limit or the memory limit ended can stay open for minutes. The caller
+// cuts it after GoneGrace.
 func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.Pod) error {
 	r := e.cfg.Sandboxes
 	if r == nil {
@@ -128,21 +133,34 @@ func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.P
 	var now v1alpha1.Sandbox
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sb), &now); err != nil {
 		if apierrors.IsNotFound(err) {
-			// Gone: the pod ends with its Sandbox.
-			return nil
+			return goneError{"the sandbox was removed"}
 		}
 		// A move may hold the pod now.
 		return fmt.Errorf("could not see whether the sandbox moves to another node (%v): the command was cut in the pod %s. "+
 			"It may have run, in part or to its end: run it again only if that is safe", err, pod.Name)
 	}
 	if now.UID != sb.UID {
-		return nil
+		return goneError{"the sandbox was removed, and another one of its name was made"}
 	}
 	if now.Status.Move.Holds(pod.UID) || now.Pod() != pod.Name {
 		return fmt.Errorf("the sandbox moves to another node: the command was cut in the pod %s that leaves node %s. "+
 			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name, pod.Spec.NodeName)
 	}
+	if now.Status.Phase != v1alpha1.PhaseRunning {
+		why := "the sandbox ended on its own (" + string(now.Status.Phase) + ")"
+		if now.Status.Message != "" {
+			why += ": " + now.Status.Message
+		}
+		return goneError{why}
+	}
 	return nil
+}
+
+// goneError is a sandbox that a command outlived.
+type goneError struct{ why string }
+
+func (g goneError) Error() string {
+	return g.why + ", and the command in it was cut"
 }
 
 // runningPod gives a Sandbox that runs and the pod it runs in, once the
@@ -169,24 +187,39 @@ func (e *Engine) runningPod(ctx context.Context, id string) (*v1alpha1.Sandbox, 
 }
 
 // watchMove looks at the Sandbox of a stream each Poll until ctx ends, and
-// calls cut once a move holds the pod: see leaves.
+// calls cut once a move holds the pod, or GoneGrace after the sandbox is
+// gone or ended on its own: see leaves.
 func (e *Engine) watchMove(ctx context.Context, sb *v1alpha1.Sandbox, p *corev1.Pod, cut func(error)) {
 	tick := time.NewTicker(e.cfg.Poll)
 	defer tick.Stop()
+	var goneAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
-		if err := e.leaves(ctx, sb, p); err != nil {
-			if ctx.Err() != nil {
-				// The stream ended meanwhile, and the read with it.
-				return
-			}
-			cut(err)
+		err := e.leaves(ctx, sb, p)
+		if ctx.Err() != nil {
+			// The stream ended meanwhile, and the read with it.
 			return
 		}
+		var gone goneError
+		switch {
+		case err == nil:
+			goneAt = time.Time{}
+			continue
+		case errors.As(err, &gone):
+			// The exec should end with its pod: it gets the time to.
+			if goneAt.IsZero() {
+				goneAt = time.Now()
+			}
+			if time.Since(goneAt) < e.cfg.GoneGrace {
+				continue
+			}
+		}
+		cut(err)
+		return
 	}
 }
 

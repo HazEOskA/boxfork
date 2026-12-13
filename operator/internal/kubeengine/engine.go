@@ -93,6 +93,10 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// GoneGrace is how long a session or a command keeps its exec once its
+	// sandbox is gone or ended on its own: an exec that the end of its pod
+	// does not end is cut then.
+	GoneGrace time.Duration
 	// ExecList is the name of the SandboxPodSet that the chart's admission
 	// policy reads, where the chart has the policy: a refusal of the policy
 	// reads it to say why.
@@ -163,6 +167,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.CloseGrace == 0 {
 		cfg.CloseGrace = 2 * time.Second
+	}
+	if cfg.GoneGrace == 0 {
+		cfg.GoneGrace = 5 * time.Second
 	}
 	if cfg.ExecPolicyLag == 0 {
 		cfg.ExecPolicyLag = 10 * time.Second
