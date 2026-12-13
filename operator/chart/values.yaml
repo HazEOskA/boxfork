@@ -214,6 +214,20 @@ snapshots:
 # Network policies that keep sandboxes from each other and from the cloud's
 # metadata service. They work only with a network plugin that enforces
 # network policies; the API service checks that it does when it starts.
+# The API service runs the helper in sandbox pods through pods/exec, and a
+# role of Kubernetes cannot hold that right to some pods of a namespace: it
+# reaches each pod of the namespace, the operator's too. With
+# execPolicy.enabled, a ValidatingAdmissionPolicy holds the right to the
+# pods of this release's sandboxes. The API server refuses an exec of the
+# API service into each other pod. The operator keeps the names of those
+# pods in the ConfigMap <release>-sandbox-pods, which the policy reads.
+# The policy needs Kubernetes 1.30 or later, and the chart does not install
+# without it. Set enabled to false on an older cluster: then a person who
+# controls the API service can run a program in the operator's pod and use
+# the operator's rights.
+execPolicy:
+  enabled: true
+
 networkPolicy:
   enabled: true
   # The addresses of the clouds' metadata services, which sandboxes never

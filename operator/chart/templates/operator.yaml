@@ -43,6 +43,11 @@ spec:
             - --network-policy-check
             {{- end }}
             - --pod-security-check={{ .Values.operator.podSecurityCheck }}
+            {{- if .Values.execPolicy.enabled }}
+            # The pods that the admission policy permits the API service an
+            # exec into: those of the release's Sandboxes.
+            - --exec-allow-list={{ .Release.Name }}-sandbox-pods
+            {{- end }}
             {{- with .Values.operator.sandboxEphemeralStorage }}
             - --sandbox-ephemeral-storage={{ . }}
             {{- end }}

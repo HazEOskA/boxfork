@@ -54,6 +54,17 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  {{- if .Values.execPolicy.enabled }}
+  # The list of the sandbox pods that the admission policy reads. A role
+  # cannot hold create to one name; get and update are held to it.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Release.Name }}-sandbox-pods]
+    verbs: [get, update]
+  {{- end }}
   {{- if $moves }}
   # Each Sandbox's budget refuses the eviction of its pod while the
   # operator moves it.

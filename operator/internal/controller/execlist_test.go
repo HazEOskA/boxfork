@@ -1,0 +1,108 @@
+package controller
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"boxfork/operator/api/v1alpha1"
+)
+
+const execList = "bf-sandbox-pods"
+
+// podOf is a pod that the object with this kind, name and UID controls.
+func podOf(name, kind, owner, uid string) *corev1.Pod {
+	yes := true
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: []metav1.OwnerReference{{
+		APIVersion: v1alpha1.GroupVersion.String(), Kind: kind, Name: owner, UID: types.UID(uid), Controller: &yes,
+	}}}}
+}
+
+func sandboxWith(name, uid string, labels map[string]string) *v1alpha1.Sandbox {
+	return &v1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, UID: types.UID(uid), Labels: labels}}
+}
+
+func listed(t *testing.T, c client.Client) []string {
+	t.Helper()
+	var cm corev1.ConfigMap
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for k := range cm.Data {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// The list holds the pods that the operator made for the Sandboxes of its
+// release, and no other pod of the namespace: not the pods of the chart,
+// not a pod whose owner reference names a Sandbox that does not exist, and
+// not the pods of another release's Sandboxes. The API server permits the
+// API service an exec only into the pods of this list.
+func TestTheExecListHoldsTheSandboxPodsAndNothingElse(t *testing.T) {
+	yes := true
+	notASandbox := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bf-operator-7d9f8b6c5d-x2k4p", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{
+		APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "bf-operator-7d9f8b6c5d", UID: "uid-rs", Controller: &yes,
+	}}}}
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(
+		sandboxWith("boxfork-sbx-aaaa-1234abcd", "uid-1", map[string]string{v1alpha1.LabelRelease: "bf"}),
+		sandboxWith("by-kubectl", "uid-2", nil),
+		sandboxWith("moved", "uid-3", nil),
+		sandboxWith("of-another-release", "uid-4", map[string]string{v1alpha1.LabelRelease: "other"}),
+		podOf("boxfork-sbx-aaaa-1234abcd", "Sandbox", "boxfork-sbx-aaaa-1234abcd", "uid-1"),
+		podOf("by-kubectl", "Sandbox", "by-kubectl", "uid-2"),
+		// The next pod of a move, under the same Sandbox.
+		podOf("moved-m1", "Sandbox", "moved", "uid-3"),
+		podOf("of-another-release", "Sandbox", "of-another-release", "uid-4"),
+		// An owner reference that names a Sandbox by a UID it does not have.
+		podOf("bf-api-5c6d7e8f9a-k2m4p", "Sandbox", "by-kubectl", "uid-forged"),
+		// An owner reference that names a Sandbox that is not there.
+		podOf("gone", "Sandbox", "gone", "uid-9"),
+		notASandbox,
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "bf-registry-6b7c8d9e0f-q5r6s", Namespace: ns}},
+	).Build()
+	l := &ExecList{Client: c, Reader: c, Namespace: ns, Name: execList, Release: "bf"}
+	if _, err := l.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"boxfork-sbx-aaaa-1234abcd", "by-kubectl", "moved-m1"}
+	if got := listed(t, c); !slices.Equal(got, want) {
+		t.Fatalf("the list holds %q, want %q", got, want)
+	}
+
+	// A second run with no change writes nothing.
+	var before corev1.ConfigMap
+	c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &before)
+	if _, err := l.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var after corev1.ConfigMap
+	c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &after)
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Fatal("a run with no change wrote the list")
+	}
+
+	// A Sandbox that goes takes its pod off the list, and a new one puts
+	// its pod on it.
+	if err := c.Delete(context.Background(), sandboxWith("by-kubectl", "uid-2", nil)); err != nil {
+		t.Fatal(err)
+	}
+	c.Create(context.Background(), sandboxWith("new", "uid-5", nil))
+	c.Create(context.Background(), podOf("new", "Sandbox", "new", "uid-5"))
+	if _, err := l.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"boxfork-sbx-aaaa-1234abcd", "moved-m1", "new"}
+	if got := listed(t, c); !slices.Equal(got, want) {
+		t.Fatalf("the list holds %q, want %q", got, want)
+	}
+}
