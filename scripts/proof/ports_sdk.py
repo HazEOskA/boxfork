@@ -220,6 +220,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
 
 #: The path of the servers inside a sandbox.
 SERVERS_PATH = "/tmp/boxfork-ports-servers.py"
+# What the flood server of SERVERS sends, in MiB: the two must agree.
+FLOOD_MIB = 256
 
 #: The bytes that the page of the sandbox answers with.
 PAGE = b"hello from the sandbox"
