@@ -51,6 +51,9 @@ type Image struct {
 	// Layers is how many layers the image is made of. An engine refuses to
 	// stack them without end.
 	Layers int
+	// Labels are the image's own labels. An image that an engine saved
+	// from a container has the labels of that container.
+	Labels map[string]string
 }
 
 // Volume is storage the engine keeps apart from any container: it is there

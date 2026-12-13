@@ -647,10 +647,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		}
 		// A snapshot is only worth listing if its files are still here. An
 		// engine that cannot say keeps the benefit of the doubt.
-		if _, err := cfg.Engine.LocalImage(ctx, snapshotRef(snap.ID)); errors.Is(err, engine.ErrNotFound) {
+		img, err := cfg.Engine.LocalImage(ctx, snapshotRef(snap.ID))
+		if errors.Is(err, engine.ErrNotFound) {
 			cfg.Log.Warn("dropping a snapshot whose files are gone", "id", snap.ID)
 			continue
 		}
+		snap.imageID = img.ID
 		m.snaps[snap.ID] = snap
 	}
 	for _, pool := range state.Pools {
@@ -1419,6 +1421,11 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	}
 	if img.OS != "" && img.OS != "linux" {
 		return fail(invalid("image %q is for %s; sandboxes run Linux images", rec.Image, img.OS))
+	}
+	if !b.saved {
+		if err := m.fromSnapshot(source, img); err != nil {
+			return fail(err)
+		}
 	}
 	l.unsaved, l.layers = unsaved(img.Volumes, rec.Volumes), img.Layers
 	if rec.suspendAsked && len(l.unsaved) > 0 {

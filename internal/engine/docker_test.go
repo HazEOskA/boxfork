@@ -128,6 +128,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.fail(w, 404, "No such image: "+ref)
 			return
 		}
+		if strings.HasPrefix(ref, "boxfork-snapshot:") {
+			// Saved from a container: the image has the container's labels.
+			io.WriteString(w, `{"Id":"sha256:def","Architecture":"arm64","Os":"linux","Config":{"Labels":{"boxfork.managed":"true","boxfork.id":"sbx_a"}}}`)
+			return
+		}
 		io.WriteString(w, `{"Id":"sha256:abc","Architecture":"arm64","Os":"linux"}`)
 
 	case p == "/images/create":
@@ -808,6 +813,17 @@ func TestLocalImageNeverPulls(t *testing.T) {
 	}
 	if len(f.pulls) != 0 {
 		t.Fatalf("a pull was attempted: %v", f.pulls)
+	}
+}
+
+// The labels of an image are read: an image that boxfork saved from a
+// sandbox is known by them, whatever name a request gives it.
+func TestAnImageSavedFromASandboxHasItsLabels(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.images["boxfork-snapshot:x"] = true
+	img, err := d.LocalImage(context.Background(), "boxfork-snapshot:x")
+	if err != nil || img.ID != "sha256:def" || img.Labels["boxfork.managed"] != "true" {
+		t.Fatalf("the saved image: %+v, %v", img, err)
 	}
 }
 

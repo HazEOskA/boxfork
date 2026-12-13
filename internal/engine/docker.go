@@ -203,13 +203,16 @@ func splitRef(ref string) (name, tag string) {
 func (d *Docker) inspectImage(ctx context.Context, ref string) (Image, error) {
 	var raw struct {
 		Id, Architecture, Os string
-		Config               struct{ Volumes map[string]struct{} }
+		Config               struct {
+			Volumes map[string]struct{}
+			Labels  map[string]string
+		}
 		RootFS               struct{ Layers []string }
 	}
 	if err := d.call(ctx, "GET", "/images/"+ref+"/json", nil, nil, &raw); err != nil {
 		return Image{}, err
 	}
-	img := Image{ID: raw.Id, Arch: raw.Architecture, OS: raw.Os, Layers: len(raw.RootFS.Layers)}
+	img := Image{ID: raw.Id, Arch: raw.Architecture, OS: raw.Os, Layers: len(raw.RootFS.Layers), Labels: raw.Config.Labels}
 	for path := range raw.Config.Volumes {
 		img.Volumes = append(img.Volumes, path)
 	}

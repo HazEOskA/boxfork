@@ -253,6 +253,10 @@ Under gVisor that program reaches the kernel of gVisor. In a trusted sandbox the
 These rules follow from it:
 
 - Each snapshot keeps the level of its sandbox as `isolation`. A snapshot that a build before this level took has no level, and it cannot start a trusted sandbox.
+- A snapshot starts a sandbox only through the field `snapshot`. The daemon refuses the files of a snapshot in the field `image` with 400, for each level.
+  The engine finds an image by its ID, a part of its ID, a digest or a tag, so the name does not tell.
+  Thus `fromSnapshot` in [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go) reads the image that the engine found.
+  It refuses an image with the ID of a snapshot. It also refuses an image with the label `boxfork.managed`, which each image saved from a sandbox has.
 - A sandbox under gVisor can start from a trusted snapshot. That direction gives the code more walls, not fewer.
 - A copy of a fork has the level of its original, unless the request names a level. A fork with `"isolation": "gvisor"` gives copies under gVisor, also of a trusted original.
 - On a daemon that permits the level, a fork of a sandbox under gVisor that asks for `trusted` gets 400. The daemon refuses it before it saves a file.

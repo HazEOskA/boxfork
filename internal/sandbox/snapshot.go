@@ -47,6 +47,34 @@ type snapRecord struct {
 	refs int
 	// dying is set while the snapshot's files are being deleted.
 	dying bool
+	// imageID is the engine's id of the image that holds the snapshot's
+	// files, read when they were saved or at the daemon's start. A request
+	// that names that image is refused (fromSnapshot).
+	imageID string
+}
+
+// fromSnapshot says why an image that a request names as an image, and
+// not as a snapshot, may not start a sandbox: it holds the files of a
+// snapshot. Started that way a sandbox would not count as a user of the
+// snapshot, and a trusted one would get what a sandbox of another level
+// wrote. The engine finds an image by its id, by the start of it and by
+// a tag, so the name alone does not tell; the image's id does, and so does
+// the label that a container of boxfork gives the image saved from it.
+// The caller does not hold m.mu.
+func (m *Manager) fromSnapshot(ref string, img engine.Image) error {
+	m.mu.Lock()
+	known := false
+	for _, snap := range m.snaps {
+		if snap.imageID != "" && snap.imageID == img.ID {
+			known = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !known && img.Labels[LabelManaged] != "true" {
+		return nil
+	}
+	return invalid("image %q holds the files of a sandbox: a snapshot, or an image made from one. Start a sandbox from a snapshot with the snapshot option, not as an image", ref)
 }
 
 // ErrSnapshotNotFound means no snapshot has that id.
@@ -167,6 +195,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	// A suspended sandbox comes back first; one being suspended has been
 	// waited for. Only under opMu is its container known to stay.
 	var commitErr, wakeErr error
+	var imageID string
 	if !held {
 		wakeErr = m.wakeLocked(cctx, rec)
 		commitErr = wakeErr
@@ -187,6 +216,12 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		m.mu.Lock()
 		rec.thawLocked()
 		m.mu.Unlock()
+		if commitErr == nil {
+			// An engine that cannot say leaves the label as the only mark.
+			if img, err := m.cfg.Engine.LocalImage(cctx, snapshotRef(snap.ID)); err == nil {
+				imageID = img.ID
+			}
+		}
 	}
 	if !held {
 		rec.opMu.Unlock()
@@ -206,6 +241,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	err := commitErr
 	if err == nil {
 		snap.CreatedAt = m.cfg.Now().UTC()
+		snap.imageID = imageID
 		if temporary {
 			snap.refs = 1 // the fork's own hold, until it has handed the snapshot out
 		}

@@ -7,6 +7,8 @@ package enginetest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"maps"
@@ -246,17 +248,43 @@ func (f *Fake) EnsureImage(_ context.Context, ref string) (engine.Image, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Pulled = append(f.Pulled, ref)
-	img, ok := f.images[ref]
+	img, ok := f.find(ref)
 	if !ok {
 		return engine.Image{}, fmt.Errorf("pulling %s: %w", ref, engine.ErrNotFound)
 	}
 	return img, nil
 }
 
+// find looks an image up as Docker does: by its name, by its id with or
+// without "sha256:", by the start of its id, or by name@sha256:<id>. The
+// caller holds f.mu.
+func (f *Fake) find(ref string) (engine.Image, bool) {
+	if img, ok := f.images[ref]; ok {
+		return img, true
+	}
+	if _, digest, ok := strings.Cut(ref, "@"); ok {
+		ref = digest
+	}
+	hex := strings.TrimPrefix(ref, "sha256:")
+	if hex == "" || strings.Trim(hex, "0123456789abcdef") != "" {
+		return engine.Image{}, false
+	}
+	var found []engine.Image
+	for _, img := range f.images {
+		if id := strings.TrimPrefix(img.ID, "sha256:"); strings.HasPrefix(id, hex) && !slices.ContainsFunc(found, func(o engine.Image) bool { return o.ID == img.ID }) {
+			found = append(found, img)
+		}
+	}
+	if len(found) != 1 {
+		return engine.Image{}, false
+	}
+	return found[0], true
+}
+
 func (f *Fake) LocalImage(_ context.Context, ref string) (engine.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	img, ok := f.images[ref]
+	img, ok := f.find(ref)
 	if !ok {
 		return engine.Image{}, fmt.Errorf("no such image %s: %w", ref, engine.ErrNotFound)
 	}
@@ -515,7 +543,8 @@ func (f *Fake) Commit(_ context.Context, id, ref string) error {
 	f.commits[ref] = c.ID
 	// What is saved is the image the container came from and one layer more.
 	from := f.images[c.Spec.Image]
-	f.images[ref] = engine.Image{ID: "sha256:" + ref, Arch: "arm64", OS: "linux", Volumes: from.Volumes, Layers: from.Layers + 1}
+	sum := sha256.Sum256([]byte(ref))
+	f.images[ref] = engine.Image{ID: "sha256:" + hex.EncodeToString(sum[:]), Arch: "arm64", OS: "linux", Volumes: from.Volumes, Layers: from.Layers + 1, Labels: maps.Clone(c.Spec.Labels)}
 	if f.Lose["Commit"] {
 		return errLost
 	}

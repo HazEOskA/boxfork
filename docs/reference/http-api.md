@@ -334,7 +334,7 @@ Status codes:
 | Status | Code | Cause |
 |---|---|---|
 | 201 | | The sandbox runs. The body is the sandbox object. |
-| 400 | `invalid_request` | A field is wrong, or the engine did not find the image. Also: `isolation` is not a level, or a trusted sandbox asks for a snapshot of a sandbox of another level. |
+| 400 | `invalid_request` | A field is wrong, or the engine did not find the image. Also: `isolation` is not a level, or a trusted sandbox asks for a snapshot of a sandbox of another level. Also: `image` names the files of a snapshot, by a name, an ID, a part of an ID, a digest or a tag. Use `snapshot` for these. |
 | 403 | `not_permitted` | The request asks for `trusted`, and the daemon runs without `--allow-trusted`. |
 | 404 | `snapshot_not_found` | The snapshot does not exist. |
 | 404 | `volume_not_found` | A volume in `volumes` does not exist. |
