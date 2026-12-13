@@ -121,7 +121,9 @@ The toolkit starts a sandbox for the model on its first call, keeps it alive
 while it is used, and removes what it started on `close()`. A call that fails
 does not throw: the result's text tells the model what went wrong. A toolkit
 holds the model to `maxSandboxes` (16 unless set), calls made at once
-included, and carries out no more calls once closed.
+included, to `maxGPUs` when set, and to its own sandboxes and snapshots
+unless `allSandboxes` is set. With a `session` name, a later toolkit of that
+name takes back what this one left. It carries out no more calls once closed.
 
 For a model without tool calling, `kit.runCodeBlocks(reply)` runs the fenced
 `python`, `bash`, `sh` and `javascript` blocks in a reply and returns their

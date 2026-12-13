@@ -264,7 +264,15 @@ type backend struct {
 func (b backend) CallTool(context.Context, string, json.RawMessage) (tools.Result, error) {
 	return tools.Result{}, b.err
 }
-func (backend) Kill(context.Context, string) error { return nil }
+func (b backend) Get(context.Context, string) (sandbox.Sandbox, error) {
+	return sandbox.Sandbox{}, b.err
+}
+func (b backend) List(context.Context) ([]sandbox.Sandbox, error) { return nil, b.err }
+func (b backend) GetSnapshot(context.Context, string) (sandbox.Snapshot, error) {
+	return sandbox.Snapshot{}, b.err
+}
+func (b backend) Tools(context.Context) ([]tools.Tool, error) { return nil, b.err }
+func (backend) Kill(context.Context, string) error            { return nil }
 func (backend) SetTimeout(context.Context, string, time.Duration) (sandbox.Sandbox, error) {
 	return sandbox.Sandbox{}, nil
 }

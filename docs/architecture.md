@@ -110,7 +110,7 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 | CLI | [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go) | Each command, such as `boxfork create`, is one or more HTTP requests through `client.Client`. The command `boxfork exec` always asks for a streamed command (`Client.ExecStream`). |
 | Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. A sync client and an async client for `asyncio`, with the same calls. [_api.py](../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers for the two. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
 | TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP with the `fetch` of the runtime, and a socket of the runtime for a port bridge: `node:net` under Node, `Bun.connect` under Bun. It has the calls of the Python SDK; [reference/typescript-sdk.md](reference/typescript-sdk.md) gives the differences. |
-| MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
+| MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go), [internal/mcp/scope.go](../internal/mcp/scope.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
 | tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools` and sends each tool call to `POST /v1/tools/{name}`. |
 | plain HTTP | Your code | Each program that has the API key can call the API. |
 
@@ -118,8 +118,11 @@ The ten tools have one definition, in [internal/tools/tools.go](../internal/tool
 Thus the MCP server and the tool kit contain no sandbox logic, only the rules of a session:
 
 - one sandbox for the agent
-- a limit on the number of sandboxes
+- only the sandboxes and snapshots of the session for the agent, with the session name in their metadata
+- a limit on the number of sandboxes, and a limit on their GPUs
 - the removal of the sandboxes at the end
+
+The daemon keeps the metadata and does not read it. Thus the daemon knows nothing of sessions (decision 32 in [decisions.md](decisions.md#32-an-mcp-session-keeps-to-its-own-sandboxes-with-its-name-in-their-metadata)).
 
 ### What talks to what
 
@@ -1183,6 +1186,7 @@ Source: [internal/api/server.go](../internal/api/server.go), [cmd/boxfork/main.g
 | Period of the firewall pass | `guard.watch` in `serve` | 30 seconds |
 | Idle time of a sandbox of an MCP session | `--idle-timeout` of `boxfork mcp` | 30 minutes |
 | Sandboxes of one MCP session | `--max-sandboxes` of `boxfork mcp` | 16 |
+| GPUs of the sandboxes of one MCP session | `--max-gpus` of `boxfork mcp` | 0: no limit |
 | Time to remove the sandboxes at the end of an MCP session | `runMCP` | 30 seconds |
 | Error body that the Go client reads | `Client.request` | 1 MiB |
 
