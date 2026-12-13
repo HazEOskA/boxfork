@@ -81,8 +81,30 @@ The API of Podman does this. Thus the daemon checks the runtime that each contai
 - For a trusted sandbox, the expected runtime is the plain runtime that the daemon selected for that level, for example `runc`.
   Thus a trusted sandbox is never a sandbox under gVisor that reports `trusted`.
 
-Each path that starts a container uses `boot`: a create, a fork, the start of a waiting sandbox and a wake.
+Each path that starts a container uses `boot`: a create, a fork, the start of a waiting sandbox, a reset and a wake.
 `boxfork info` and the HTTP route `/v1/info` report the isolation that is in use.
+
+### A sandbox keeps its isolation
+
+Each sandbox reports its isolation, and each container that the daemon gives it has that isolation.
+The daemon never gives a sandbox a container of another isolation than the sandbox reports.
+`containerRefused` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) applies the rule in `boot`, before the daemon makes a container.
+
+An administrator can start the daemon again in another mode, for example with `--isolation container` after `--isolation gvisor`.
+The flag `--isolation auto` can also select another mode at a start, when gVisor stops to work.
+A sandbox of the earlier mode then stays as it is:
+
+- If it runs, it keeps its container, and it reports the isolation that it has.
+- A reset of it gets 409 `sandbox_stuck`. It keeps its container. The reset takes no container from a pool either, because a pool gives a container only to a sandbox of the same isolation.
+- A wake of a suspended sandbox gets 409 `sandbox_stuck`. It stays suspended with its files.
+- The daemon does not suspend such a sandbox, because it cannot wake again.
+- The message names the mode in which the daemon can reset or wake the sandbox, for example `--isolation gvisor`.
+
+This applies in the two directions.
+A sandbox under gVisor does not get a plain container, because that is less isolation than it reports.
+A sandbox of the isolation `container` does not get gVisor either. Its code can need what gVisor does not have, and its report is then wrong.
+To use such a sandbox again, start the daemon in its mode, or kill the sandbox.
+A fork and a new sandbox get the isolation of the daemon as it runs now, and report it.
 
 ### Keep gVisor current
 

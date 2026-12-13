@@ -819,15 +819,31 @@ func (m *Manager) trustedRefused() error {
 // containerRefused says why no new container can be made for a sandbox
 // that exists, or nil where one can.
 func (m *Manager) containerRefused(rec *record) error {
-	if rec.Isolation != IsolationTrusted {
+	switch rec.Isolation {
+	case "", m.cfg.Isolation:
 		return nil
+	case IsolationTrusted:
+		err := m.trustedRefused()
+		var no *NotPermittedError
+		if errors.As(err, &no) {
+			return &NotPermittedError{fmt.Sprintf("sandbox %s is a trusted sandbox, and no new container is made for it: %s", rec.ID, no.Msg)}
+		}
+		return err
 	}
-	err := m.trustedRefused()
-	var no *NotPermittedError
-	if errors.As(err, &no) {
-		return &NotPermittedError{fmt.Sprintf("sandbox %s is a trusted sandbox, and no new container is made for it: %s", rec.ID, no.Msg)}
+	// The daemon was started in another mode since the sandbox was made.
+	// A container of the daemon's isolation would run the sandbox with
+	// another one than it reports: less than it had, or more than its code
+	// may run under. It keeps the container it has, or stays suspended.
+	return &StuckError{fmt.Sprintf("sandbox %s has the %s isolation, and this daemon runs its sandboxes with the %s isolation now. It gives a sandbox no container of another isolation than the sandbox has, so the sandbox keeps the container it has, or stays suspended with its files. To reset or wake it, start the daemon with --isolation %s again; or kill it", rec.ID, rec.Isolation, m.cfg.Isolation, rec.Isolation)}
+}
+
+// levelOf is the isolation that a sandbox or a pool of that level has
+// here: an empty one is the daemon's own.
+func (m *Manager) levelOf(level string) string {
+	if level == "" {
+		return m.cfg.Isolation
 	}
-	return err
+	return level
 }
 
 // level decides the isolation of a sandbox for what a request names:

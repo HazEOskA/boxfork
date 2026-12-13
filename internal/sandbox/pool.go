@@ -268,10 +268,12 @@ func (m *Manager) resize(rec *poolRecord, size int) (Pool, error) {
 }
 
 // poolLike returns the pool that keeps the same sandboxes as p, if there is
-// one. The caller holds m.mu.
+// one. The isolation of each is compared as it is now: a pool of the
+// daemon's own isolation makes sandboxes of the mode the daemon runs in
+// today. The caller holds m.mu.
 func (m *Manager) poolLike(p *Pool) *poolRecord {
 	for _, rec := range m.pools {
-		if !rec.dying && rec.Image == p.Image && rec.Snapshot == p.Snapshot && rec.Isolation == p.Isolation && rec.CPUs == p.CPUs && rec.MemoryMB == p.MemoryMB && rec.Network == p.Network {
+		if !rec.dying && rec.Image == p.Image && rec.Snapshot == p.Snapshot && m.levelOf(rec.Isolation) == m.levelOf(p.Isolation) && rec.CPUs == p.CPUs && rec.MemoryMB == p.MemoryMB && rec.Network == p.Network {
 			return rec
 		}
 	}
@@ -414,7 +416,7 @@ func (m *Manager) take(req *CreateRequest, want *record) *record {
 	if req.GPU != nil || len(req.Env) > 0 || len(req.Volumes) > 0 || req.volumesFinal || req.fork != "" || req.pool != "" {
 		return nil
 	}
-	p := Pool{Image: want.Image, Snapshot: req.Snapshot, Isolation: poolLevel(want.Isolation), CPUs: want.CPUs, MemoryMB: want.MemoryMB, Network: want.Network}
+	p := Pool{Image: want.Image, Snapshot: req.Snapshot, Isolation: want.Isolation, CPUs: want.CPUs, MemoryMB: want.MemoryMB, Network: want.Network}
 	if p.Snapshot != "" {
 		p.Image = ""
 	}
@@ -506,7 +508,7 @@ func (m *Manager) drainPools(ctx context.Context) {
 		}
 		pool, ok := m.pools[rec.Pool]
 		switch {
-		case rec.draining, !ok || pool.dying, rec.Setup != m.setup, rec.State != StateRunning, m.unpermitted(rec):
+		case rec.draining, !ok || pool.dying, rec.Setup != m.setup, rec.State != StateRunning, m.noNewContainer(rec):
 			rec.draining = true
 		default:
 			count[rec.Pool]++
@@ -651,12 +653,13 @@ func (m *Manager) fillOne(ctx context.Context, pool *poolRecord, req CreateReque
 	}
 }
 
-// unpermitted reports whether a sandbox has a level that the daemon does
-// not give a container now: a trusted one, on a daemon restarted without
-// --allow-trusted. A pool removes such a sandbox that waits in it, and a
-// sandbox of that kind that runs is not suspended. The caller holds m.mu.
-func (m *Manager) unpermitted(rec *record) bool {
-	return rec.Isolation == IsolationTrusted && m.trustedRefused() != nil
+// noNewContainer reports whether the daemon gives a sandbox no new
+// container now (containerRefused): a trusted one where trusted sandboxes
+// are not permitted, or one of another isolation than the daemon runs. A
+// pool removes such a sandbox that waits in it, and one that runs is not
+// suspended, as it could not come back. The caller holds m.mu.
+func (m *Manager) noNewContainer(rec *record) bool {
+	return m.containerRefused(rec) != nil
 }
 
 // poolOn returns the id of a pool that keeps sandboxes ready from a

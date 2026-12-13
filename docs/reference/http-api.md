@@ -139,7 +139,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `unknown_tool` | 404 | No tool has that name. | Yes. The daemon looks for the tool before it calls it. | Use a name from `GET /v1/tools`. |
 | `sandbox_paused` | 409 | The sandbox is paused. Resume it first. | Yes. The daemon refuses before it starts the work. | Send `POST /v1/sandboxes/{id}/resume`, then send the request again. |
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
-| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. | Yes. The sandbox stays suspended, with its files. | Do what the message says, for example make the volume again. Or kill the sandbox. |
+| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it, or the daemon cannot reset it. The message tells you what to change. A sandbox of another isolation than the daemon has now is an example. | Yes. The sandbox stays as it was: suspended with its files, or in its container. | Do what the message says, for example make the volume again, or start the daemon with the isolation of the sandbox. Or kill the sandbox. |
 | `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
@@ -1420,7 +1420,7 @@ Status codes:
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `gpu_unavailable` | The sandbox was suspended and no GPU is free for it. It stays suspended. |
 | 502 | `gpu_check_failed` | The new container failed its GPU check. The sandbox stays as it was. |
-| 409 | `sandbox_stuck` | A volume that the sandbox mounts is gone. |
+| 409 | `sandbox_stuck` | A volume that the sandbox mounts is gone. Also: the sandbox has another isolation than the daemon has now, for example `gvisor` after a start with `--isolation container`. The sandbox keeps its container. |
 | 501 | `unsupported` | The host cannot reset a sandbox. A cluster on Kubernetes gives this answer. |
 
 ```sh

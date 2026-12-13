@@ -284,7 +284,7 @@ func (m *Manager) resetFromPool(ctx context.Context, rec *record, snapID string,
 	}
 	// Its level too: the container of a pool of another level runs under
 	// another runtime.
-	shape := Pool{Snapshot: snapID, Isolation: poolLevel(rec.Isolation), CPUs: rec.CPUs, MemoryMB: rec.MemoryMB, Network: rec.Network}
+	shape := Pool{Snapshot: snapID, Isolation: rec.Isolation, CPUs: rec.CPUs, MemoryMB: rec.MemoryMB, Network: rec.Network}
 	volumes := slices.Clone(rec.Volumes)
 	for {
 		pool := m.poolLike(&shape)

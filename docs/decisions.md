@@ -37,6 +37,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 | 29 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
+| 30 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1261,3 +1262,39 @@ Issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) asks for such a leve
 - Kubernetes has no trusted level. Podman, `crun` and a GPU in a trusted sandbox are not proven.
 
 Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `trustedRuntime` in [cmd/boxfork/trusted.go](../cmd/boxfork/trusted.go). [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.
+
+## 30. A sandbox keeps its isolation: the daemon gives it no container of another isolation
+
+**Context.** The daemon can start again in another mode, by its administrator or because `--isolation auto` falls back to plain containers.
+Before this decision, `boot` made each new container under the runtime that the daemon had at that time.
+The record of the sandbox kept its old isolation.
+A sandbox made under gVisor and woken or reset after a start with `--isolation container` then ran in a plain container and still reported `gvisor`.
+A review found this on 13 December 2026, as issue [#169](https://github.com/mvplab-ai/boxfork/issues/169).
+
+**Decision.**
+
+- The isolation of a sandbox never changes, and each container that the daemon gives it has that isolation.
+- `boot` refuses a new container for a sandbox of another isolation than the daemon has now.
+  It also refuses one for a trusted sandbox where the level is not permitted.
+  A reset gets 409 `sandbox_stuck` and keeps the container. A wake gets 409 `sandbox_stuck`, and the sandbox stays suspended with its files.
+  The message names the mode that the daemon must have again.
+- A pool gives a container only to a sandbox of the same isolation. A pool of the isolation of the daemon makes sandboxes in the mode that the daemon has now.
+- The daemon does not suspend a sandbox that cannot wake.
+- This applies in the two directions: from gVisor to plain containers, and from plain containers to gVisor.
+
+**Reason.**
+
+- What a sandbox reports must be what it runs under. A client and a model decide what code to run from that report.
+- A sandbox under gVisor that gets a plain container loses its wall without a word.
+- A sandbox of the isolation `container` that gets gVisor can stop to work, because its code can need what gVisor does not have. A silent change of its isolation is also a change that no client asked for.
+
+**Other choices.**
+
+- Give a sandbox of the isolation `container` a container under gVisor, and report `gvisor` from then on. Not selected: the isolation of a sandbox then changes without a request, and its code can stop to work.
+- Remove the sandboxes of another mode at the start. Not selected: a removal deletes work (decision 29).
+
+**Cost.**
+
+- After a change of mode, a sandbox of the earlier mode cannot be reset or woken until the daemon has that mode again. A person must start the daemon in that mode, or kill the sandbox.
+
+Source: `containerRefused`, `levelOf` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `poolLike` in [internal/sandbox/pool.go](../internal/sandbox/pool.go). [security.md](security.md#a-sandbox-keeps-its-isolation) gives the rule.
