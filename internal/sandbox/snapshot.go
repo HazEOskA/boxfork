@@ -192,15 +192,34 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	if !held {
 		rec.opMu.Lock()
 	}
-	// A suspended sandbox comes back first; one being suspended has been
-	// waited for. Only under opMu is its container known to stay.
+	// A suspended sandbox's files are saved already, in its disk: the
+	// snapshot gets them under a name of its own, and the sandbox is not
+	// woken. So it needs no container, no GPU and no permission that the
+	// daemon may not give now. One being suspended has been waited for.
+	// Only under opMu is its container, or its disk, known to stay.
 	var commitErr, wakeErr error
 	var imageID string
+	tagged := false
 	if !held {
-		wakeErr = m.wakeLocked(cctx, rec)
-		commitErr = wakeErr
+		m.mu.Lock()
+		disk := ""
+		if rec.State == StateSuspended && rec.ContainerID == "" {
+			disk = rec.Disk
+			snap.Image, snap.Isolation = rec.Image, rec.Isolation
+			snap.ExcludedPaths = excluded(rec.UnsavedPaths, rec.Volumes)
+		}
+		m.mu.Unlock()
+		if disk != "" {
+			commitErr = m.cfg.Engine.Tag(cctx, snapshotRef(disk), snapshotRef(snap.ID))
+			// An engine without second names gets a wake, as before.
+			tagged = !errors.Is(commitErr, engine.ErrUnsupported)
+		}
+		if !tagged {
+			wakeErr = m.wakeLocked(cctx, rec)
+			commitErr = wakeErr
+		}
 	}
-	if commitErr == nil {
+	if commitErr == nil && !tagged {
 		m.mu.Lock()
 		// Read here, under opMu: a reset that ran meanwhile changed them
 		// with the container.
@@ -216,11 +235,11 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		m.mu.Lock()
 		rec.thawLocked()
 		m.mu.Unlock()
-		if commitErr == nil {
-			// An engine that cannot say leaves the label as the only mark.
-			if img, err := m.cfg.Engine.LocalImage(cctx, snapshotRef(snap.ID)); err == nil {
-				imageID = img.ID
-			}
+	}
+	if commitErr == nil {
+		// An engine that cannot say leaves the label as the only mark.
+		if img, err := m.cfg.Engine.LocalImage(cctx, snapshotRef(snap.ID)); err == nil {
+			imageID = img.ID
 		}
 	}
 	if !held {

@@ -238,6 +238,10 @@ type Engine interface {
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.
 	Commit(ctx context.Context, id, ref string) error
+	// Tag gives a local image of saved files a second name, newRef: the
+	// same files, which stay as long as one of the two names does. An
+	// engine that cannot returns an error that wraps ErrUnsupported.
+	Tag(ctx context.Context, ref, newRef string) error
 	// RemoveImage deletes a local image. A missing image is not an error; an
 	// image still used by a container is ErrInUse.
 	RemoveImage(ctx context.Context, ref string) error

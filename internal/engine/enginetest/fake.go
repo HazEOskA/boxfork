@@ -562,6 +562,25 @@ func (f *Fake) Commit(_ context.Context, id, ref string) error {
 	return nil
 }
 
+// Tag gives an image a second name, as Docker does: the same image, which
+// stays while either name does.
+func (f *Fake) Tag(_ context.Context, ref, newRef string) error {
+	if err := f.fail("Tag"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	img, ok := f.find(ref)
+	if !ok {
+		return fmt.Errorf("no such image %s: %w", ref, engine.ErrNotFound)
+	}
+	f.images[newRef] = img
+	if c, ok := f.commits[ref]; ok {
+		f.commits[newRef] = c
+	}
+	return nil
+}
+
 // RemoveImage refuses, like the real engine, while a container was created
 // from the image.
 func (f *Fake) RemoveImage(_ context.Context, ref string) error {

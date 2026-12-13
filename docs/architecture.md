@@ -606,11 +606,14 @@ Source: `Manager.snapshot` in [internal/sandbox/snapshot.go](../internal/sandbox
 2. With `Manager.mu` locked, `snapshot` refuses if `Manager.noSnapshots` is set or if the limit `Config.MaxSnapshots` is full.
 3. `snapshot` makes an ID with the prefix `snap_`. It puts the ID in `Manager.trash` with the zero time and in `Manager.committing`.
 4. `snapshot` writes the state file. This write is before the engine call.
-5. `snapshot` locks `record.opMu`. `wakeLocked` wakes the sandbox if it is suspended.
-6. `Engine.Commit` saves the files of the container as the image `boxfork-snapshot:<ID>`. The engine pauses the container during the commit.
+5. `snapshot` locks `record.opMu`. If the sandbox is suspended, `Engine.Tag` names the image of its `Disk` snapshot `boxfork-snapshot:<ID>` also. The sandbox stays suspended, and step 6 does not occur.
+6. Else `Engine.Commit` saves the files of the container as the image `boxfork-snapshot:<ID>`. The engine pauses the container during the commit.
 7. `snapshot` unlocks `record.opMu`.
 8. On success, `snapshot` removes the ID from `trash`, adds the record to `Manager.snaps` and writes the state file.
 9. On failure, `snapshot` sets the time of the `trash` entry to the current time. `emptyTrash` then deletes the image.
+
+An engine that has no `Tag` returns `ErrUnsupported`; the engine of Kubernetes is an example. Then `wakeLocked` wakes the sandbox, and step 6 saves its files.
+Step 5 is why a snapshot of a suspended sandbox needs no container, no GPU and no permission that the daemon does not give now.
 
 Step 3 is a defence against lost files. If the daemon stops during the commit, the next start finds the ID in `discarded` and deletes the image.
 The engine can complete a commit after the daemon stopped to wait, so `emptyTrash` deletes the image again on each pass for `trashGrace` (one hour).
@@ -705,7 +708,7 @@ If the removal in step 9 fails, the sandbox stays suspended and the container go
 
 The wake starts a new container from the saved files when a client uses the sandbox again:
 
-1. A command, a file operation, a snapshot, a fork, a pause or a resume arrives for the suspended sandbox.
+1. A command, a file operation, a pause or a resume arrives for the suspended sandbox. A snapshot and a fork do not wake it (see [Snapshot](#snapshot)).
 2. `use` calls `wake`. `wake` locks `record.opMu`, and thus waits for a suspend that is in progress.
 3. `wakeLocked` returns an error if an old container of the sandbox is in `Manager.orphans`.
 4. `wakeLocked` calls `boot` with the image of the `Disk` snapshot and with the GPU request in `record.Want`.
@@ -837,7 +840,7 @@ In the diagram, `waiting` is `running` with the `Pool` mark and `copy` is `runni
 | `paused` | `running` | A client resumes the sandbox. | `Manager.Resume`, `setPaused`, `markResumed` |
 | `running` or `paused` | the state of the container | The record and the engine disagree about pause. The engine wins. | `syncPaused`, and `New` at the start |
 | `running` | `suspended` | The reclaim loop finds the sandbox idle with no processes. | `Reclaim`, `suspend` |
-| `suspended` | `running` | A client uses the sandbox: command, file operation, snapshot, fork, pause or resume. | `use`, `wake`, `wakeLocked` |
+| `suspended` | `running` | A client uses the sandbox: command, file operation, pause or resume. | `use`, `wake`, `wakeLocked` |
 | `suspended` | `paused` | A client pauses a suspended sandbox. The daemon wakes it and then pauses it. | `setPaused` |
 | `suspended` with a container | `running` | The daemon stopped during a suspend, before the record lost its container. | `New` |
 | `running`, `paused` or `suspended` | removed | A client kills the sandbox. | `Manager.Kill`, `remove`, `forget` |
@@ -1292,7 +1295,7 @@ Source: [internal/sandbox/state.go](../internal/sandbox/state.go).
 
 ### Snapshots as images of the engine, files only
 
-- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot.
+- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot. A snapshot of a suspended sandbox is the result of `Engine.Tag`: a second name for the image of its saved files.
 - **Reason.** Each engine with the Docker API has the commit, and the engine shares the layers that did not change between the copies. The daemon needs no storage system of its own.
 - **Cost.** A snapshot has no processes and no memory, so a wake or a fork starts with the files only.
 - **Cost.** The directories that an image keeps in volumes of its own are not in a snapshot. The daemon never suspends a sandbox that has such a directory with no volume mounted on it.

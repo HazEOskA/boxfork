@@ -41,6 +41,33 @@ func TestTheProcessModeHasNoTrustedLevel(t *testing.T) {
 	}
 }
 
+// A second name for a snapshot's files is a copy of its folder: the files
+// are the same, and either can be deleted without the other.
+func TestATagOfASnapshotIsACopyOfItsFiles(t *testing.T) {
+	e := &Engine{root: root(t.TempDir())}
+	src := e.root.imagePath(SnapshotPrefix + "disk")
+	if err := os.MkdirAll(filepath.Join(src, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "work", "mark"), []byte("saved"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := e.Tag(ctx, SnapshotPrefix+"disk", SnapshotPrefix+"copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RemoveImage(ctx, SnapshotPrefix+"disk"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(e.root.imagePath(SnapshotPrefix+"copy"), "work", "mark"))
+	if err != nil || string(got) != "saved" {
+		t.Fatalf("the copy holds %q, %v", got, err)
+	}
+	if err := e.Tag(ctx, SnapshotPrefix+"gone", SnapshotPrefix+"x"); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("a tag of files that are not there: %v", err)
+	}
+}
+
 // These tests run the engine against the real machine: a real user a
 // sandbox, a real folder, real processes. There is no other way to show
 // what the mode is for, because what keeps two sandboxes apart is the

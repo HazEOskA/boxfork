@@ -45,6 +45,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   a create or fork. A failed reset keeps the sandbox as it was; a failed wake
   leaves it suspended with its files. `run_steps` gives the error to its caller
   instead of treating the sandbox as ended (pull request [#165](https://github.com/mvplab-ai/boxfork/pull/165)).
+- A snapshot or a fork of a suspended sandbox does not wake it. The snapshot gets the files that the daemon saved at the suspension, and the sandbox stays suspended.
+  Thus it needs no container and no GPU. It works also for a sandbox that cannot wake, for example a trusted sandbox on a daemon without `--allow-trusted`.
+  On Kubernetes, the daemon wakes the sandbox first, as before.
 - Under Bun, or Node with `NODE_USE_ENV_PROXY=1`, the TypeScript SDK still sends nothing to a local daemon when a proxy is set.
   Its error now gives the line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1` ([#64](https://github.com/mvplab-ai/boxfork/issues/64)).
 

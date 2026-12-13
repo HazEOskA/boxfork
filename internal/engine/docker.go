@@ -547,6 +547,11 @@ func (d *Docker) Commit(ctx context.Context, id, ref string) error {
 	return d.call(ctx, "POST", "/commit", query, map[string]any{}, nil)
 }
 
+func (d *Docker) Tag(ctx context.Context, ref, newRef string) error {
+	repo, tag := splitRef(newRef)
+	return d.call(ctx, "POST", "/images/"+ref+"/tag", url.Values{"repo": {repo}, "tag": {tag}}, nil, nil)
+}
+
 func (d *Docker) RemoveImage(ctx context.Context, ref string) error {
 	err := d.call(ctx, "DELETE", "/images/"+ref, nil, nil, nil)
 	if errors.Is(err, ErrNotFound) {

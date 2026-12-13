@@ -150,6 +150,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `{"error":"`+pullErr+`"}`+"\n")
 		}
 
+	case strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/tag") && r.Method == "POST":
+		ref := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/tag")
+		f.mu.Lock()
+		present := f.images[ref]
+		if present {
+			f.images[r.URL.Query().Get("repo")+":"+r.URL.Query().Get("tag")] = true
+		}
+		f.mu.Unlock()
+		if !present {
+			f.fail(w, 404, "No such image: "+ref)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+
 	case strings.HasPrefix(p, "/images/") && r.Method == "DELETE":
 		switch strings.TrimPrefix(p, "/images/") {
 		case "busy:1":
@@ -819,6 +833,27 @@ func TestLocalImageNeverPulls(t *testing.T) {
 	}
 	if len(f.pulls) != 0 {
 		t.Fatalf("a pull was attempted: %v", f.pulls)
+	}
+}
+
+// A second name for a snapshot's files is one call of the engine, with the
+// repository and the tag apart; a name that is not there is not found.
+func TestTagGivesAnImageASecondName(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.images["boxfork-snapshot:disk"] = true
+	ctx := context.Background()
+	if err := d.Tag(ctx, "boxfork-snapshot:disk", "boxfork-snapshot:copy"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.images["boxfork-snapshot:copy"] {
+		t.Fatalf("the engine has %v", f.images)
+	}
+	want := "POST /images/boxfork-snapshot:disk/tag?repo=boxfork-snapshot&tag=copy"
+	if got := f.requests[len(f.requests)-1]; got != want {
+		t.Fatalf("request %q, want %q", got, want)
+	}
+	if err := d.Tag(ctx, "boxfork-snapshot:gone", "boxfork-snapshot:x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a tag of an image that is not there: %v", err)
 	}
 }
 

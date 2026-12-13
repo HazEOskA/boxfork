@@ -1277,7 +1277,8 @@ Status codes:
 | 429 | `limit_reached` | The host is at its `--max-snapshots` limit. Delete a snapshot first. |
 | 501 | `unsupported` | Snapshots do not work on this host. The message tells you why. |
 
-- If the sandbox is suspended, the daemon wakes it first.
+- If the sandbox is suspended, the daemon does not wake it. The snapshot gets the files that the daemon saved at the suspension, and the sandbox stays suspended. Thus the snapshot needs no container and no GPU.
+- On Kubernetes, the engine cannot give saved files a second name. There, the daemon wakes a suspended sandbox first and then saves its files.
 - If the client closes the connection, the daemon continues the snapshot for a maximum of 15 minutes.
 - Temporary snapshots do not count for the `--max-snapshots` limit.
 
@@ -1299,11 +1300,17 @@ curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/snapshot \
 ```
 
 A snapshot of a trusted sandbox works also on a daemon that does not permit trusted sandboxes now, because it makes no container.
+The same is true for a suspended sandbox that cannot wake, for example a sandbox of another isolation than the daemon has now.
+The snapshot keeps the isolation of the sandbox, and these rules apply to a sandbox that starts from it:
+
+- A trusted sandbox starts only from a snapshot with the isolation `trusted`.
+- A sandbox of another isolation starts from any snapshot.
 
 ### `POST /v1/sandboxes/{id}/fork`
 
-This route makes one or more new sandboxes with the files of a sandbox that runs.
+This route makes one or more new sandboxes with the files of a sandbox.
 The daemon creates one temporary snapshot and creates each fork from it.
+A suspended original stays suspended, as for a snapshot.
 
 | Field | Type | Default | Meaning and limits |
 |---|---|---|---|

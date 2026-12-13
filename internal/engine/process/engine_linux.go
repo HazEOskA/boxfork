@@ -913,6 +913,32 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 	return nil
 }
 
+// Tag gives a snapshot's files a second name: in this mode a snapshot is a
+// folder, so the second one is a copy, made beside its place and moved
+// there whole, as Commit does. Either can then be deleted alone.
+func (e *Engine) Tag(_ context.Context, ref, newRef string) error {
+	src := e.root.imagePath(ref)
+	if st, err := os.Stat(src); err != nil || !st.IsDir() {
+		return fmt.Errorf("%w: the saved files of %s are not in %s", engine.ErrNotFound, ref, src)
+	}
+	dest := e.root.imagePath(newRef)
+	part := dest + partialSuffix
+	if err := os.RemoveAll(part); err != nil {
+		return err
+	}
+	err := copyTree(src, part, 0, 0)
+	if err == nil {
+		if err = os.RemoveAll(dest); err == nil {
+			err = os.Rename(part, dest)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(part)
+		return fmt.Errorf("copying the saved files of %s: %w", ref, err)
+	}
+	return nil
+}
+
 // RemoveImage deletes a snapshot's files. The one image a sandbox may name
 // is the container the daemon runs in and is not this engine's to delete.
 func (e *Engine) RemoveImage(_ context.Context, ref string) error {

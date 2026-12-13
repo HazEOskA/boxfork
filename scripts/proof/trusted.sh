@@ -12,7 +12,8 @@
 # the attack fails. Then the daemon restarts without the flag while trusted
 # sandboxes run and wait: they stay as they are, and a create, a fork, a
 # reset, a wake from suspend, a pool and a start from a snapshot make no
-# new container without gVisor. Each check reads what a user sees; docker
+# new container without gVisor. A snapshot of the suspended one still gives
+# its files, and wakes nothing. Each check reads what a user sees; docker
 # makes sure of the containers from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ALLOW='<command>' DENY='<command>' sh trusted.sh
@@ -394,6 +395,16 @@ api POST "/v1/sandboxes/$s/exec" '{"cmd":"cat /root/mark"}' >/dev/null
 refused "a command that would wake the suspended trusted sandbox" not_permitted
 same "it stays suspended" "$(state "$s")" suspended
 same "docker: with no container" "$(cid "$s")" ""
+# Its files are not lost: a snapshot of it is made from what the suspension
+# saved, and wakes nothing.
+sus="$(api POST "/v1/sandboxes/$s/snapshot" '{}' | j 'd["id"]')"
+same "a snapshot of the suspended trusted sandbox works, and is trusted" "$(api GET "/v1/snapshots/$sus" | j 'd.get("isolation")')" trusted
+same "the sandbox stays suspended after the snapshot" "$(state "$s")" suspended
+same "docker: still with no container" "$(cid "$s")" ""
+api POST /v1/sandboxes "{\"snapshot\":\"$sus\",\"isolation\":\"trusted\"}" >/dev/null
+refused "a trusted sandbox from that snapshot" not_permitted
+bs="$(create "{\"snapshot\":\"$sus\"}")"
+same "a sandbox under gVisor from that snapshot has the saved files, under runsc" "$(runtime "$bs") $(bx exec "$bs" 'cat /root/mark')" "runsc suspended-files"
 api POST /v1/pools '{"isolation":"trusted","size":2}' >/dev/null
 refused "a new pool of trusted sandboxes" not_permitted
 res="$(api POST /v1/tools/sandbox_create '{"isolation":"trusted"}')"
@@ -415,8 +426,9 @@ same "docker: only the two trusted sandboxes of clients are left without gVisor"
 
 echo "== end"
 api DELETE "/v1/pools/$pool" >/dev/null
-bx kill "$tr" "$tr2" "$gv" "$s" "$fg" "$b" >/dev/null
+bx kill "$tr" "$tr2" "$gv" "$s" "$fg" "$b" "$bs" >/dev/null
 api DELETE "/v1/snapshots/$st" >/dev/null
+api DELETE "/v1/snapshots/$sus" >/dev/null
 api DELETE "/v1/snapshots/$sg" >/dev/null
 check "no sandbox is left" [ "$(api GET /v1/sandboxes | j 'len(d["sandboxes"])')" = 0 ]
 until_true 300 sh -c '[ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l)" -eq 0 ]'

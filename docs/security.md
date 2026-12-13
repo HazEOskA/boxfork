@@ -284,7 +284,8 @@ The daemon makes no new container without gVisor after such a restart:
 - The daemon does not suspend a trusted sandbox that runs, because it cannot come back.
 - A fork that keeps the trusted level gets 403. A fork with `"isolation": "gvisor"` works.
 - The waiting sandboxes of a trusted pool go at the next pass of the pools, and the daemon starts no new ones. The pool stays, with `ready` 0 and a `last_error` that names `--allow-trusted`.
-- A snapshot of a trusted sandbox works, because it makes no container.
+- A snapshot of a trusted sandbox works, because it makes no container. A snapshot of a suspended trusted sandbox is a second name for its saved files, and the sandbox stays suspended.
+- A snapshot of a trusted sandbox keeps the level `trusted`. A sandbox under gVisor can start from it. A trusted sandbox can start from it only when the daemon permits trusted sandboxes again.
 
 The daemon does not kill those sandboxes, because a kill deletes work that nobody can get back.
 A kill is a decision for a person: the administrator kills them with `boxfork kill`.

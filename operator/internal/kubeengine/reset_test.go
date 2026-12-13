@@ -36,6 +36,16 @@ func TestTheAPIOnKubernetesHasNoTrustedLevel(t *testing.T) {
 	}
 }
 
+// A snapshot here is a SandboxSnapshot with an image in a registry, and the
+// engine makes no second name for one. It says so as unsupported, and the
+// daemon then wakes a suspended sandbox for its snapshot, as before.
+func TestTheEngineOfKubernetesGivesNoSecondNameToSavedFiles(t *testing.T) {
+	b := newBed(t, nil)
+	if err := b.e.Tag(ctx, "boxfork-snapshot:disk", "boxfork-snapshot:copy"); !errors.Is(err, engine.ErrUnsupported) {
+		t.Fatalf("a second name on Kubernetes: %v", err)
+	}
+}
+
 // A sandbox on Kubernetes has no interactive terminal. The engine says so,
 // in words for the client, with an error the API answers as "unsupported".
 func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {

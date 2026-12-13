@@ -534,7 +534,8 @@ A sandbox that you create without this option gets no GPU.
   The daemon saves the files of the sandbox and removes its container, so the GPU is free for other sandboxes.
   This function is off unless you ask for it.
 
-  The next command, file operation, snapshot or fork wakes the sandbox with its files, on free GPUs that match its first request.
+  The next command or file operation wakes the sandbox with its files, on free GPUs that match its first request.
+  A snapshot or a fork does not wake it: it uses the files that the daemon saved.
   Processes do not stay after a suspension, and the daemon does not suspend a sandbox in which a process still runs.
 
   The daemon does not suspend these two kinds of sandbox:
