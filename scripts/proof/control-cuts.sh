@@ -63,12 +63,12 @@ cid() {
 	fi
 }
 inside() {
-	c="$1"
+	where="$1"
 	shift
 	if [ "$PLATFORM" = kubernetes ]; then
-		kubectl -n "$NS" exec "$c" -c sandbox -- "$@"
+		kubectl -n "$NS" exec "$where" -c sandbox -- "$@"
 	else
-		docker exec "$c" "$@"
+		docker exec "$where" "$@"
 	fi
 }
 # procs_of <container>: the command lines of the processes of the sandbox.
@@ -134,19 +134,23 @@ one_cut() {
 		echo "SKIP  the cut $name: its command is not given"
 		return
 	fi
+	# The sandbox of the cut: the one of all cuts, or one of its own that
+	# the cut kills.
+	box="$sb"
+	bc="$c"
 	if [ "$name" = sandbox ]; then
-		sb="$(bx create --image "$IMAGE" --timeout 30m)"
-		$PY "$HERE/ports_sdk.py" serve "$sb" 8000 >/dev/null 2>&1 || bad "the servers of the cut $name did not start"
-		c="$(cid "$sb")"
-		cmd="$BOXFORK kill $sb"
+		box="$(bx create --image "$IMAGE" --timeout 30m)"
+		$PY "$HERE/ports_sdk.py" serve "$box" 8000 >/dev/null 2>&1 || bad "the servers of the cut $name did not start"
+		bc="$(cid "$box")"
+		cmd="$BOXFORK kill $box"
 	fi
 	rm -f "$T/flowing" "$T/shell.err"
-	$PY "$HERE/ports_sdk.py" twoway "$sb" 8004 "$T/flowing" >"$T/twoway" 2>"$T/twoway.err" &
+	$PY "$HERE/ports_sdk.py" twoway "$box" 8005 "$T/flowing" >"$T/twoway" 2>"$T/twoway.err" &
 	bridge=$!
-	bx shell "$sb" -- /bin/sh -c 'cat >/dev/null & exec cat /dev/zero' </dev/zero >/dev/null 2>"$T/shell.err" &
+	bx shell "$box" -- /bin/sh -c 'cat >/dev/null & exec cat /dev/zero' </dev/zero >/dev/null 2>"$T/shell.err" &
 	shell=$!
 	until_true 600 test -f "$T/flowing" || bad "$name: the bytes of the bridge did not flow in each direction"
-	until_true 300 has_cat "$c" || bad "$name: the program of the session did not start"
+	until_true 300 has_cat "$bc" || bad "$name: the program of the session did not start"
 	sleep 1
 	sh -c "$cmd" >"$T/cmd" 2>&1 || bad "$name: the cut failed: $(tail -n 3 "$T/cmd")"
 	wait "$bridge"
@@ -166,7 +170,7 @@ one_cut() {
 		check "$name: the daemon holds no tunnel of the session ($daemon_before before it)" until_true 600 at_most "$DAEMON_CONNS" "$daemon_before"
 	fi
 	if [ "$name" != sandbox ]; then
-		check "$name: no helper and no program of the session is left in the sandbox" until_true 900 none_left "$c"
+		check "$name: no helper and no program of the session is left in the sandbox" until_true 900 none_left "$bc"
 	fi
 }
 has_cat() { procs_of "$1" | grep -q 'cat /dev/zero'; }

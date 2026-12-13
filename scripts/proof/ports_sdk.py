@@ -215,9 +215,40 @@ def serve_floods(port):
         threading.Thread(target=lambda c=conn: floods(c), daemon=True).start()
 
 
+def endless(conn):
+    """A program that sends and reads without end, until its connection
+    breaks: no end of the stream is its own, so a client that reads a clean
+    end of it read a cut as an end."""
+    def drain():
+        try:
+            while conn.recv(65536):
+                pass
+        except OSError as e:
+            print("endless: the reading ended:", e, file=sys.stderr)
+    threading.Thread(target=drain, daemon=True).start()
+    piece = bytes(range(256)) * 256
+    try:
+        while True:
+            conn.sendall(piece)
+    except OSError as e:
+        print("endless: the client went away:", e, file=sys.stderr)
+    conn.close()
+
+
+def serve_endless(port):
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ln.bind(("127.0.0.1", port))
+    ln.listen(64)
+    while True:
+        conn, _ = ln.accept()
+        threading.Thread(target=lambda c=conn: endless(c), daemon=True).start()
+
+
 threading.Thread(target=serve_websockets, args=(PORT + 1,), daemon=True).start()
 threading.Thread(target=serve_resets, args=(PORT + 2,), daemon=True).start()
 threading.Thread(target=serve_floods, args=(PORT + 4,), daemon=True).start()
+threading.Thread(target=serve_endless, args=(PORT + 5,), daemon=True).start()
 http.server.ThreadingHTTPServer.daemon_threads = True
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
 '''
@@ -492,13 +523,13 @@ def check_stall(sandbox_id, port, seconds):
 def check_twoway(sandbox_id, port, flowing):
     """A bridge with bytes on their way in each direction until it ends.
 
-    One thread sends without end; this one reads the 256 MiB of the flood
-    server. Once a mebibyte came in each direction, the file named flowing
+    One thread sends without end; this one reads what the endless server
+    sends. Once a mebibyte came in each direction, the file named flowing
     is made, and the caller cuts something on the way. The check then says
-    how the stream ended. A clean end must hold every byte.
+    how the stream ended. That server never ends its stream, so a clean end
+    is always a cut that read as an end.
     """
     sbx = connect(sandbox_id)
-    want = FLOOD_MIB << 20
     got = 0
     sent = [0]
     stopped = [""]
@@ -531,8 +562,7 @@ def check_twoway(sandbox_id, port, flowing):
     except OSError as e:
         end = "%s: %s" % (type(e).__name__, e)
     stream.raw.close()
-    say(got=got, want=want, sent=sent[0], end=end, whole="yes" if got == want else "no", flowed="yes" if told else "no",
-        send_stopped=stopped[0])
+    say(got=got, sent=sent[0], end=end, flowed="yes" if told else "no", send_stopped=stopped[0])
 
 
 def check_listens(sandbox_id, port):
