@@ -164,12 +164,10 @@ export class Connection {
     // following it would hand the key to wherever it points.
     const init: RequestInit & { duplex?: "half" } = { method, headers, redirect: "manual" };
     const once = !SAFE.includes(method);
-    // Bun sends a request again when a kept connection that it took for it
-    // closes before the answer, one time for each kept connection that it
-    // takes, and then on a new one. So a command can run two times or more.
-    // With keepalive false Bun takes no kept connection for the request and
-    // keeps none after it, and on a new connection it sends nothing again.
-    // Node never sends a request again, and false is its default.
+    // Bun sends a request again when the kept connection that it took for it
+    // closes before the answer: on each kept connection that it takes, then on
+    // a new one. With keepalive false it takes none for this request and keeps
+    // none after it. Node never sends a request again, and false is its default.
     if (once) init.keepalive = false;
     if (body && "json" in body) {
       headers["Content-Type"] = "application/json";

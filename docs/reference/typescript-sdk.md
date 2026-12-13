@@ -93,8 +93,15 @@ Rules:
 - An object of the SDK does not show the key when you log it or convert it to JSON.
 - The SDK uses the `fetch` of the runtime. Bun sends a request through a proxy that the environment names, and so does Node with `NODE_USE_ENV_PROXY=1`.
   For a local daemon, the SDK then sends nothing and throws `BoxforkError`, so that the key does not go to the proxy.
-  Start the program with the host of the daemon in `NO_PROXY`, for example `NO_PROXY=localhost,127.0.0.1,[::1]`.
-  Issue [#64](https://github.com/mvplab-ai/boxfork/issues/64) is the open decision about this rule.
+  The error gives the line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1`.
+  If `NO_PROXY` or `no_proxy` has a value, the line keeps that value and adds the host at its end.
+  [Decision 30](../decisions.md#30-the-typescript-sdk-refuses-a-proxy-for-a-local-daemon-and-names-the-line-that-goes-around-it) gives the reason.
+- The SDK sends a request that changes something one time. Such a request uses `POST`, `PUT`, `PATCH` or `DELETE`.
+  Examples are a command, a write, a create, a kill, a snapshot, a fork and a reset.
+- If the connection of such a request closes before the answer, the SDK does not send the request again.
+  The SDK cannot know if the daemon did the request. It throws `DaemonUnreachable`. The message says that the connection was lost and that the daemon can have done the request.
+  Look at the state of the sandbox before you send the request again.
+  [Decision 31](../decisions.md#31-the-typescript-sdk-sends-a-request-that-changes-something-on-a-connection-of-its-own-under-bun) gives the reason and the cost.
 
 ## `Sandbox`
 
@@ -840,7 +847,7 @@ BoxforkError
 | Error | Cause | Fields |
 |---|---|---|
 | `BoxforkError` | The base class of all errors of the SDK. The SDK also throws it directly, for example for a missing API key. | none |
-| `DaemonUnreachable` | The daemon gave no answer. The daemon does not run, or the address is wrong. | none |
+| `DaemonUnreachable` | The daemon gave no answer. The daemon does not run, the address is wrong, or the connection closed before the answer. For a request that changes something, the message then says that the daemon can have done the request. | none |
 | `APIError` | The daemon answered with an error. | `status` (`number`), `code` (`string`), `message` (`string`) |
 | `NotFound` | The status is 404. A sandbox, a snapshot, a volume, a pool or a file does not exist. | The same as `APIError`. |
 | `Unauthorized` | The status is 401. The API key is missing or wrong. | The same as `APIError`. |
@@ -947,9 +954,13 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 
 ## Limits
 
-- Under Bun, `fetch` sends a request again one time when a connection that it kept closes with no answer.
-  Thus a command can run two times when the daemon closes such a connection at the moment of the request.
-  The daemon closes a connection after 2 minutes without a request. The helper `runSteps` does not send a request again itself.
+- When the connection of a request that changes something closes before the answer, the SDK cannot know if the daemon did the request.
+  The SDK does not send it again, and `runSteps` does not send it again. Your program must look at the state before it sends the request again.
+- Under Bun, each request that changes something opens a new connection, and Bun closes that connection after the answer.
+  This adds the round trip of a TCP connection to each such request, and over HTTPS also a TLS handshake.
+  We sent 400 small `POST` requests under Bun 1.3.11 to an HTTPS server on the same Mac.
+  The median time was 0.31 ms on a new connection and 0.04 ms on a kept connection.
+- Under Bun, `fetch` can send a `GET` again when a kept connection closes before the answer. A `GET` changes nothing, so the SDK lets Bun do this.
 - The SDK does not give the `model` and `min_memory_mb` filters of the `gpu` field of the HTTP API. `gpu` is a number.
 - `Snapshot` has no method to get one snapshot by its identifier. Use `Snapshot.list()`.
 - `GPU` does not have the `memory_used_mb` and `utilization_pct` fields of the HTTP API.
@@ -960,6 +971,8 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
 - The GPU options ran only against stand-ins, not against a real GPU.
 - The tests of the port bridge ran on macOS with Node 26 and Bun 1.3. Other versions of Node and Bun are not proven.
+- The rule that a request that changes something goes one time is measured on macOS with Bun 1.3.11 and Node 26.14.0.
+  It uses the option `keepalive: false` of `fetch`. Bun reads that option as "no kept connection", and Node reads it as the default. Another version of a runtime can read it differently.
 - No test ends a daemon with `SIGKILL` under an open bridge. Over HTTPS, the TLS stream then ends without the goodbye of TLS.
   The sync client of the Python SDK reads that as a `BridgeCut`. No test shows what `recv` of this SDK gives for it under Node or under Bun.
 - The tests run the examples of this page against the test server, which runs each command on the machine of the test. No example ran on a daemon with gVisor.

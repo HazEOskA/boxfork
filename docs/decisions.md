@@ -37,6 +37,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
+| 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
+| 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1241,3 +1243,90 @@ Until release 0.4.1, a release had the program for Linux only. On a Mac, the CLI
   [Install the client on a Mac](install.md#install-the-client-on-a-mac) gives the steps for this case.
 - The archive for an Intel chip is proven on a Mac only while GitHub has macOS runners with an Intel chip.
 - A release has two more archives, and the release workflow needs two macOS runners before and two after the publication.
+
+## 30. The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it
+
+**Context.** Bun sends each request of `fetch` through the proxy that `http_proxy` or `HTTP_PROXY` names. Node does the same with `NODE_USE_ENV_PROXY=1`.
+Neither runtime has a setting that sends one request around the proxy. Thus the proxy gets the API key of a daemon on the same machine (issue [#64](https://github.com/mvplab-ai/boxfork/issues/64)).
+Before this decision, the SDK refused to send, and its error gave a general example of `NO_PROXY`.
+
+**Decision.**
+
+- For a daemon at `localhost`, `127.0.0.1` or `[::1]`, the SDK continues to send nothing when the runtime uses a proxy. It throws `BoxforkError`.
+- The error gives the exact line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1`.
+- If `NO_PROXY` or `no_proxy` has a value that does not list the host, the line keeps that value and adds the host at its end.
+  The runtimes go around the proxy only when each of the two variables with a value lists the host.
+- The SDK does not get a connection of its own.
+
+**Reason.**
+
+- The refusal keeps the API key from the proxy in each case, and it is safe by default.
+- A connection of its own needs an HTTP client on `node:net`: TLS, chunked bodies, streams and the upgraded connections of the port bridge.
+  That is much code to keep correct for one runtime and one setting.
+- The step for the person is one line, and the error gives that line. The person does not need the README.
+
+**Other choices.**
+
+- A connection of its own on `node:net` or `node:http`, with no proxy. Not selected, for the reasons above.
+- Send the request through the proxy. Not selected: the proxy gets the API key.
+
+**Cost.**
+
+- Under Bun with a proxy in the environment, a program must start with the line before it can use a local daemon.
+- The SDK has its own model of the rules of `NO_PROXY` in Bun and Node. An entry is the host, the host and the port, or `*`.
+  We measured these rules on Bun 1.3.11 and Node 26.14.0. Bun does not accept `::1` for the host `[::1]`, and Node accepts both.
+  If a runtime changes its rules, the model and the runtime can disagree.
+- [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts) has the check. The tests start a program under Bun and under Node with the line of the error, and the program must reach the daemon directly.
+
+## 31. The TypeScript SDK sends a request that changes something on a connection of its own under Bun
+
+**Context.** Bun sends a request again when the kept connection that it took for the request closes before the answer (issue [#168](https://github.com/mvplab-ai/boxfork/issues/168)).
+Thus the daemon can get a command, run it, lose the connection, and then get the same command again. The caller gets no error.
+We measured this on macOS (arm64) with a server that counts each request and then closes the connection with no answer:
+
+| Case | Bun 1.3.11 | Node 26.14.0 |
+|---|---|---|
+| A request on a new connection | One time | One time |
+| A request on a kept connection | Two times: on the kept connection, then on a new connection | One time |
+| A request when the runtime keeps N connections to the server | N + 1 times: on each kept connection, then on a new connection | One time |
+| A request with `keepalive: false`, when a kept connection is free | One time, on a new connection | One time, on the kept connection |
+| A request with the header `Connection: close`, on a kept connection | Two times | One time |
+| A request with a body that is a stream, on a kept connection | One time with its body. Then the head again with no body, and the `fetch` does not end. | One time |
+
+The results are the same for `GET`, `POST`, `PUT`, `PATCH` and `DELETE`, with and without a body, and over HTTP and HTTPS.
+They are also the same when the server closes the connection and when it resets the connection.
+The source of Bun 1.3.11 gives the reason. When Bun takes a kept connection for a request, it marks the request for one more try (`allow_retry` in `src/http/HTTPContext.zig`).
+
+**Decision.**
+
+- Each request of the SDK with a method other than `GET` and `HEAD` goes with the option `keepalive: false` of `fetch`.
+  Bun then takes no kept connection for the request, and keeps no connection after it.
+- A `GET` uses the kept connections of the runtime, as before.
+- When the connection of such a request closes before the answer, the SDK throws `DaemonUnreachable`.
+  The message says that the connection was lost and that the daemon can have done the request.
+- If `fetch` failed before the request left the machine, the message says that the request did not reach the daemon. Examples are a refused connection, an unknown host and a failed TLS handshake.
+
+**Reason.**
+
+- The option is the smallest change at the root. Bun does not send a request again on a new connection, and Node never sends a request again.
+- The source of Bun has no other setting that stops the second try and keeps the kept connection.
+  The header `Connection: close` is too late: Bun reads it after it took the kept connection.
+- A `GET` changes nothing. A second copy of it does no harm, so it keeps its kept connection.
+- The daemon and the HTTP API stay as they are.
+
+**Other choices.**
+
+- A mark on each request, so that the daemon answers a second copy with the result of the first. Not selected: it changes the daemon and the API, and the option of `fetch` is sufficient.
+- No kept connection for all requests. Not selected: a `GET` does not need it.
+- A body that is a stream, which a runtime cannot send again. Not selected: Bun sends the head again with no body, and the `fetch` does not end.
+
+**Cost.**
+
+- Under Bun, each request that changes something opens a new connection. Over HTTPS it also does a TLS handshake.
+  We sent 400 small `POST` requests to an HTTPS server on the same Mac.
+  The median time was 0.31 ms on a new connection and 0.04 ms on a kept connection.
+- When the connection of such a request is lost, the SDK cannot know if the daemon did the request. The caller must look at the state.
+- The rule depends on how a runtime reads `keepalive: false`. Another version of Bun or Node can read it differently.
+  The test [once.test.ts](../sdk/typescript/test/once.test.ts) runs under Bun and under Node, and it fails if a request comes two times.
+- The Python SDK needs no change. Its sync client opens a connection for each request, and its async client sends each request one time.
+  A test in [test_async.py](../sdk/python/tests/test_async.py) holds both clients.
