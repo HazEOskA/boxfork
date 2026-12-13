@@ -229,13 +229,13 @@ func TestAForkKeepsTheLevelOfItsOriginalUnlessItNamesOne(t *testing.T) {
 
 	// What ran under gVisor does not leave it by a fork: refused before a
 	// file is saved.
-	images, boxes := snapshotImageCount(e), len(e.m.List())
+	commits, boxes := e.eng.Commits(), len(e.m.List())
 	var inv *InvalidError
 	if _, err := e.m.Fork(ctx, gv.ID, ForkRequest{Isolation: IsolationTrusted}); !errors.As(err, &inv) || !strings.Contains(inv.Msg, gv.ID) {
 		t.Fatalf("a trusted copy of a gVisor sandbox: err = %v", err)
 	}
-	if snapshotImageCount(e) != images || len(e.m.List()) != boxes {
-		t.Fatal("the refused fork saved files or made a sandbox")
+	if e.eng.Commits() != commits || len(e.m.List()) != boxes {
+		t.Fatalf("the refused fork began %d saves of files, and made %d sandboxes", e.eng.Commits()-commits, len(e.m.List())-boxes)
 	}
 }
 
@@ -244,14 +244,14 @@ func TestWithoutTheFlagAForkOfATrustedSandboxIsRefusedUnlessItAsksForGVisor(t *t
 	e := gvisorHost(t, true)
 	tr := mustCreate(t, e.m, CreateRequest{Isolation: IsolationTrusted, Timeout: dur(time.Hour)})
 	e.restart(t, false, nil)
-	before, images := plain(e), snapshotImageCount(e)
+	before, commits := plain(e), e.eng.Commits()
 
 	_, err := e.m.Fork(ctx, tr.ID, ForkRequest{})
 	notPermitted(t, "a fork with no level of its own", err)
 	_, err = e.m.Fork(ctx, tr.ID, ForkRequest{Isolation: IsolationTrusted})
 	notPermitted(t, "a fork that asks for trusted", err)
-	if snapshotImageCount(e) != images {
-		t.Fatal("a refused fork saved the sandbox's files")
+	if n := e.eng.Commits() - commits; n != 0 {
+		t.Fatalf("the refused forks began %d saves of the sandbox's files", n)
 	}
 	// Its files can still go to gVisor, which is safe for them.
 	f, err := e.m.Fork(ctx, tr.ID, ForkRequest{Isolation: IsolationGVisor})

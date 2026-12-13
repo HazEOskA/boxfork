@@ -107,6 +107,8 @@ type Fake struct {
 	Procs func(id string) (int, error)
 
 	execs atomic.Int64
+	// commitCalls counts the calls of Commit, those that failed too.
+	commitCalls atomic.Int64
 	// OpenNetwork makes the sandbox network one whose containers can reach
 	// each other, as on an engine that drops the setting against it.
 	OpenNetwork bool
@@ -522,6 +524,7 @@ func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error)
 }
 
 func (f *Fake) Commit(_ context.Context, id, ref string) error {
+	f.commitCalls.Add(1)
 	if err := f.fail("Commit"); err != nil {
 		return err
 	}
@@ -637,6 +640,10 @@ func (c closer) Close() error { return c() }
 // Execs is how many times something was asked to run in a container,
 // whether or not it could.
 func (f *Fake) Execs() int { return int(f.execs.Load()) }
+
+// Commits returns how many times Commit was called: how many times the
+// daemon began to save the files of a container.
+func (f *Fake) Commits() int { return int(f.commitCalls.Load()) }
 
 func errNotRunning(id string) error { return fmt.Errorf("container %s is not running", id) }
 func errPaused(id string) error     { return fmt.Errorf("container %s is paused", id) }
