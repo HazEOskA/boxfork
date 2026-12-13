@@ -127,10 +127,14 @@ runtime_of() {
 state() { api GET "/v1/sandboxes/$1" | field state; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
+# procs_of <container>: the command lines of its processes, one a line. A
+# sandbox that does not answer, or that answers nothing, is a failure, and
+# never a sandbox without the process: ps lists itself at least.
+procs_of() { out="$(inside "$1" ps -eo args= 2>/dev/null)" && [ -n "$out" ] && printf '%s\n' "$out"; }
 # has_proc <container> <text>: true while a process of it holds the text in
-# its command line
-has_proc() { inside "$1" ps -eo args= 2>/dev/null | grep -q -- "$2"; }
-no_proc() { ! has_proc "$1" "$2"; }
+# its command line; no_proc: true when the sandbox answered and none does.
+has_proc() { list="$(procs_of "$1")" && printf '%s\n' "$list" | grep -q -- "$2"; }
+no_proc() { list="$(procs_of "$1")" && ! printf '%s\n' "$list" | grep -q -- "$2"; }
 # pty <check> <sandbox>: runs one check of shell_pty.py into $T/pty
 pty() {
 	if $PY "$HERE/shell_pty.py" "$1" "$2" >"$T/pty" 2>"$T/pty.err"; then
