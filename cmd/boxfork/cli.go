@@ -998,12 +998,12 @@ func runMCP(args []string) error {
 			return err
 		}
 	}
-	// A session with a name is one that a later session carries on: what
-	// it leaves must still be there. Its sandboxes expire when unused.
-	keep := opt.keep || *name != ""
+	// Without --keep the session decides: a session with a name leaves its
+	// sandboxes for a later one, where the daemon keeps the name on them.
+	var keep *bool
 	fl.Visit(func(f *flag.Flag) {
 		if f.Name == "keep" {
-			keep = opt.keep
+			keep = &opt.keep
 		}
 	})
 	c, err := client.New(*addr, *key)
@@ -1014,7 +1014,7 @@ func runMCP(args []string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	session := &mcp.Session{
 		Backend: c, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, MaxGPUs: *maxGPUs,
-		Keep: keep, Name: *name, AllSandboxes: *all,
+		Keep: keep, Name: *name, AllSandboxes: *all, Log: log,
 	}
 	srv := &mcp.Server{Session: session, Version: version, Log: log}
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -56,7 +57,14 @@ func connect(t *testing.T, change func(*mcp.Session)) *agent {
 // serve other agents too.
 func join(t *testing.T, d *apitest.Daemon, dir string, change func(*mcp.Session)) *agent {
 	t.Helper()
-	ts := httptest.NewServer(d.Server.Handler())
+	return joinVia(t, d.Server.Handler(), d, dir, change)
+}
+
+// joinVia is join through a handler of the daemon's API that may answer as
+// an older daemon does.
+func joinVia(t *testing.T, h http.Handler, d *apitest.Daemon, dir string, change func(*mcp.Session)) *agent {
+	t.Helper()
+	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
 	c, err := client.New(ts.URL, apitest.Key)
 	if err != nil {
@@ -653,7 +661,7 @@ func TestWhenTheAgentLeaves(t *testing.T) {
 }
 
 func TestKeepLeavesSandboxesRunning(t *testing.T) {
-	a := connect(t, func(s *mcp.Session) { s.Keep = true })
+	a := connect(t, func(s *mcp.Session) { keep := true; s.Keep = &keep })
 	a.ok("sandbox_exec", obj{"command": "true"})
 	a.in.Close()
 	<-a.done

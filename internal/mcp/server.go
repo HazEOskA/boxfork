@@ -59,8 +59,12 @@ func (s *Server) instructions() string {
 	if s.Session.MaxGPUs > 0 {
 		text += fmt.Sprintf("Its sandboxes can hold at most %s at once. ", plural(s.Session.MaxGPUs, "GPU"))
 	}
-	if s.Session.Keep {
+	switch {
+	case s.Session.Keep != nil && *s.Session.Keep:
 		return text + "Sandboxes started in this session stay when it ends, and are removed after they go unused for a while, so save what matters outside them."
+	case s.Session.Keep == nil && s.Session.Name != "":
+		// Whether they stay depends on the daemon, which is not asked yet.
+		return text + "Sandboxes started in this session are removed after they go unused for a while, so save what matters outside them."
 	}
 	return text + "Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
 }

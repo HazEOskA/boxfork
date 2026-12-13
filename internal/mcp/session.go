@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type Backend interface {
 	GetSnapshot(ctx context.Context, id string) (sandbox.Snapshot, error)
 	Kill(ctx context.Context, id string) error
 	SetTimeout(ctx context.Context, id string, d time.Duration) (sandbox.Sandbox, error)
+	Tools(ctx context.Context) ([]tools.Tool, error)
 }
 
 // Session is one agent's use of the tools, from when it connects until it
@@ -47,8 +49,10 @@ type Session struct {
 	// back on its next use, inside a call the session cannot tell from any
 	// other, so its share cannot be given out in the meantime.
 	MaxGPUs int
-	// Keep leaves the session's sandboxes running when it ends.
-	Keep bool
+	// Keep leaves the session's sandboxes running when it ends, or not.
+	// Nil leaves them only for a session with a name, on a daemon that keeps
+	// the name on them: only there can a later session find them.
+	Keep *bool
 	// Name is put on each sandbox and snapshot the session makes. A session
 	// of the same name later takes back what this one left, its own sandbox
 	// included. Empty, the session makes up a name that nothing else has.
@@ -56,6 +60,9 @@ type Session struct {
 	// AllSandboxes lets the agent see and use every sandbox and snapshot of
 	// the daemon. Without it the agent sees and uses only the session's.
 	AllSandboxes bool
+	// Log gets what the person must know, such as a daemon too old for
+	// the name of the session.
+	Log *slog.Logger
 
 	ownMu sync.Mutex // held while the session's own sandbox is being found or started
 	mu    sync.Mutex
@@ -70,7 +77,24 @@ type Session struct {
 	claimed claim
 	// long counts, by sandbox, the calls under way that can take long.
 	long map[string]int
+	// marks is what the session knows of the daemon and the metadata.
+	marks marks
 }
+
+// marks is whether the tools of the daemon keep the metadata that puts the
+// session's name on what it makes.
+type marks int8
+
+const (
+	marksUnknown marks = iota
+	marksKept
+	// marksRefused is a daemon of 0.4.1 or earlier, whose tools refuse
+	// metadata. The session then knows its own only from what it started.
+	marksRefused
+)
+
+// markSince is the first release of the daemon that keeps the marks.
+const markSince = "0.4.2"
 
 // held is what the session knows of one of its sandboxes.
 type held struct {
@@ -330,6 +354,10 @@ func (s *Session) ownSandbox(ctx context.Context) (id, note string, failure *too
 			return sb.ID, fmt.Sprintf("Sandbox %s, which an earlier session named %s started, is this session's sandbox again and is used whenever sandbox_id is left out. Its files are as that session left them.", sb.ID, s.Name), nil
 		}
 	}
+	mark, failure := s.canMark(ctx)
+	if failure != nil {
+		return "", "", failure
+	}
 	want := claim{1, max(s.GPU, 0)}
 	if full := s.room(ctx, want); full != nil {
 		return "", "", full
@@ -343,7 +371,10 @@ func (s *Session) ownSandbox(ctx context.Context) (id, note string, failure *too
 		args["gpu"] = s.GPU
 	}
 	raw, _ := json.Marshal(args)
-	res, err := s.Backend.CallTool(ctx, "sandbox_create", s.marked(raw, true))
+	if mark {
+		raw = s.marked(raw, true)
+	}
+	res, err := s.Backend.CallTool(ctx, "sandbox_create", raw)
 	if err != nil {
 		s.track(tools.Result{}, false, want)
 		r := refused(err)
@@ -391,20 +422,27 @@ func (s *Session) Call(ctx context.Context, name string, args json.RawMessage) (
 	// A sandbox the agent starts without choosing a timeout is looked after
 	// by the session: it lives while it is used.
 	looked, want := false, claim{}
-	switch name {
-	case "sandbox_create", "sandbox_fork":
-		want = s.wanted(ctx, name, args)
-		if full := s.room(ctx, want); full != nil {
-			return *full, nil
+	if t, _ := tools.Find(name); t.TakesMetadata {
+		// On a daemon too old to keep the mark, the session knows what it
+		// makes only from the ids that the call gives back.
+		mark, failure := s.canMark(ctx)
+		if failure != nil {
+			return *failure, nil
 		}
-		if _, chosen := f["timeout_seconds"]; !chosen {
-			args, looked = with(args, "timeout_seconds", s.idle().Seconds()), true
+		if name != "sandbox_snapshot" {
+			want = s.wanted(ctx, name, args)
+			if full := s.room(ctx, want); full != nil {
+				return *full, nil
+			}
+			if _, chosen := f["timeout_seconds"]; !chosen {
+				args, looked = with(args, "timeout_seconds", s.idle().Seconds()), true
+			}
 		}
 		// A copy of the session's own sandbox is not the session's own
 		// sandbox: the copies get the session's marks and no others.
-		args = s.marked(args, false)
-	case "sandbox_snapshot":
-		args = s.marked(args, false)
+		if mark {
+			args = s.marked(args, false)
+		}
 	}
 	call := func() (tools.Result, error) {
 		defer s.hold(ctx, name, args)()
@@ -530,7 +568,7 @@ func (s *Session) Sandboxes() []string {
 // Close removes the sandboxes of the session, unless it was told to keep
 // them. It returns what could not be removed; those expire on their own.
 func (s *Session) Close(ctx context.Context) []error {
-	if s.Keep {
+	if s.keeps() {
 		return nil
 	}
 	ids := s.Sandboxes()

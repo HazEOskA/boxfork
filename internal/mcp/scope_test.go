@@ -159,7 +159,7 @@ func TestARestartedSessionFindsItsOwnAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := func(s *mcp.Session) { s.Name, s.Keep = "agent-1", true }
+	named := func(s *mcp.Session) { s.Name = "agent-1" } // which keeps its sandboxes at its end
 	first := join(t, d, dir, named)
 	file := filepath.Join(dir, "kept.txt")
 	first.ok("sandbox_write_file", obj{"path": file, "content": "from before"})

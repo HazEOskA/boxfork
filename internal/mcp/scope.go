@@ -177,6 +177,48 @@ func (s *Session) guard(ctx context.Context, tool string, f map[string]json.RawM
 	return nil
 }
 
+// canMark reports whether the daemon keeps the metadata of a tool call, as
+// its list of tools says. It asks once. A daemon of 0.4.1 and earlier says
+// nothing of it, and refuses it.
+func (s *Session) canMark(ctx context.Context) (bool, *tools.Result) {
+	s.mu.Lock()
+	known := s.marks
+	s.mu.Unlock()
+	if known != marksUnknown {
+		return known == marksKept, nil
+	}
+	defs, err := s.Backend.Tools(ctx)
+	if err != nil {
+		r := refused(err)
+		return false, &r
+	}
+	learned := marksRefused
+	for _, t := range defs {
+		if t.Name == "sandbox_create" && t.TakesMetadata {
+			learned = marksKept
+		}
+	}
+	s.mu.Lock()
+	first := s.marks == marksUnknown
+	s.marks = learned
+	s.mu.Unlock()
+	if first && learned == marksRefused && s.Name != "" && s.Log != nil {
+		s.Log.Warn("the daemon does not keep the name of a session on what the session makes, so a later session of this name cannot take back its sandboxes; that needs a daemon of "+markSince+" or later",
+			"session", s.Name, "removed_at_the_end", !s.keeps())
+	}
+	return learned == marksKept, nil
+}
+
+// keeps reports whether the session leaves its sandboxes when it ends.
+func (s *Session) keeps() bool {
+	if s.Keep != nil {
+		return *s.Keep
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Name != "" && s.marks != marksRefused
+}
+
 // marked puts the session's name in the metadata of a call that makes a
 // sandbox or a snapshot, over the caller's own keys.
 func (s *Session) marked(args json.RawMessage, own bool) json.RawMessage {

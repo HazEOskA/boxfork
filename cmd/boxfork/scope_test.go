@@ -2,14 +2,19 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"boxfork/internal/apitest"
 )
 
 // stdioAgent is an MCP client of one boxfork mcp process.
@@ -170,4 +175,59 @@ func TestMCPMaxGPUs(t *testing.T) {
 			t.Errorf("mcp %v gave %+v", tc.args, o)
 		}
 	}
+}
+
+// syncBuffer is the standard error of a process, read by the test.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// boxfork mcp of this build against a daemon of 0.4.1, whose tools refuse
+// metadata: the agent works, keeps to its own sandboxes, and the person is
+// told one time what a session name cannot do there.
+func TestMCPWithADaemonOf041(t *testing.T) {
+	c := newCLI(t)
+	old := httptest.NewServer(apitest.Like041(c.d.Server.Handler()))
+	t.Cleanup(old.Close)
+	for i, kv := range c.env {
+		if strings.HasPrefix(kv, "BOXFORK_URL=") {
+			c.env[i] = "BOXFORK_URL=" + old.URL
+		}
+	}
+	var log syncBuffer
+	c.mcpLog = &log
+	a := c.agent(nil, "--session", "agent-7")
+	if text, isErr := a.tool("sandbox_exec", map[string]any{"command": "echo works"}); isErr || !strings.Contains(text, "works") {
+		t.Fatalf("a command: (%v) %q", isErr, text)
+	}
+	text, isErr := a.tool("sandbox_create", map[string]any{})
+	if isErr {
+		t.Fatal(text)
+	}
+	theirs := createdID.FindStringSubmatch(text)[1]
+	c.mcpLog = nil
+	b := c.agent(nil)
+	if text, isErr := b.tool("sandbox_kill", map[string]any{"sandbox_id": theirs}); !isErr || !strings.Contains(text, "No sandbox has that id") {
+		t.Fatalf("the second agent's kill: (%v) %q", isErr, text)
+	}
+	a.leave()
+	b.leave()
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "0.4.2 or later") {
+		t.Fatalf("%d warnings in:\n%s", n, log.String())
+	}
+	// A later session could not find them, so they went with the session.
+	c.gone("after a session with a name ended on a daemon of 0.4.1")
 }

@@ -43,6 +43,10 @@ type Tool struct {
 	// the tools where that is long. A session that removes sandboxes once
 	// they go unused keeps the one a call is running in for this long more.
 	LongestSeconds float64 `json:"longest_seconds,omitempty"`
+	// TakesMetadata is true when a call takes metadata for what it makes,
+	// which the schema leaves out. A daemon of 0.4.1 and earlier does not
+	// send the field: its tools refuse metadata.
+	TakesMetadata bool `json:"takes_metadata"`
 }
 
 // Result is the outcome of a tool call.
@@ -104,8 +108,9 @@ const onlyOwn = "A session works only with the sandboxes it started, unless it i
 
 var list = []Tool{
 	{
-		Name:  "sandbox_create",
-		Title: "Create a sandbox",
+		Name:          "sandbox_create",
+		TakesMetadata: true,
+		Title:         "Create a sandbox",
 		Description: "Start a new isolated Linux machine to run code in. It has its own filesystem and processes, and is removed when its timeout runs out. " +
 			"Returns its sandbox_id. Use this when you need a specific image, a GPU, more memory, or a second sandbox; for ordinary work in a session, sandbox_exec starts one for you.",
 		InputSchema: obj(nil, map[string]any{
@@ -163,6 +168,7 @@ var list = []Tool{
 	},
 	{
 		Name:           "sandbox_snapshot",
+		TakesMetadata:  true,
 		SessionSandbox: true,
 		Title:          "Snapshot a sandbox",
 		Description: "Save a sandbox's files as they are now and return a snapshot_id. New sandboxes can be started from it with sandbox_create. " +
@@ -173,6 +179,7 @@ var list = []Tool{
 	},
 	{
 		Name:           "sandbox_fork",
+		TakesMetadata:  true,
 		SessionSandbox: true,
 		Title:          "Fork a sandbox",
 		Description: "Make copies of a sandbox, each a new sandbox with the same files, to try several approaches side by side from one prepared state. " +

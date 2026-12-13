@@ -618,5 +618,11 @@ func TestMetadataIsKeptForWhoeverMakesTheCall(t *testing.T) {
 		if _, listed := tool.InputSchema["properties"].(map[string]any)["metadata"]; listed {
 			t.Errorf("the schema of %s shows metadata to the model", tool.Name)
 		}
+		// The list says which tools take it, and a session believes it.
+		res := k.call(tool.Name, obj{"metadata": mark, "sandbox_id": id})
+		refused := strings.Contains(res.Text, `unknown field "metadata"`)
+		if refused == tool.TakesMetadata {
+			t.Errorf("%s says takes_metadata %v, and a call with metadata gave %q", tool.Name, tool.TakesMetadata, res.Text)
+		}
 	}
 }

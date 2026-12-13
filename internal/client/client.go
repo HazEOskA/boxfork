@@ -650,6 +650,14 @@ func (c *Client) Remove(ctx context.Context, id, path string) error {
 	return c.call(ctx, "DELETE", sb(id)+"/files", url.Values{"path": {path}}, nil, nil)
 }
 
+// Tools lists the tools as the daemon defines them.
+func (c *Client) Tools(ctx context.Context) ([]tools.Tool, error) {
+	var out struct {
+		Tools []tools.Tool `json:"tools"`
+	}
+	return out.Tools, c.call(ctx, "GET", "/v1/tools", nil, nil, &out)
+}
+
 // CallTool carries out one tool call. A call that did not do what was asked
 // is a Result with IsError set, not an error.
 func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage) (tools.Result, error) {
