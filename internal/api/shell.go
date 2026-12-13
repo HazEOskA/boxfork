@@ -158,11 +158,11 @@ const shellStatus = 5 * time.Second
 // the exit frame, before it closes. See endStream.
 const shellLinger = 10 * time.Second
 
-// upgraded reports whether a request asks for the connection of a session
+// Upgraded reports whether a request asks for the connection of a session
 // of the kind that token names. The HTTP rules have it that Connection
 // carries a list of tokens and that the case of neither header matters, so
 // a proxy that adds its own token is still a request for the upgrade.
-func upgraded(r *http.Request, token string) bool {
+func Upgraded(r *http.Request, token string) bool {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), token) {
 		return false
 	}
@@ -179,7 +179,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	// this route is the upgrade, and a client that did not ask for it cannot
 	// read the frames that follow. Such a client must not be left with a
 	// program in the sandbox that it cannot reach.
-	if !upgraded(r, ShellUpgrade) {
+	if !Upgraded(r, ShellUpgrade) {
 		WriteError(w, http.StatusBadRequest, "upgrade_required",
 			"a terminal session needs the headers \"Connection: Upgrade\" and \"Upgrade: "+ShellUpgrade+
 				"\": the daemon answers 101 and the connection then carries the frames of the session in both directions")
@@ -388,15 +388,13 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 //
 // session is the session itself: a terminal session or a port bridge.
 func (s *Server) endStream(conn net.Conn, session io.Closer, reader <-chan struct{}) {
-	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-		if err := cw.CloseWrite(); err != nil {
-			// Over TLS this write is the goodbye of TLS, and a client that
-			// does not get it reads the end of the stream as a reset: it
-			// cannot tell this end from a daemon that was killed. The write
-			// has 5 seconds in crypto/tls, so a client that reads nothing
-			// for longer at the very end can miss it.
-			s.Log.Info("the end of a stream could not be written", "error", err)
-		}
+	if err := CloseWrite(conn); err != nil {
+		// Over TLS this write is the goodbye of TLS, and a client that does
+		// not get it reads the end of the stream as a reset: it cannot tell
+		// this end from a daemon that was killed. The write has 5 seconds
+		// in crypto/tls, so a client that reads nothing for longer at the
+		// very end can miss it.
+		s.Log.Info("the end of a stream could not be written", "error", err)
 	}
 	// The program has ended and the last of what it sent is out, so nothing
 	// waits for what the client still sends. The session is closed first: a

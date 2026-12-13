@@ -436,6 +436,20 @@ func TestTheHelloCarriesTheLabelsAndTheGPUs(t *testing.T) {
 	if len(h.GPUs) != 2 || h.GPUs[0].Name != "NVIDIA A100" || h.GPUs[0].MemoryMB != 40960 || !h.GPUs[0].Free || !h.GPUs[1].Free {
 		t.Fatalf("gpus %+v", h.GPUs)
 	}
+	// A daemon of this build carries sessions on its tunnels, and says so:
+	// the control service sends a session to no other.
+	if !h.Sessions {
+		t.Fatalf("the Hello does not say that the daemon carries sessions: %+v", h)
+	}
+	// Take gives each tunnel with the Hello that opened it.
+	conn, hello, err := ctl.hub.Take(context.Background(), "gpu-1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !hello.Sessions || hello.Cluster != "gpu-1" {
+		t.Fatalf("the Hello of a tunnel: %+v", hello)
+	}
 }
 
 func TestTheHubRefusesWhatIsNotAJoin(t *testing.T) {

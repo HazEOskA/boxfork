@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -67,7 +66,7 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	// First of all, and before anything starts in the sandbox: the answer
 	// of this route is the upgrade, and a client that did not ask for it
 	// cannot read the bytes that follow.
-	if !upgraded(r, PortUpgrade) {
+	if !Upgraded(r, PortUpgrade) {
 		WriteError(w, http.StatusBadRequest, "upgrade_required",
 			"a connection to a port of a sandbox needs the headers \"Connection: Upgrade\" and \"Upgrade: "+PortUpgrade+
 				"\": the daemon answers 101 and the connection then carries the bytes of that port in both directions")
@@ -106,6 +105,12 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.Close()
+	// A daemon that is killed from here on resets the connection, as each
+	// end of the bridge but its own ordinary end does: the system closes the
+	// sockets of a process that is gone, and a close with this linger is a
+	// reset. Without it the client, or the control service between, would
+	// read the end of a killed daemon as the end of the program's stream.
+	s.linger(conn, id, port, 0)
 	// From here the connection is ours, so every failure is a closed
 	// connection and a line in the log, never an answer.
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + PortUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
@@ -155,6 +160,7 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 		// The program in the sandbox closed its side, and the helper left
 		// with it. The client gets the end of the connection in an order
 		// that is not a reset, so the last bytes of the port reach it.
+		s.linger(conn, id, port, -1)
 		s.endStream(conn, b, reader)
 	case errors.Is(rerr, io.EOF):
 		// The output of the helper ended, but not because the program
@@ -293,20 +299,52 @@ func (s *Server) readPort(id string, port int, b *sandbox.Bridge, from io.Reader
 // on its own. The cost is that bytes the client has not read yet go with
 // the reset, and those are the end of an answer that is cut short anyway.
 func (s *Server) resetStream(conn net.Conn, id string, port int) {
-	under := conn
-	if tc, ok := conn.(*tls.Conn); ok {
-		// The close of a connection of TLS writes the goodbye of TLS first,
-		// and a client reads that as an ordinary end of its stream. The
-		// connection under TLS is what closes here, so the reset is what
-		// arrives.
-		under = tc.NetConn()
-	}
-	if linger, ok := under.(interface{ SetLinger(int) error }); ok {
-		if err := linger.SetLinger(0); err != nil {
-			s.Log.Warn("a port bridge could not be ended with a reset", "id", id, "port", port, "error", err)
+	// The close of a connection of TLS writes the goodbye of TLS first, and
+	// a client reads that as an ordinary end of its stream. The connection
+	// under TLS, and under a tunnel of a control service, is what closes
+	// here, so the reset is what arrives.
+	s.linger(conn, id, port, 0)
+	Under(conn).Close()
+}
+
+// linger sets the linger of the system's connection under conn: 0 makes its
+// close a reset, also the close that the system does for a process that is
+// gone; -1 makes it an ordinary close again.
+func (s *Server) linger(conn net.Conn, id string, port, sec int) {
+	if l, ok := Under(conn).(interface{ SetLinger(int) error }); ok {
+		if err := l.SetLinger(sec); err != nil {
+			s.Log.Warn("the linger of the connection of a port bridge could not be set", "id", id, "port", port, "linger", sec, "error", err)
 		}
 	}
-	under.Close()
+}
+
+// Under gives the connection of the system under conn: the one under TLS,
+// and the one under the wrappers of a tunnel of a control service. Each of
+// those gives what it wraps with NetConn, as tls.Conn does.
+func Under(conn net.Conn) net.Conn {
+	for {
+		u, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return conn
+		}
+		conn = u.NetConn()
+	}
+}
+
+// CloseWrite ends the write half of conn, or of the first connection under
+// it that can: under TLS that is the goodbye of TLS. The other side then
+// reads an ordinary end of the stream and can still send.
+func CloseWrite(conn net.Conn) error {
+	for {
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			return cw.CloseWrite()
+		}
+		u, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return errors.New("this connection cannot be closed one way")
+		}
+		conn = u.NetConn()
+	}
 }
 
 // endBridge ends what a bridge left running in the sandbox. It is for a

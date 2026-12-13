@@ -53,6 +53,8 @@ type idleConn struct {
 	net.Conn
 	// token is the SHA-256 of the join token that opened it.
 	token [32]byte
+	// hello is what the daemon said when it opened it.
+	hello Hello
 	// taken is set, with the hub locked, by the request that takes it.
 	taken bool
 	// done is closed when the read that watches the connection returns,
@@ -144,7 +146,7 @@ func refuse(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (h *Hub) add(hello Hello, token [32]byte, c net.Conn) {
-	ic := &idleConn{Conn: c, token: token, done: make(chan struct{})}
+	ic := &idleConn{Conn: c, token: token, hello: hello, done: make(chan struct{})}
 	h.mu.Lock()
 	l := h.linkLocked(hello.Cluster)
 	if l.open == 0 {
@@ -209,7 +211,7 @@ func (e *UnavailableError) Error() string {
 // moment it lost its last one: a cluster that is gone for longer fails at
 // once, and one that is coming back, such as after the control service
 // restarted, is waited for.
-func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Conn, error) {
+func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (*usedConn, error) {
 	// net/http dials with a context that the end of the request does not
 	// cancel, as a later request can use the connection. Here no later
 	// request can: a wait that outlives its request would take the next
@@ -235,7 +237,7 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 			<-ic.done
 			if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) && h.valid(name, ic) {
 				ic.Conn.SetReadDeadline(time.Time{})
-				return &usedConn{Conn: ic.Conn, release: func() { h.drop(l, ic.Conn) }}, nil
+				return &usedConn{Conn: ic.Conn, hello: ic.hello, release: func() { h.drop(l, ic.Conn) }}, nil
 			}
 			h.drop(l, ic.Conn)
 			continue
@@ -298,6 +300,7 @@ func (h *Hub) Prune() {
 // usedConn counts the tunnel as gone when the request is done with it.
 type usedConn struct {
 	net.Conn
+	hello   Hello
 	once    sync.Once
 	release func()
 }
@@ -305,6 +308,24 @@ type usedConn struct {
 func (u *usedConn) Close() error {
 	u.once.Do(u.release)
 	return nil
+}
+
+// NetConn gives the connection under the tunnel: a session ends its stream
+// with it, the write half alone or with a reset.
+func (u *usedConn) NetConn() net.Conn { return u.Conn }
+
+// Take returns a tunnel of the cluster for a stream that lasts longer than
+// a request and its answer: a port bridge or a terminal session. It waits
+// as a request of Transport does, at most wait, and it stops when ctx ends.
+// The caller writes the request on the tunnel, reads the answer and owns
+// the connection after it; Close counts the tunnel as gone. The Hello is
+// the one that the daemon sent when it opened this tunnel.
+func (h *Hub) Take(ctx context.Context, cluster string, wait time.Duration) (net.Conn, Hello, error) {
+	u, err := h.take(ctx, cluster, wait)
+	if err != nil {
+		return nil, Hello{}, err
+	}
+	return u, u.hello, nil
 }
 
 type (
@@ -335,7 +356,13 @@ func (h *Hub) Transport() http.RoundTripper {
 			if !ok {
 				wait = DefaultWait
 			}
-			return h.take(ctx, host, wait)
+			u, err := h.take(ctx, host, wait)
+			if err != nil {
+				// Not a nil *usedConn in the interface: the transport would
+				// take that for a connection.
+				return nil, err
+			}
+			return u, nil
 		},
 		// One request for each tunnel, as the daemon serves them.
 		DisableKeepAlives: true,

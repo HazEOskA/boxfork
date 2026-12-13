@@ -43,6 +43,13 @@ type Hello struct {
 	Version string            `json:"version,omitempty"`
 	// GPUs are the daemon's GPUs as they were when the connection opened.
 	GPUs []GPU `json:"gpus,omitempty"`
+	// Sessions is true when the daemon carries a terminal session and a
+	// port bridge on a tunnel as it does on a direct connection: the end of
+	// one is an ordinary end only where the session ended on its own, and a
+	// reset for each other end, also for a daemon that is killed. A daemon
+	// of 0.4.1 and before sends no such field, and its tunnel ends both
+	// ways the same, so the control service sends it no session.
+	Sessions bool `json:"sessions,omitempty"`
 }
 
 // GPU is one GPU of a cluster, as its daemon reports it.
