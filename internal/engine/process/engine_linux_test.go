@@ -44,6 +44,11 @@ func TestTheProcessModeHasNoTrustedLevel(t *testing.T) {
 // A second name for a snapshot's files is a copy of its folder: the files
 // are the same, and either can be deleted without the other.
 func TestATagOfASnapshotIsACopyOfItsFiles(t *testing.T) {
+	// The copy keeps the owner of each file, and only root may give a file
+	// to a different user.
+	if uid := os.Geteuid(); uid != 0 {
+		kerneltest.Absent(t, "a copy of a snapshot's files keeps their owners, so this test needs to be root; it runs as user %d", uid)
+	}
 	e := &Engine{root: root(t.TempDir())}
 	src := e.root.imagePath(SnapshotPrefix + "disk")
 	if err := os.MkdirAll(filepath.Join(src, "work"), 0o755); err != nil {
