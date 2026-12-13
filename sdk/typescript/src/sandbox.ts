@@ -132,7 +132,7 @@ interface RawSandbox {
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
 interface RawPool {
   id: string; image?: string; snapshot?: string; size?: number; cpus?: number; memory_mb?: number; network?: boolean;
-  created_at?: string; ready?: number; last_error?: string;
+  created_at?: string; ready?: number; last_error?: string; isolation?: string;
 }
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
 /** @internal */
@@ -517,6 +517,12 @@ export interface PoolOptions extends ConnectionOptions {
   size: number;
   /** A snapshot, or its id, to start the sandboxes from instead of an image. */
   snapshot?: string | Snapshot;
+  /**
+   * The isolation of the sandboxes, as for `Sandbox.create`: "trusted" keeps
+   * trusted sandboxes ready, which the host refuses unless its daemon was
+   * started with `--allow-trusted`. Left out, the host's own.
+   */
+  isolation?: string;
   cpus?: number;
   memoryMb?: number;
   /** False gives sandboxes cut off from the network. */
@@ -541,8 +547,8 @@ const POOL_POLL = 50;
  *     const pool = await (await Pool.create({ image: "python:3.12", size: 8 })).wait();
  *     const sbx = await Sandbox.create({ image: "python:3.12" }); // already running
  *
- * "That kind" is the image or snapshot together with `cpus`, `memoryMb` and
- * `network`. A request with a GPU, with `env` or with `volumes` is never
+ * "That kind" is the image or snapshot together with `isolation`, `cpus`,
+ * `memoryMb` and `network`. A request with a GPU, with `env` or with `volumes` is never
  * served from a pool: it is started the ordinary way. When the pool is empty
  * a request is started the ordinary way too, so a pool never makes a create
  * fail.
@@ -563,6 +569,8 @@ export class Pool {
   readonly ready: number;
   /** Why the last sandbox for the pool could not be started; "" when the last one could. The host tries again every half minute. */
   readonly lastError: string;
+  /** The isolation of its sandboxes: the host's own, or "trusted"; "" from a daemon that does not say. */
+  readonly isolation: string;
 
   /** @internal */
   constructor(d: RawPool, private readonly connection: Connection) {
@@ -576,6 +584,7 @@ export class Pool {
     this.createdAt = d.created_at ? new Date(d.created_at) : undefined;
     this.ready = d.ready ?? 0;
     this.lastError = d.last_error ?? "";
+    this.isolation = d.isolation ?? "";
   }
 
   /**
@@ -594,6 +603,8 @@ export class Pool {
     const body: Record<string, unknown> = { size: options.size };
     if (options.image) body.image = options.image;
     if (options.snapshot) body.snapshot = typeof options.snapshot === "string" ? options.snapshot : options.snapshot.id;
+    // Sent only when given: a daemon of a build before levels refuses a field it does not know.
+    if (options.isolation) body.isolation = options.isolation;
     if (options.cpus) body.cpus = options.cpus;
     if (options.memoryMb) body.memory_mb = options.memoryMb;
     if (options.network === false) body.network = false;

@@ -123,6 +123,7 @@ This static method creates a sandbox and returns when the sandbox runs.
 |---|---|---|---|
 | `image` | `string` | The default image of the daemon | The image to start from. |
 | `snapshot` | `string` or `Snapshot` | none | A snapshot, or its identifier, to start from. Do not give `image` with it. |
+| `isolation` | `string` | The isolation of the daemon | `"trusted"` for a trusted sandbox: a plain container without gVisor, for your own code only. The daemon refuses it with `APIError` with the code `not_permitted` (status 403) unless it runs with `--allow-trusted`. A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox. See [../security.md](../security.md#the-trusted-level-of-one-sandbox). |
 | `gpu` | `number` | `0` | The number of full GPUs to attach. |
 | `cpus` | `number` | The default of the daemon | CPU cores. |
 | `memoryMb` | `number` | The default of the daemon | Memory in MiB. |
@@ -200,6 +201,7 @@ The options of `fork`:
 | `gpu` | `number` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` asks for none. |
 | `timeout` | `number` | The default timeout of the daemon | The life of each fork in seconds. |
 | `metadata` | `Record<string, string>` | The metadata of this sandbox | Metadata for the forks. |
+| `isolation` | `string` | The isolation of this sandbox | `"gvisor"` gives forks under gVisor, also of a trusted sandbox. A fork of a sandbox under gVisor cannot be `"trusted"`. |
 
 A fork is all or nothing. If the daemon cannot create one fork, it creates none and the method throws.
 A fork has the files of the sandbox. It has none of its processes.
@@ -505,7 +507,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `id` | `string` | The identifier of the sandbox. |
 | `image` | `string` | The image. |
 | `state` | `string` | `"running"`, `"paused"` or `"suspended"`. |
-| `isolation` | `string` | `"gvisor"`, `"container"` or `"process"`. |
+| `isolation` | `string` | `"gvisor"`, `"container"` or `"process"`, as the daemon gives it. `"trusted"` for a trusted sandbox, which runs without gVisor. |
 | `cpus` | `number` | The CPU limit, in cores. `0` means no limit, which is the value with the isolation `"process"`. |
 | `memoryMb` | `number` | The memory limit, in MiB. `0` means no limit, which is the value with the isolation `"process"`. |
 | `gpus` | `GPU[]` | The GPUs of the sandbox. |
@@ -530,6 +532,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `metadata` | `Record<string, string>` | The metadata. |
 | `createdAt` | `Date` | The time of creation. |
 | `excludedPaths` | `string[]` | The directories of the sandbox that the snapshot does not contain. |
+| `isolation` | `string` | The isolation of the sandbox that the snapshot came from. Only a snapshot with `"trusted"` can start a trusted sandbox. `""` from a daemon of an earlier build. |
 
 | Method | Returns | Meaning |
 |---|---|---|
@@ -608,21 +611,23 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 | `createdAt` | `Date` or `undefined` | The time of creation. |
 | `ready` | `number` | The number of waiting sandboxes at the time of the read. |
 | `lastError` | `string` | The reason why the daemon did not start the last sandbox of the pool. `""` for none. |
+| `isolation` | `string` | The isolation of the sandboxes: the isolation of the daemon, or `"trusted"`. `""` from a daemon of an earlier build. |
 
 ### `Pool.create`
 
 ```text
-Pool.create({ image, size, snapshot, cpus, memoryMb, network, placement, url, apiKey }): Promise<Pool>
+Pool.create({ image, size, snapshot, isolation, cpus, memoryMb, network, placement, url, apiKey }): Promise<Pool>
 ```
 
 This static method creates a pool. It returns immediately, and the daemon starts the sandboxes after that.
-If a pool for the same image or snapshot, `cpus`, `memoryMb` and `network` exists, the call changes its size.
+If a pool for the same image or snapshot, `isolation`, `cpus`, `memoryMb` and `network` exists, the call changes its size.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | `string` | The default image of the daemon | The image of the sandboxes. |
 | `size` | `number` | Necessary | The number of sandboxes to keep. The minimum is 1. |
 | `snapshot` | `string` or `Snapshot` | none | A snapshot to start from. Do not give `image` with it. |
+| `isolation` | `string` | The isolation of the daemon | `"trusted"` for a pool of trusted sandboxes, on a daemon with `--allow-trusted`. Only `Sandbox.create` with `isolation: "trusted"` gets a sandbox from it. |
 | `cpus` | `number` | The default of the daemon | CPU cores of each sandbox. |
 | `memoryMb` | `number` | The default of the daemon | Memory of each sandbox in MiB. |
 | `network` | `boolean` | `true` | `false` gives sandboxes without networking. |
@@ -667,7 +672,9 @@ hostInfo({ url, apiKey } = {}): Promise<HostInfo>
 
 `gpus()` lists the GPUs of the host. On a host without a GPU, the list is empty.
 `hostInfo()` returns the answer of `GET /v1/info`, with the names of the fields of the HTTP API.
-[http-api.md](http-api.md#get-v1info) describes the fields: `version`, `isolation`, `network_isolated`, `metadata_blocked`, `snapshots`, `engine`, `engine_version`, `gpus`, `sandboxes`, `name_servers`, `name_servers_from` and `kernel`.
+[http-api.md](http-api.md#get-v1info) describes the fields: `version`, `isolation`, `network_isolated`, `metadata_blocked`, `snapshots`, `engine`, `engine_version`, `gpus`, `sandboxes`, `name_servers`, `name_servers_from`, `kernel` and `allow_trusted`.
+
+`allow_trusted` is `true` if the daemon permits trusted sandboxes. It is `false` from a daemon of an earlier build, which does not give the field.
 `kernel` is there only with the isolation `process`. Its type is `KernelInfo`.
 
 | Field of `GPU` | Type | Meaning |

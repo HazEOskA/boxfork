@@ -585,6 +585,7 @@ describe("trusted", () => {
     permits.stdin.end();
   });
   afterEach(async () => {
+    for (const pool of await Pool.list(at)) await pool.delete();
     for (const info of await Sandbox.list(at)) await (await Sandbox.connect(info.id, at)).kill();
     for (const snap of await Snapshot.list(at)) await snap.delete();
   });
@@ -595,6 +596,9 @@ describe("trusted", () => {
     expect([refused.status, refused.code]).toEqual([403, "not_permitted"]);
     expect(refused.message).toContain("--allow-trusted");
     expect(await Sandbox.list()).toEqual([]);
+    const pool = await rejects(Pool.create({ size: 1, isolation: "trusted" }), APIError);
+    expect([pool.status, pool.code]).toEqual([403, "not_permitted"]);
+    expect(await Pool.list()).toEqual([]);
   });
 
   test("a trusted sandbox where the host permits it", async () => {
@@ -620,6 +624,12 @@ describe("trusted", () => {
     const [kept] = await sbx.fork();
     const [contained] = await sbx.fork(1, { isolation: "container" });
     expect([(await kept!.info()).isolation, (await contained!.info()).isolation]).toEqual(["trusted", "container"]);
+
+    // A pool keeps sandboxes of one level: a trusted pool is another pool than the default one.
+    const trustedPool = await (await Pool.create({ ...at, size: 1, isolation: "trusted" })).wait();
+    const defaultPool = await Pool.create({ ...at, size: 1 });
+    expect(trustedPool.id).not.toBe(defaultPool.id);
+    expect([trustedPool.isolation, defaultPool.isolation]).toEqual(["trusted", "container"]);
   });
 
   test("a daemon from before levels", async () => {
@@ -641,6 +651,7 @@ describe("trusted", () => {
           : path === "/v1/sandboxes" ? [200, sandbox("sbx_old")]
           : path.endsWith("/fork") ? [200, { sandboxes: [sandbox("sbx_copy")] }]
           : path.endsWith("/snapshot") ? [200, { id: "snap_old", sandbox_id: "sbx_old", image: "python:3.12", created_at: "2026-12-01T00:00:00Z" }]
+          : path === "/v1/pools" ? [201, { id: "pool_old", image: "python:3.12", size: 1, network: true, ready: 0 }]
           : [404, { error: { code: "not_found", message: "nothing at " + path } }];
         const text = JSON.stringify(out);
         res.writeHead(status as number, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) });
@@ -653,6 +664,7 @@ describe("trusted", () => {
       const sbx = await Sandbox.create(there);
       expect((await sbx.fork()).map((c) => c.id)).toEqual(["sbx_copy"]);
       expect((await sbx.snapshot()).isolation).toBe("");
+      expect((await Pool.create({ ...there, size: 1 })).isolation).toBe("");
       expect((await hostInfo(there)).allow_trusted).toBe(false);
     } finally {
       old.closeAllConnections();
