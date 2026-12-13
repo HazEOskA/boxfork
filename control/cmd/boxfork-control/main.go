@@ -100,6 +100,7 @@ func serve(args []string) error {
 	tlsCert := fl.String("tls-cert", "", "certificate file (PEM, with its chain) to serve over HTTPS; needs --tls-key")
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	wait := fl.Duration("wait", join.DefaultWait, "how long a call waits for a cluster that has no connection open, such as just after a restart; a cluster gone for longer fails at once")
+	maxSessions := fl.Int("max-sessions", router.DefaultMaxSessions, "most port bridges and terminal sessions open through this control service at once; one more gets 429 limit_reached")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -108,6 +109,9 @@ func serve(args []string) error {
 	}
 	if *wait <= 0 {
 		return errors.New("--wait must be more than zero")
+	}
+	if *maxSessions <= 0 {
+		return errors.New("--max-sessions must be more than zero")
 	}
 	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
 	if err != nil {
@@ -128,7 +132,7 @@ func serve(args []string) error {
 		return err
 	}
 	hub := join.NewHub(log)
-	rt := &router.Server{Store: st, Hub: hub, Key: key, Version: version, Log: log, Wait: *wait}
+	rt := &router.Server{Store: st, Hub: hub, Key: key, Version: version, Log: log, Wait: *wait, MaxSessions: *maxSessions}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -166,6 +170,10 @@ func serve(args []string) error {
 	log.Info("shutting down; the sandboxes keep running in their clusters")
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// A port bridge or a terminal session is a connection that the server
+	// handed over, so its Shutdown does not see it: the router ends each one
+	// as a daemon that stops ends its own.
+	rt.Close(shut)
 	hub.Close()
 	if err := srv.Shutdown(shut); err != nil {
 		srv.Close()

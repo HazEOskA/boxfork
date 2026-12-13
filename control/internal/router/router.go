@@ -49,10 +49,22 @@ type Server struct {
 	// ListWait is how long a call to every cluster, such as a list, waits
 	// for each; zero is DefaultListWait.
 	ListWait time.Duration
+	// MaxSessions bounds the port bridges and terminal sessions open
+	// through the service at once; zero is DefaultMaxSessions.
+	MaxSessions int
 
 	once   sync.Once
 	client *http.Client
 	proxy  *httputil.ReverseProxy
+
+	// smu guards the sessions that the service carries.
+	smu      sync.Mutex
+	stopping bool
+	// open counts the sessions that hold a place of MaxSessions: those
+	// that open and those that run.
+	open     int
+	sessions map[*session]struct{}
+	swg      sync.WaitGroup
 }
 
 // DefaultListWait is how long a list waits for each cluster. It is short: a
@@ -125,8 +137,8 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE /v1/sandboxes/{id}", s.remove(store.Sandbox))
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
-	route("POST /v1/sandboxes/{id}/shell", s.noShell)
-	route("POST /v1/sandboxes/{id}/ports/{port}", s.noPort)
+	route("POST /v1/sandboxes/{id}/shell", s.openSession(true))
+	route("POST /v1/sandboxes/{id}/ports/{port}", s.openSession(false))
 	// Commands, files, pause, resume and timeout.
 	route("/v1/sandboxes/{id}/{rest...}", s.forward(store.Sandbox))
 	route("GET /v1/snapshots", s.list(store.Snapshot))
@@ -184,10 +196,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		gone *join.UnavailableError
 		big  *http.MaxBytesError
 		ue   *url.Error
+		lim  *limitError
 	)
 	switch {
 	case errors.As(err, &ae):
 		api.WriteError(w, ae.status, ae.code, ae.msg)
+	case errors.As(err, &lim):
+		w.Header().Set("Retry-After", retryAfter)
+		api.WriteError(w, http.StatusTooManyRequests, "limit_reached", lim.msg)
 	case errors.As(err, &pe):
 		api.WriteError(w, http.StatusConflict, pe.Code, pe.Msg)
 	case errors.As(err, &gone):
@@ -403,31 +419,6 @@ func (s *Server) forward(kind store.Kind) http.HandlerFunc {
 		ctx := context.WithValue(join.WithWait(r.Context(), s.Wait), targetKey{}, target{kind, id, cluster})
 		s.proxy.ServeHTTP(w, r.WithContext(ctx))
 	}
-}
-
-// noShell refuses a terminal session. Each other call is one request and
-// one answer, which the service forwards or reads whole. A session is an
-// upgraded connection that lasts as long as the person types, and nothing
-// proves that the tunnel of a cluster keeps one open that long. So the
-// refusal is plain, and it says where a session can be opened.
-//
-// It does not say at which address: GET /v1/clusters gives the name of a
-// cluster and its state, and the service knows no address of a daemon. A
-// cluster opens the tunnel to the service, and not the other way round.
-func (s *Server) noShell(w http.ResponseWriter, _ *http.Request) {
-	api.WriteError(w, http.StatusNotImplemented, "unsupported",
-		"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
-			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
-}
-
-// noPort refuses a connection to a port of a sandbox, for the reasons of
-// noShell: it is an upgraded connection that lasts as long as its client
-// needs the port, and nothing proves that the tunnel of a cluster keeps one
-// open that long.
-func (s *Server) noPort(w http.ResponseWriter, _ *http.Request) {
-	api.WriteError(w, http.StatusNotImplemented, "unsupported",
-		"a connection to a port of a sandbox is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
-			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
 }
 
 // forgetGone forgets an object its cluster says it does not have.
@@ -1129,6 +1120,9 @@ type ClusterView struct {
 	GPUs []join.GPU `json:"gpus,omitempty"`
 	// Sandboxes counts the sandboxes the control service puts in it.
 	Sandboxes int `json:"sandboxes"`
+	// Sessions counts the port bridges and terminal sessions that the
+	// control service carries to it now. Each holds one of its tunnels.
+	Sessions int `json:"sessions"`
 }
 
 func (s *Server) clusters(w http.ResponseWriter, r *http.Request) {
@@ -1140,7 +1134,7 @@ func (s *Server) clusters(w http.ResponseWriter, r *http.Request) {
 	out := make([]ClusterView, len(all))
 	for i, c := range all {
 		state := s.Hub.State(c.Name)
-		out[i] = ClusterView{Name: c.Name, Labels: c.Labels, Connected: state.Open > 0, Tunnels: state.Open, Version: c.Version, GPUs: c.GPUs, Sandboxes: c.Sandboxes}
+		out[i] = ClusterView{Name: c.Name, Labels: c.Labels, Connected: state.Open > 0, Tunnels: state.Open, Version: c.Version, GPUs: c.GPUs, Sandboxes: c.Sandboxes, Sessions: s.sessionsOf(c.Name)}
 		if !c.LastSeen.IsZero() {
 			out[i].LastSeen = &c.LastSeen
 		}
