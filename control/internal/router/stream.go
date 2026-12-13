@@ -35,16 +35,28 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"boxfork/control/internal/store"
 	"boxfork/internal/api"
+	"boxfork/internal/tcpstate"
 )
 
 // DefaultMaxSessions bounds the port bridges and terminal sessions open
 // through the control service at once. Each holds two connections and
 // three goroutines here, and a tunnel of its cluster.
 const DefaultMaxSessions = 1024
+
+// DefaultMaxOpening bounds the sessions that wait at one time for the answer
+// of one cluster to their opening. A cluster that stalls thus holds at most
+// that many places of MaxSessions, and the other clusters keep the rest.
+const DefaultMaxOpening = 32
+
+// answerWait bounds the wait for the answer of a cluster to the opening of a
+// session, from the moment the request is on its tunnel. A daemon answers at
+// once; one that does not is stalled or gone. A test makes it shorter.
+var answerWait = 10 * time.Second
 
 // sessionRetry is what the answer at the limit says to wait: a place comes
 // back when a session ends, which the control service cannot foresee.
@@ -81,10 +93,10 @@ type session struct {
 	why string
 	// clientBroke is set when the connection of the client broke.
 	clientBroke atomic.Bool
-	// wmu is held for each write to the tunnel; tunnelFailed is set when
-	// one failed. See toTunnel.
-	wmu          sync.Mutex
-	tunnelFailed bool
+	// wmu is held for each write to the tunnel; tunnelErr is the failure
+	// of one. See toTunnel.
+	wmu       sync.Mutex
+	tunnelErr error
 }
 
 // openSession is the route of a port bridge (framed is false) and of a
@@ -121,6 +133,14 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 			s.fail(w, r, err)
 			return
 		}
+		// From here until the cluster answers, the session waits for that
+		// cluster, in a number that has a limit of its own.
+		answered, err := s.waitFor(cluster)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		defer answered()
 		tunnel, hello, err := s.Hub.Take(r.Context(), cluster, s.Wait)
 		if err != nil {
 			s.fail(w, r, err)
@@ -142,8 +162,13 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 		// the daemon reads a client that is gone, not the end of an input.
 		lingerZero(tunnel, true)
 		res, tin, err := s.ask(r, tunnel, cluster, path, upgrade, body)
+		answered()
 		if err != nil {
 			reset(tunnel)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				err = &apiError{http.StatusGatewayTimeout, "cluster_not_answering", fmt.Sprintf(
+					"the cluster %s did not answer the opening of the %s in %s; it is stalled or busy. Try again, or look at the daemon or the API service of that cluster", cluster, what, answerWait)}
+			}
 			s.fail(w, r, err)
 			return
 		}
@@ -168,6 +193,10 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 		// The same for the client: a control service that is killed now is
 		// a reset, never the end of the program's stream.
 		lingerZero(client, true)
+		// A leg whose peer is gone while bytes wait for it ends in a minute,
+		// and not after the 15 minutes of the system.
+		userTimeout(client)
+		userTimeout(tunnel)
 		cbuf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + upgrade + "\r\nConnection: Upgrade\r\n\r\n")
 		if err := cbuf.Flush(); err != nil {
 			reset(tunnel)
@@ -212,6 +241,9 @@ func (s *Server) ask(r *http.Request, tunnel net.Conn, cluster, path, upgrade st
 	}
 	stop := context.AfterFunc(r.Context(), func() { tunnel.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
+	// A daemon that is stalled answers nothing, and the wait must not hold
+	// the place of the session for as long as the client waits.
+	tunnel.SetDeadline(time.Now().Add(answerWait))
 	if err := out.Write(tunnel); err != nil {
 		return nil, nil, &url.Error{Op: "POST", URL: out.URL.String(), Err: err}
 	}
@@ -240,7 +272,8 @@ func (s *Server) relayRefusal(w http.ResponseWriter, res *http.Response, id, clu
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		api.WriteError(w, http.StatusBadGateway, "cluster_unavailable", "the connection to the cluster broke: "+err.Error())
+		s.Log.Warn("the answer of a cluster to the opening of a session broke", "id", id, "cluster", cluster, "error", err)
+		api.WriteError(w, http.StatusBadGateway, "cluster_unavailable", "the connection to the cluster "+cluster+" broke")
 		return
 	}
 	a := answer{res.StatusCode, raw}
@@ -255,6 +288,50 @@ func (s *Server) relayRefusal(w http.ResponseWriter, res *http.Response, id, clu
 	w.WriteHeader(a.status)
 	w.Write(a.body)
 }
+
+// waitFor counts a session that waits for the answer of its cluster, or
+// refuses it where MaxOpening of them wait already. done ends the wait; a
+// second call of it does nothing.
+func (s *Server) waitFor(cluster string) (done func(), err error) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	most := s.MaxOpening
+	if most <= 0 {
+		most = DefaultMaxOpening
+	}
+	if s.opening[cluster] >= most {
+		return nil, &busyError{fmt.Sprintf("%d sessions wait for the answer of the cluster %s, the most that may wait for one cluster (--max-opening); "+
+			"the cluster answers slowly or not at all. Try again later", s.opening[cluster], cluster)}
+	}
+	if s.opening == nil {
+		s.opening = map[string]int{}
+	}
+	s.opening[cluster]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.smu.Lock()
+			s.opening[cluster]--
+			if s.opening[cluster] == 0 {
+				delete(s.opening, cluster)
+			}
+			s.smu.Unlock()
+		})
+	}, nil
+}
+
+// openingOf counts the sessions that wait for the answer of a cluster.
+func (s *Server) openingOf(cluster string) int {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	return s.opening[cluster]
+}
+
+// busyError is the answer where too many sessions wait for one cluster: 503
+// with Retry-After.
+type busyError struct{ msg string }
+
+func (e *busyError) Error() string { return e.msg }
 
 // admit counts a session that opens, or refuses it at the limit. release
 // gives its place back.
@@ -423,9 +500,9 @@ func (s *Server) splice(ss *session) {
 	case ss.framed:
 		why := ss.reason()
 		if why == "" {
-			why = fmt.Sprintf("the connection between the control service and the cluster %s ended before the session did (%v); the program of the session was ended", ss.cluster, err)
+			why = tunnelCut(ss.cluster, err)
 		}
-		s.Log.Info("a terminal session was cut", "id", ss.id, "cluster", ss.cluster, "reason", why)
+		s.Log.Info("a terminal session was cut", "id", ss.id, "cluster", ss.cluster, "reason", why, "error", err)
 		reset(ss.tunnel)
 		if api.WriteShellFrame(ss.client, api.ShellCut, []byte(why)) != nil {
 			reset(ss.client)
@@ -442,6 +519,24 @@ func (s *Server) splice(ss *session) {
 		reset(ss.tunnel)
 		reset(ss.client)
 		<-up
+	}
+}
+
+// tunnelCut is the reason that the client of a terminal session gets for a
+// tunnel that ended before the session. Each kind of end has a fixed one:
+// the error itself names the addresses of the machines on the way, and it
+// goes to the log alone.
+func tunnelCut(cluster string, err error) string {
+	if errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Sprintf("the cluster %s took no bytes of the session for %s, so the connection to it ended; the program of the session was ended", cluster, tcpstate.UserTimeout)
+	}
+	return fmt.Sprintf("the connection between the control service and the cluster %s ended before the session did; the program of the session was ended", cluster)
+}
+
+// userTimeout puts the user timeout of TCP on the connection under conn.
+func userTimeout(conn net.Conn) {
+	if sc, ok := api.Under(conn).(syscall.Conn); ok {
+		tcpstate.SetUserTimeout(sc)
 	}
 }
 
@@ -510,7 +605,9 @@ func (ss *session) toTunnel(write func() error) (failed bool) {
 	ss.wmu.Lock()
 	defer ss.wmu.Unlock()
 	if err := write(); err != nil {
-		ss.tunnelFailed = true
+		if ss.tunnelErr == nil {
+			ss.tunnelErr = err
+		}
 		return true
 	}
 	return false
@@ -534,10 +631,10 @@ func (ss *session) downBytes() (end, error) {
 			// bridge in the ordinary way still reads what the client sends.
 			// A write that is under way ends first, at once after a reset.
 			ss.wmu.Lock()
-			failed := ss.tunnelFailed
+			failed := ss.tunnelErr
 			ss.wmu.Unlock()
-			if failed {
-				return cut, errors.New("a write to the tunnel failed before its end: the daemon reset it")
+			if failed != nil {
+				return cut, fmt.Errorf("a write to the tunnel failed before its end: %w", failed)
 			}
 			return ended, nil
 		default:

@@ -151,8 +151,8 @@ func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.P
 		return goneError{"the sandbox was removed, and another one of its name was made"}
 	}
 	if now.Status.Move.Holds(pod.UID) || now.Pod() != pod.Name {
-		return fmt.Errorf("the sandbox moves to another node: the command was cut in the pod %s that leaves node %s. "+
-			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name, pod.Spec.NodeName)
+		return engine.Said{Text: fmt.Sprintf("the sandbox moves to another node: the command was cut in the pod %s that leaves node %s. "+
+			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name, pod.Spec.NodeName)}
 	}
 	if now.Status.Phase != v1alpha1.PhaseRunning {
 		why := "the sandbox ended on its own (" + string(now.Status.Phase) + ")"
@@ -225,6 +225,13 @@ func (e *Engine) watchMove(ctx context.Context, sb *v1alpha1.Sandbox, p *corev1.
 			if time.Since(goneAt) < e.cfg.GoneGrace {
 				continue
 			}
+		}
+		// A pod that went and a sandbox that moves are reasons in the words
+		// of this engine; an error of the API server can name its address,
+		// so it stays in the log of the API service.
+		var moves engine.Said
+		if errors.As(err, &gone) || errors.As(err, &moves) {
+			err = engine.Said{Text: err.Error()}
 		}
 		cut(err)
 		return

@@ -1,4 +1,5 @@
-// Package tcpstate reads whether the system reset a TCP connection.
+// Package tcpstate reads whether the system reset a TCP connection, and
+// sets how long the system waits for the answer of a peer that is gone.
 //
 // The system gives the reset of a connection to the first call on it after
 // the reset, a read or a write, and the reads after that get the end of the

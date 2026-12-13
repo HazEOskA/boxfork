@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"boxfork/control/internal/router"
 	"boxfork/control/internal/store"
 	"boxfork/internal/api"
 	"boxfork/internal/apitest"
@@ -640,6 +641,166 @@ func TestTheControlServiceHasALimitOfSessions(t *testing.T) {
 			t.Fatalf("after the end of the sessions: %v", err)
 		}
 		defer b.Close()
+	}
+}
+
+// opening asks for a port bridge and gives the status and the error code of
+// the answer, without a failure of the test for an answer that is not 101.
+func (c *control) opening(t *testing.T, id string, port int) (int, string) {
+	conn, err := net.Dial("tcp", c.addr)
+	if err != nil {
+		t.Error(err)
+		return 0, ""
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(wait))
+	fmt.Fprintf(conn, "POST /v1/sandboxes/%s/ports/%d HTTP/1.1\r\nHost: control\r\nAuthorization: Bearer %s\r\n"+
+		"Connection: Upgrade\r\nUpgrade: %s\r\nContent-Length: 0\r\n\r\n", id, port, controlKey, api.PortUpgrade)
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "POST"})
+	if err != nil {
+		t.Error(err)
+		return 0, ""
+	}
+	defer res.Body.Close()
+	var body struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	json.NewDecoder(res.Body).Decode(&body)
+	return res.StatusCode, body.Error.Code
+}
+
+// One cluster that stalls holds at most --max-opening places of the limit
+// of sessions, and only for the bound of its answer: a session to another
+// cluster opens meanwhile. Before the bound, the sessions that waited for a
+// stalled daemon held every place, with no answer, and the next session to
+// any cluster got 429.
+func TestAStalledClusterHoldsAtMostItsShareOfSessions(t *testing.T) {
+	defer router.SetAnswerWait(2 * time.Second)()
+	ctl, _, _ := two(t, options{})
+	ctl.rt.MaxSessions, ctl.rt.MaxOpening = 5, 2
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	ctl.store.Put(store.Sandbox, "sbx_stalled", "c", time.Now())
+
+	type result struct {
+		status int
+		code   string
+	}
+	results := make(chan result, 5)
+	for range 5 {
+		go func() {
+			status, code := ctl.opening(t, "sbx_stalled", 8000)
+			results <- result{status, code}
+		}()
+	}
+	// Three are refused at once: two wait for the cluster already.
+	for range 3 {
+		select {
+		case r := <-results:
+			if r.status != http.StatusServiceUnavailable || r.code != "cluster_busy" {
+				t.Fatalf("a session past the limit of a stalled cluster got %d %s, want 503 cluster_busy", r.status, r.code)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no session past the limit of a stalled cluster was refused at once")
+		}
+	}
+	_, clusters := ctl.do(t, "GET", "/v1/clusters", nil)
+	var waiting any = "no cluster c"
+	for _, c := range clusters["clusters"].([]any) {
+		if c := c.(map[string]any); c["name"] == "c" {
+			waiting = c["opening"]
+		}
+	}
+	if waiting != float64(2) {
+		t.Fatalf("/v1/clusters shows %v sessions that wait for c, want 2", waiting)
+	}
+	// The other places are free: a session to another cluster opens.
+	id := ctl.create(t, map[string]any{})
+	b := ctl.rawBridge(t, id, echoPort(t))
+	b.conn.Close()
+	// And the two that wait get an answer at the bound.
+	for range 2 {
+		r := <-results
+		if r.status != http.StatusGatewayTimeout || r.code != "cluster_not_answering" {
+			t.Fatalf("a session to a stalled cluster got %d %s, want 504 cluster_not_answering", r.status, r.code)
+		}
+	}
+}
+
+// A joined cluster that is hostile, with the join token of its own cluster
+// alone, gets no session of the sandbox of another: not when it lists that
+// sandbox as its own and says that it has any sandbox it is asked for, not
+// for a sandbox that the control service does not know and that two
+// clusters claim, and not by a Hello that names the other cluster.
+func TestAHostileClusterGetsNoSessionOfAnother(t *testing.T) {
+	ctl, a, _ := two(t, options{})
+	inA := ctl.create(t, map[string]any{"placement": map[string]string{"cloud": "aws"}})
+	direct, err := a.Manager.Create(bg, sandbox.CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var sessions []string
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" && r.URL.Path == "/v1/sandboxes" {
+			list := []map[string]any{{"id": inA, "created_at": time.Now()}, {"id": direct.ID, "created_at": time.Now()}}
+			json.NewEncoder(w).Encode(map[string]any{"sandboxes": list})
+			return
+		}
+		if r.Header.Get("Upgrade") != "" {
+			mu.Lock()
+			sessions = append(sessions, r.URL.Path)
+			mu.Unlock()
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", r.Header.Get("Upgrade"))
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			return
+		}
+		io.WriteString(w, `{"id":"`+strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/")+`","state":"running"}`)
+	}))
+	if _, err := ctl.api.List(bg); err != nil {
+		t.Fatal(err)
+	}
+	// The sandbox of record of a: its bridge and its terminal session go to a.
+	b, err := ctl.api.Bridge(bg, inA, echoPort(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(b, "to a")
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(b, got); err != nil || string(got) != "to a" {
+		t.Fatalf("the bridge of a's sandbox gave %q, %v; want the echo of a port of a", got, err)
+	}
+	b.Close()
+	sh, err := ctl.api.Shell(bg, inA, client.ShellOptions{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh.Close()
+	// A sandbox that the control service does not know, which a and c both
+	// claim: no session goes to either.
+	if status, code := ctl.opening(t, direct.ID, 8000); status != http.StatusConflict || code != "cluster_conflict" {
+		t.Fatalf("a bridge to a sandbox that two clusters claim: %d %s, want 409 cluster_conflict", status, code)
+	}
+	// A Hello that names a, with the token of c, is refused.
+	conn, err := net.Dial("tcp", ctl.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	hello := base64.RawURLEncoding.EncodeToString([]byte(`{"cluster":"a","sessions":true}`))
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: control\r\nConnection: Upgrade\r\nUpgrade: %s\r\nAuthorization: Bearer tok-c\r\n%s: %s\r\n\r\n",
+		join.Path, join.Protocol, join.HelloHeader, hello)
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a Hello that names a, with the token of c: %v %v, want 401", res, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sessions) > 0 {
+		t.Fatalf("the hostile cluster got sessions of sandboxes that are not its own: %v", sessions)
 	}
 }
 

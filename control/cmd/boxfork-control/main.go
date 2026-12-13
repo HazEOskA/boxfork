@@ -101,6 +101,7 @@ func serve(args []string) error {
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	wait := fl.Duration("wait", join.DefaultWait, "how long a call waits for a cluster that has no connection open, such as just after a restart; a cluster gone for longer fails at once")
 	maxSessions := fl.Int("max-sessions", router.DefaultMaxSessions, "most port bridges and terminal sessions open through this control service at once; one more gets 429 limit_reached")
+	maxOpening := fl.Int("max-opening", router.DefaultMaxOpening, "most port bridges and terminal sessions that wait at one time for the answer of one cluster; one more gets 503 cluster_busy")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -112,6 +113,9 @@ func serve(args []string) error {
 	}
 	if *maxSessions <= 0 {
 		return errors.New("--max-sessions must be more than zero")
+	}
+	if *maxOpening <= 0 {
+		return errors.New("--max-opening must be more than zero")
 	}
 	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
 	if err != nil {
@@ -132,7 +136,7 @@ func serve(args []string) error {
 		return err
 	}
 	hub := join.NewHub(log)
-	rt := &router.Server{Store: st, Hub: hub, Key: key, Version: version, Log: log, Wait: *wait, MaxSessions: *maxSessions}
+	rt := &router.Server{Store: st, Hub: hub, Key: key, Version: version, Log: log, Wait: *wait, MaxSessions: *maxSessions, MaxOpening: *maxOpening}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err

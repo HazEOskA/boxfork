@@ -467,7 +467,7 @@ func (s *sessionStream) lost(err error) error {
 	case s.execErr != nil:
 		return s.execErr
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return errors.New("the exec of the session ended before the status of its program: the program, or the sandbox, was ended from outside the session")
+		return engine.Said{Text: "the exec of the session ended before the status of its program: the program, or the sandbox, was ended from outside the session"}
 	}
 	return err
 }
@@ -568,15 +568,15 @@ func (s *sessionStream) watch(ctx context.Context, limit time.Duration, cut func
 		case <-tick.C:
 		}
 		if since := s.holding.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
-			cut(fmt.Errorf("the client of the session left its output waiting for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			cut(engine.Said{Text: fmt.Sprintf("the client of the session left its output waiting for %s, the longest that the bytes of a session on Kubernetes may wait", limit)})
 			return
 		}
 		if since := s.inFrame.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
-			cut(fmt.Errorf("the sandbox's helper left a frame unfinished for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			cut(engine.Said{Text: fmt.Sprintf("the sandbox's helper left a frame unfinished for %s, the longest that the bytes of a session on Kubernetes may wait", limit)})
 			return
 		}
 		if since := s.sending.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
-			cut(fmt.Errorf("the program of the session took none of its input for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			cut(engine.Said{Text: fmt.Sprintf("the program of the session took none of its input for %s, the longest that the bytes of a session on Kubernetes may wait", limit)})
 			return
 		}
 	}

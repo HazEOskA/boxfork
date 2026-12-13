@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"boxfork/internal/engine"
 	"boxfork/internal/sandbox"
 )
 
@@ -222,6 +223,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.Close()
+	userTimeout(conn)
 	// From here the connection is ours, so every failure is a closed
 	// connection and a line in the log, never an answer.
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
@@ -343,18 +345,25 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 }
 
 // cutReason says to a person why a session ended without the exit status of
-// its program. An engine that cut the session, as Kubernetes does, gives
-// its own words.
+// its program. Each kind of cut has a fixed reason, and an engine that cut
+// the session for a reason of its own, as Kubernetes does, gives its own
+// words (engine.Said). The text of any other error can name the addresses
+// of the machines on the way, so it stays in the log of the daemon.
 func cutReason(why error) string {
+	var said engine.Said
 	switch {
 	case errors.Is(why, sandbox.ErrNotFound):
 		return "the sandbox was killed or reached its timeout"
 	case errors.Is(why, sandbox.ErrStopping):
 		return "the daemon stopped, and it ended the program of the session; the sandbox keeps running"
+	case errors.Is(why, sandbox.ErrReset):
+		return sandbox.ErrReset.Error()
 	case errors.Is(why, context.DeadlineExceeded):
 		return fmt.Sprintf("the engine gave no exit status of the program in %s, so the program was ended", shellStatus)
+	case errors.As(why, &said):
+		return said.Text
 	}
-	return why.Error()
+	return "the connection between the daemon and the program of the session broke, so the program was ended"
 }
 
 // relay reads what the program writes and sends it on as frames, each of

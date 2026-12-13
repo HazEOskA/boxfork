@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,6 +266,63 @@ func openTunnel(t *testing.T, addr, cluster, token string) net.Conn {
 		t.Fatalf("the join: %v %v", res, err)
 	}
 	return conn
+}
+
+// readsRequest reports whether a request arrives on the daemon's end of a
+// tunnel within a second.
+func readsRequest(conn net.Conn) bool {
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	defer conn.SetReadDeadline(time.Time{})
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	return err == nil && strings.HasPrefix(line, "GET ")
+}
+
+// A burst of sessions does not starve the ordinary calls of a cluster. A
+// session holds its tunnel for as long as it lasts, and the daemon opens new
+// ones at the pace of its round trips: before, the sessions took each idle
+// tunnel and each new one, while a get waited behind them. Now a session
+// leaves one idle tunnel for the ordinary calls, so the next tunnel that
+// arrives goes to an ordinary call that waits. The tunnels here are opened
+// by hand, as a slow daemon opens them.
+func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	first := []net.Conn{openTunnel(t, ctl.addr, "a", "tok-a"), openTunnel(t, ctl.addr, "a", "tok-a")}
+	ctl.waitIdle(t, "a", 2)
+	ctx, cancel := context.WithCancel(bg)
+	t.Cleanup(cancel)
+	var taken atomic.Int32
+	for range 20 {
+		go func() {
+			if c, _, err := ctl.hub.Take(ctx, "a", time.Minute); err == nil {
+				taken.Add(1)
+				t.Cleanup(func() { c.Close() })
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := taken.Load(); n != 1 {
+		t.Fatalf("20 sessions took %d of 2 idle tunnels; one must stay for the ordinary calls", n)
+	}
+	// An ordinary call takes the one that stays, at once.
+	go ctl.client("a").List(ctx)
+	got := make(chan bool, 2)
+	for _, c := range first {
+		go func() { got <- readsRequest(c) }()
+	}
+	if !<-got && !<-got {
+		t.Fatal("the ordinary call did not get the idle tunnel that the sessions left")
+	}
+	// The next one waits for a tunnel, and the next tunnel is its own, not
+	// one of the 19 sessions' that wait as well.
+	go ctl.client("a").List(ctx)
+	time.Sleep(200 * time.Millisecond)
+	next := openTunnel(t, ctl.addr, "a", "tok-a")
+	if !readsRequest(next) {
+		t.Fatal("a new tunnel went to a waiting session, not to the ordinary call that waited")
+	}
+	if n := taken.Load(); n != 1 {
+		t.Fatalf("the sessions took %d tunnels while ordinary calls waited, want 1", n)
+	}
 }
 
 // A request whose client hangs up while it waits for a tunnel stops

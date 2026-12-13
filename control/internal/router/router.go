@@ -52,6 +52,9 @@ type Server struct {
 	// MaxSessions bounds the port bridges and terminal sessions open
 	// through the service at once; zero is DefaultMaxSessions.
 	MaxSessions int
+	// MaxOpening bounds the sessions that wait at one time for the answer
+	// of one cluster; zero is DefaultMaxOpening.
+	MaxOpening int
 
 	once   sync.Once
 	client *http.Client
@@ -64,7 +67,10 @@ type Server struct {
 	// that open and those that run.
 	open     int
 	sessions map[*session]struct{}
-	swg      sync.WaitGroup
+	// opening counts, for each cluster, the sessions that wait for its
+	// answer (waitFor).
+	opening map[string]int
+	swg     sync.WaitGroup
 }
 
 // DefaultListWait is how long a list waits for each cluster. It is short: a
@@ -197,6 +203,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		big  *http.MaxBytesError
 		ue   *url.Error
 		lim  *limitError
+		busy *busyError
 	)
 	switch {
 	case errors.As(err, &ae):
@@ -204,6 +211,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &lim):
 		w.Header().Set("Retry-After", retryAfter)
 		api.WriteError(w, http.StatusTooManyRequests, "limit_reached", lim.msg)
+	case errors.As(err, &busy):
+		w.Header().Set("Retry-After", retryAfter)
+		api.WriteError(w, http.StatusServiceUnavailable, "cluster_busy", busy.msg)
 	case errors.As(err, &pe):
 		api.WriteError(w, http.StatusConflict, pe.Code, pe.Msg)
 	case errors.As(err, &gone):
@@ -215,8 +225,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case r.Context().Err() != nil:
 		// The client has gone; there is nobody to answer.
 	case errors.As(err, &ue):
+		// The error names the addresses of the machines on the way: it goes
+		// to the log, and the client gets the name of the cluster.
 		s.Log.Warn("the connection to a cluster broke", "method", r.Method, "path", r.URL.Path, "error", err)
-		api.WriteError(w, http.StatusBadGateway, "cluster_unavailable", "the connection to the cluster broke: "+ue.Err.Error())
+		cluster := "of the sandbox"
+		if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
+			cluster = u.Host
+		}
+		api.WriteError(w, http.StatusBadGateway, "cluster_unavailable", "the connection to the cluster "+cluster+" broke; make the call again")
 	default:
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		api.WriteError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -1123,6 +1139,9 @@ type ClusterView struct {
 	// Sessions counts the port bridges and terminal sessions that the
 	// control service carries to it now. Each holds one of its tunnels.
 	Sessions int `json:"sessions"`
+	// Opening counts the sessions that wait for its answer to their
+	// opening (--max-opening).
+	Opening int `json:"opening"`
 }
 
 func (s *Server) clusters(w http.ResponseWriter, r *http.Request) {
@@ -1134,7 +1153,7 @@ func (s *Server) clusters(w http.ResponseWriter, r *http.Request) {
 	out := make([]ClusterView, len(all))
 	for i, c := range all {
 		state := s.Hub.State(c.Name)
-		out[i] = ClusterView{Name: c.Name, Labels: c.Labels, Connected: state.Open > 0, Tunnels: state.Open, Version: c.Version, GPUs: c.GPUs, Sandboxes: c.Sandboxes, Sessions: s.sessionsOf(c.Name)}
+		out[i] = ClusterView{Name: c.Name, Labels: c.Labels, Connected: state.Open > 0, Tunnels: state.Open, Version: c.Version, GPUs: c.GPUs, Sandboxes: c.Sandboxes, Sessions: s.sessionsOf(c.Name), Opening: s.openingOf(c.Name)}
 		if !c.LastSeen.IsZero() {
 			out[i].LastSeen = &c.LastSeen
 		}
