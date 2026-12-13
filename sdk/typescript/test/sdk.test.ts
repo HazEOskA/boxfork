@@ -1344,7 +1344,7 @@ describe("a toolkit keeps to its own", () => {
   test("a toolkit with a name finds its own again", async () => {
     const f = p("named.txt");
     const first = new Toolkit({ session: "agent-1" });
-    expect(first.keep).toBe(true);
+    expect(first.keep).toBeUndefined(); // as given: with a name, the daemon decides
     await first.runTool("sandbox_write_file", { path: f, content: "from before" });
     const [own] = first.sandboxes;
     const other = data(await first.runTool("sandbox_create", {})).id as string;

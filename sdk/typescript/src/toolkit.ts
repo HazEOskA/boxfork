@@ -25,7 +25,12 @@ export interface ToolDefinition {
   session_sandbox: boolean;
   /** The longest a call of the tool can take, in seconds, if it can take long. */
   longest_seconds?: number;
+  /** True when a call takes metadata for what it makes. A daemon of 0.4.1 and earlier does not send it. */
+  takes_metadata?: boolean;
 }
+
+/** The first release of the daemon whose tools keep the marks of a session. */
+const MARK_SINCE = "0.4.2";
 
 /** The outcome of a tool call. */
 export class ToolResult {
@@ -145,7 +150,8 @@ export class Toolkit {
   readonly idleTimeout: number;
   readonly maxSandboxes: number;
   readonly maxGPUs: number;
-  readonly keep: boolean;
+  /** As given. Left out, a toolkit with a name leaves its sandboxes, where the daemon keeps the name on them. */
+  readonly keep?: boolean;
   readonly session?: string;
   readonly allSandboxes: boolean;
   /** The name put on what the toolkit makes: `session`, or one made up. */
@@ -166,6 +172,8 @@ export class Toolkit {
    */
   private reserved = 0;
   private reservedGPUs = 0;
+  /** Whether the daemon keeps the marks; undefined until the toolkit knows. */
+  private marks?: boolean;
   /** By sandbox, the calls under way that can take long. */
   private readonly long = new Map<string, number>();
   private closed = false;
@@ -188,9 +196,7 @@ export class Toolkit {
     this.maxSandboxes = options.maxSandboxes ?? 16;
     this.session = options.session;
     this.allSandboxes = options.allSandboxes ?? false;
-    // A toolkit with a name is one that a later one carries on: what it
-    // leaves must still be there. Its sandboxes expire when unused.
-    this.keep = options.keep ?? options.session !== undefined;
+    this.keep = options.keep;
     this.name = options.session ?? [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
 
@@ -304,7 +310,7 @@ export class Toolkit {
     gpus = new Map<string, number>()): Promise<string[]> {
     this.reserved -= reserved[0];
     this.reservedGPUs -= reserved[1];
-    const late = this.closed && !this.keep ? [...created] : [];
+    const late = this.closed && !this.keeps() ? [...created] : [];
     if (!late.length) for (const id of created) this.started.set(id, { lookedAfter, gpus: gpus.get(id) ?? 0 });
     for (const id of removed) {
       this.started.delete(id);
@@ -384,6 +390,28 @@ export class Toolkit {
       }
     }
     return undefined;
+  }
+
+  /**
+   * Whether the daemon keeps the metadata of a tool call, as its tool
+   * definitions say. A daemon of 0.4.1 and earlier says nothing of it and
+   * refuses it: the toolkit then knows its own only from what it made.
+   */
+  private async canMark(): Promise<boolean> {
+    if (this.marks !== undefined) return this.marks;
+    const create = (await this.raw()).find((d) => d.name === "sandbox_create");
+    const marks = create?.takes_metadata === true;
+    const first = this.marks === undefined;
+    this.marks = marks;
+    if (first && !marks && this.session !== undefined) {
+      console.warn(`boxfork: the daemon does not keep the name of a session on what the session makes, so a later toolkit named ${this.session} cannot take back its sandboxes; that needs a daemon of ${MARK_SINCE} or later`);
+    }
+    return marks;
+  }
+
+  /** Whether the toolkit leaves its sandboxes when it is closed. */
+  private keeps(): boolean {
+    return this.keep ?? (this.session !== undefined && this.marks !== false);
   }
 
   /** Puts the toolkit's name in the metadata of a call that makes a sandbox or a snapshot, over the caller's own keys. */
@@ -505,7 +533,7 @@ export class Toolkit {
         const args: JSONObject = { timeout_seconds: this.idleTimeout };
         if (this.image) args.image = this.image;
         if (this.gpu) args.gpu = this.gpu;
-        this.marked(args, true);
+        if (await this.canMark()) this.marked(args, true);
         const res = await this.call("sandbox_create", args);
         const id = !res.is_error && res.created?.length === 1 ? res.created[0]! : "";
         const late = await this.track(res.created, [], true, reserved, gpusOf(res));
@@ -596,8 +624,8 @@ export class Toolkit {
       }
       // A copy of the toolkit's own sandbox is not its own sandbox: the
       // copies get the toolkit's marks and no others.
-      this.marked(args);
-    } else if (name === "sandbox_snapshot") {
+      if (await this.canMark()) this.marked(args);
+    } else if (name === "sandbox_snapshot" && (await this.canMark())) {
       this.marked(args);
     }
 
@@ -719,7 +747,7 @@ export class Toolkit {
    */
   async close(): Promise<void> {
     this.closed = true;
-    if (this.keep) return;
+    if (this.keeps()) return;
     const left: string[] = [];
     await Promise.all(this.sandboxes.map(async (id) => {
       try {
