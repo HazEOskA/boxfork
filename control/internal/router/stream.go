@@ -81,6 +81,10 @@ type session struct {
 	why string
 	// clientBroke is set when the connection of the client broke.
 	clientBroke atomic.Bool
+	// wmu is held for each write to the tunnel; tunnelFailed is set when
+	// one failed. See toTunnel.
+	wmu          sync.Mutex
+	tunnelFailed bool
 }
 
 // openSession is the route of a port bridge (framed is false) and of a
@@ -469,9 +473,10 @@ func (ss *session) up() {
 	for {
 		n, rerr := ss.cin.Read(in)
 		if n > 0 && !full {
-			if _, werr := ss.tunnel.Write(in[:n]); werr != nil {
-				full = true
-			}
+			full = ss.toTunnel(func() error {
+				_, err := ss.tunnel.Write(in[:n])
+				return err
+			})
 		}
 		if rerr == nil {
 			continue
@@ -479,7 +484,7 @@ func (ss *session) up() {
 		switch {
 		case errors.Is(rerr, io.EOF):
 			if !full {
-				api.CloseWrite(ss.tunnel)
+				ss.toTunnel(func() error { return api.CloseWrite(ss.tunnel) })
 			}
 		case errors.Is(rerr, os.ErrDeadlineExceeded), errors.Is(rerr, net.ErrClosed):
 			// The session is ending: the linger after its end ran out, or
@@ -490,6 +495,25 @@ func (ss *session) up() {
 		}
 		return
 	}
+}
+
+// toTunnel does a write to the tunnel, and reports whether it failed. A
+// failure is kept for downBytes, under the lock that a reader of the tunnel
+// takes before it believes an end.
+//
+// The system gives the reset of a connection to the first call that comes
+// after it, a read or a write, and the calls after that read an ordinary
+// end. So where the client sends while the daemon resets the tunnel, this
+// write can take the reset, and the read of downBytes then gets the end of
+// the stream for a bridge that the daemon cut.
+func (ss *session) toTunnel(write func() error) (failed bool) {
+	ss.wmu.Lock()
+	defer ss.wmu.Unlock()
+	if err := write(); err != nil {
+		ss.tunnelFailed = true
+		return true
+	}
+	return false
 }
 
 // downBytes carries what the port sends to the client, for a bridge.
@@ -505,6 +529,16 @@ func (ss *session) downBytes() (end, error) {
 		switch {
 		case rerr == nil:
 		case errors.Is(rerr, io.EOF):
+			// The end of the stream is the program's own end only if no
+			// write to the tunnel failed before it: a daemon that ended the
+			// bridge in the ordinary way still reads what the client sends.
+			// A write that is under way ends first, at once after a reset.
+			ss.wmu.Lock()
+			failed := ss.tunnelFailed
+			ss.wmu.Unlock()
+			if failed {
+				return cut, errors.New("a write to the tunnel failed before its end: the daemon reset it")
+			}
 			return ended, nil
 		default:
 			return cut, rerr

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"boxfork/control/internal/store"
 	"boxfork/internal/api"
 	"boxfork/internal/apitest"
 	"boxfork/internal/client"
@@ -408,6 +409,59 @@ func TestABridgeThatTheSandboxEndedIsAResetThroughTheControlService(t *testing.T
 	_, err = io.Copy(io.Discard, gb)
 	if !errors.Is(err, client.ErrBridgeCut) {
 		t.Fatalf("the Go client read %v, want ErrBridgeCut", err)
+	}
+}
+
+// A reset of the tunnel that a write of the control service takes first is
+// a cut all the same. The system gives the reset to the first call after
+// it, and the reads after that get an ordinary end: here the client sends
+// all the time, and reads only after the daemon reset the tunnel.
+func TestAResetThatAWriteTakesFirstIsStillACut(t *testing.T) {
+	ctl := startControl(t, t.TempDir(), "", options{})
+	reset := make(chan struct{})
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.PortUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
+		buf.Flush()
+		// More than the buffers on the way hold, so that the control
+		// service waits in a write to its client and reads nothing.
+		go conn.Write(make([]byte, 64<<20))
+		io.ReadFull(buf, make([]byte, 1<<20))
+		api.Under(conn).(*net.TCPConn).SetLinger(0)
+		api.Under(conn).Close()
+		close(reset)
+	}))
+	ctl.store.Put(store.Sandbox, "sbx_resets", "c", time.Now())
+	b := ctl.rawBridge(t, "sbx_resets", 8000)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		chunk := make([]byte, 16<<10)
+		for {
+			select {
+			case <-reset:
+				// The client stops before it reads: its own write must not
+				// take the reset that it is to read.
+				return
+			default:
+			}
+			if _, err := b.conn.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-reset:
+	case <-time.After(wait):
+		t.Fatal("the daemon did not get the input of the client")
+	}
+	<-stopped
+	time.Sleep(200 * time.Millisecond)
+	if n, err := b.end(t); err == nil || !isReset(err) {
+		t.Fatalf("after %d bytes the client read %v, want a reset", n, err)
 	}
 }
 
