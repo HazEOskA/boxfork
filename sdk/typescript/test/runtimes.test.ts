@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-import { aPartThenAReset, aPartThenSilence, countsWhatItGot, countThisManyThenAnswer, echo, type Program, program, readAllThenAnswer } from "./programs.ts";
+import {
+  aPartThenAReset, aPartThenSilence, countsWhatItGot, countsWhileItAnswers, countThisManyThenAnswer, echo, type Program, program, readAllThenAnswer,
+} from "./programs.ts";
 import { startServer, type TestServer, until } from "./server.ts";
 
 let plain: TestServer;
@@ -41,6 +43,7 @@ beforeAll(async () => {
   start("count2", countThisManyThenAnswer(2 << 20));
   start("count8", countThisManyThenAnswer(8 << 20));
   start("counts", countsWhatItGot(counted));
+  start("answers", countsWhileItAnswers(counted));
   start("held", aPartThenSilence);
   start("resets", aPartThenAReset);
 }, 120_000);
@@ -67,25 +70,38 @@ async function inItsOwnProgram(runtime: "node" | "bun", server: TestServer): Pro
   }
 }
 
+/** What close() under Bun over HTTPS throws, as it cannot know that the bytes arrived. */
+const cannotKnow = (c: { kind: string; message: string }) => [c.kind, c.message.includes("under Bun over HTTPS close() cannot know")];
+
 describe("the port bridge", () => {
-  for (const [runtime, over] of [["node", "http"], ["node", "https"], ["bun", "https"]] as const) {
+  for (const [runtime, over] of [["node", "http"], ["node", "https"], ["bun", "http"], ["bun", "https"]] as const) {
     test(`under ${runtime} over ${over}`, async () => {
       counted.length = 0;
+      const bunTLS = runtime === "bun" && over === "https";
       const seen = await inItsOwnProgram(runtime, over === "https" ? secure : plain);
-      expect(seen.echo).toBe("0123456789");
-      if (runtime === "bun" && over === "https") {
+      expect(seen.echo.got).toBe("0123456789");
+      if (bunTLS) {
         // Bun has no end of a write side under TLS: refused with what to do, and the bridge stays as it was.
         expect([seen.endInput.kind, seen.endInput.message.includes("not available over HTTPS under Bun")]).toEqual(["BoxforkError", true]);
+        // So close() cannot learn that the program has the bytes, and it says so.
+        expect(cannotKnow(seen.echo.closed)).toEqual(["BoxforkError", true]);
+        expect(cannotKnow(seen.endInput.closed)).toEqual(["BoxforkError", true]);
       } else {
+        expect(seen.echo.closed).toBe("closed");
         // The end of the input leaves the answer of the port.
         expect(seen.endInput).toBe("read 10 bytes");
       }
       // Every byte of a large input arrives.
       expect(seen.large).toBe(`read ${2 << 20} bytes`);
-      // close() loses no byte that sendAll took.
-      expect(seen.closeKeeps).toBe("closed");
-      await until(() => counted.length > 0, "the count of the program");
-      expect(counted).toEqual([4 << 20]);
+      // close() loses no byte that sendAll took, and never in silence: it comes back when the
+      // program has them all, or it throws. The kill after each close cuts what is still on its way.
+      if (bunTLS) {
+        expect(seen.closeKeeps.map(cannotKnow)).toEqual(Array(6).fill(["BoxforkError", true]));
+      } else {
+        expect(seen.closeKeeps).toEqual(Array(6).fill("closed"));
+        await until(() => counted.length === 6, "the counts of the programs");
+        expect(counted).toEqual(Array(6).fill(4 << 20));
+      }
       // A bridge that the sandbox ended, and a program that reset its connection, are not an end.
       expect([seen.cut.kind, seen.cut.message.includes("not a whole answer")]).toEqual(["BridgeCut", true]);
       expect(seen.reset.kind).toBe("BridgeCut");

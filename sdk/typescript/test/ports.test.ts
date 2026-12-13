@@ -233,6 +233,28 @@ describe("openPort", () => {
     expect(got).toEqual([size]);
   });
 
+  test("a close that cannot know that the program has the bytes says so", async () => {
+    // The program holds its side open after the end of its input, so nothing
+    // says that the byte reached it.
+    const held = inTheSandbox(aPartThenSilence);
+    const sbx = await Sandbox.create();
+    const stream = await sbx.openPort(held.port);
+    await stream.sendAll("x");
+    const e = await rejects(stream.close(), BoxforkError);
+    expect(e.message).toContain("bytes that were still on their way can be lost");
+  });
+
+  test("a bridge cut while close waits is BridgeCut", async () => {
+    const held = inTheSandbox(aPartThenSilence);
+    const sbx = await Sandbox.create();
+    const stream = await sbx.openPort(held.port);
+    await stream.sendAll("x");
+    const closing = rejects(stream.close(), BridgeCut);
+    await sbx.kill();
+    const cut = await closing;
+    expect(cut.message).toContain("bytes that sendAll took can be lost");
+  });
+
   test("a bridge that the sandbox ended is an error and not an end", async () => {
     // The end of a stream is what a program that closed its side gives, so a
     // bridge that the sandbox ended must not look like one.
