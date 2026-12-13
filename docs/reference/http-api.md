@@ -1552,7 +1552,7 @@ Status codes:
 |---|---|---|
 | 201 | | The daemon created the pool. The body is the pool object. |
 | 200 | | The pool was there. The daemon changed its size. The body is the pool object. |
-| 400 | `invalid_request` | A field is wrong. Also: a pool of trusted sandboxes asks for a snapshot of a sandbox of another level. |
+| 400 | `invalid_request` | A field is wrong. Also: a pool of trusted sandboxes asks for a snapshot of a sandbox of another level. Also: `image` names the files of a snapshot, as for `POST /v1/sandboxes`. The daemon makes this check on an image that the engine has already, so it keeps no pool that can never start a sandbox. |
 | 403 | `not_permitted` | The pool asks for `trusted`, and the daemon runs without `--allow-trusted`. |
 | 404 | `snapshot_not_found` | The snapshot does not exist. |
 | 429 | `limit_reached` | The sizes of all pools together go above the `--max-pooled` limit. The default limit is 64. |

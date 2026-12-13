@@ -173,6 +173,18 @@ func (m *Manager) SetPool(ctx context.Context, req PoolRequest) (pool Pool, crea
 	if err := m.limitsHeld(req.CPUs, req.MemoryMB); err != nil {
 		return Pool{}, false, err
 	}
+	// The check of boot, made now: a pool of an image that no sandbox may
+	// start from would be tried again every half minute. Only an image that
+	// is here is looked at, and nothing is fetched for it: the files of a
+	// snapshot and an image built on them are here. Boot still refuses an
+	// image fetched with the label, and the pool then says why.
+	if p.Image != "" {
+		if img, err := m.cfg.Engine.LocalImage(ctx, p.Image); err == nil {
+			if err := m.fromSnapshot(p.Image, img); err != nil {
+				return Pool{}, false, err
+			}
+		}
+	}
 	if m.cfg.NoLimits == "" {
 		if p.CPUs == 0 {
 			p.CPUs = m.cfg.DefaultCPUs

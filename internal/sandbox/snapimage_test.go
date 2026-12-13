@@ -63,3 +63,49 @@ func TestASnapshotIsNotTakenAsAnImageInAnyForm(t *testing.T) {
 		t.Fatal("after a restart, the snapshot's files start a sandbox as an image")
 	}
 }
+
+// A pool does the check of a create when it is asked for: an image that a
+// create refuses as the files of a snapshot is refused for a pool at once,
+// and the daemon keeps no pool that tries it again every half minute.
+func TestAPoolRefusesTheFilesOfASnapshotAsAnImage(t *testing.T) {
+	ctx := context.Background()
+	e := gvisorHost(t, true)
+	gv := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Hour)})
+	snap, err := e.m.Snapshot(ctx, gv.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := e.eng.LocalImage(ctx, snapshotRef(snap.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hex := strings.TrimPrefix(img.ID, "sha256:")
+	stripped := img
+	stripped.Labels = nil
+	e.eng.SetImage("mine:stripped", stripped)
+	built := img
+	built.ID = "sha256:" + strings.Repeat("e", 64)
+	e.eng.SetImage("mine:built", built)
+
+	before := len(e.eng.Containers())
+	for _, ref := range []string{img.ID, hex, hex[:12], "mine:stripped", "mine:built"} {
+		for _, level := range []string{IsolationTrusted, ""} {
+			_, _, err := e.m.SetPool(ctx, PoolRequest{Image: ref, Isolation: level, Size: 1})
+			var inv *InvalidError
+			if !errors.As(err, &inv) || !strings.Contains(inv.Msg, "snapshot") {
+				t.Fatalf("a pool of image %q, isolation %q: err = %v, want the refusal of a create", ref, level, err)
+			}
+		}
+	}
+	if pools := e.m.ListPools(); len(pools) != 0 {
+		t.Fatalf("pools after the refusals: %+v", pools)
+	}
+	e.m.FillPools(ctx)
+	if n := len(e.eng.Containers()); n != before {
+		t.Fatalf("%d containers were made", n-before)
+	}
+	// An ordinary image is not refused.
+	if _, _, err := e.m.SetPool(ctx, PoolRequest{Image: "python:3.12", Size: 1}); err != nil {
+		t.Fatalf("a pool of an ordinary image: %v", err)
+	}
+}
