@@ -557,14 +557,12 @@ echo "== 12. a client that reads slowly keeps its output and its exit status"
 # seconds, so a reader such as "boxfork shell sbx | less" lost the exit
 # status of its program.
 #
-# On Kubernetes the API server writes the exit status of an exec with a
-# deadline of 10 seconds of its own (writeErrorDeadline in
-# k8s.io/apiserver/pkg/util/proxy/websocket.go). The program here ends at
-# once, its output waits in the buffers on the way, and a reader that
-# waits longer than that loses the status. So the reader waits 5 seconds
-# there, and the check of a reader that waits 40 seconds follows apart.
-stall=40
-[ "$PLATFORM" = kubernetes ] && stall=5
+# The program here ends at once, and its output waits on the way for the
+# reader. On Kubernetes the exec of the API server dropped what it still
+# carried when its process ended, and a reader that paused for 5 seconds
+# then lost the end of the output; the helper of a session now ends only
+# once the API service has the status. A reader that pauses for up to 45
+# seconds gets the whole output and the status on both platforms.
 # slow_session <seconds>: a session whose reader reads nothing for so long.
 slow_session() {
 	rm -f "$T/slow"
@@ -578,22 +576,23 @@ slow_session() {
 	wait "$slowpid"
 	slow=$(wc -c <"$T/slow.out" | tr -d " ")
 }
-slow_session "$stall"
-same "the client that read nothing for ${stall}s still gets the exit status" "$status" 5
-check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
-check "the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2500000) }"
-lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+for stall in 5 25 40; do
+	slow_session "$stall"
+	same "the client that read nothing for ${stall}s after the end still gets the exit status" "$status" 5
+	check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
+	check "and the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2700000) }"
+	lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+done
+slow_session 55
 if [ "$PLATFORM" = kubernetes ]; then
-	# Past the deadline of the API server the status is lost. The client
-	# must then see that the session was cut short, and never take a part
-	# of the output for the whole of it.
-	slow_session 40
-	if [ "$status" = 5 ]; then
-		check "a reader that waited 40s and got the status got the whole output ($slow bytes)" awk "BEGIN { exit !($slow > 2500000) }"
-	else
-		has "a reader that waited 40s is told that the session was cut short (status $status, $slow bytes)" \
-			"$(cat "$T/slow.err")" "ended before the program"
-	fi
+	# Past 45 seconds the API service cuts the session, before client-go
+	# ends its WebSocket. The client must then see that the session was cut
+	# short, and never take a part of the output for the whole of it.
+	check "a client that read nothing for 55s gets no exit status of the program on Kubernetes (status $status)" test "$status" != 5
+	has "and it is told that the session was cut short ($slow bytes)" "$(cat "$T/slow.err")" "ended before the program"
+else
+	same "a daemon keeps a client that read nothing for 55s, with its exit status" "$status" 5
+	check "and the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2700000) }"
 fi
 # A peer that is really gone is found by TCP keep-alive, which Go puts on
 # each connection that it accepts.

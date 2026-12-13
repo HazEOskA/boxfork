@@ -198,7 +198,8 @@ proof() {
 }
 if [ -z "$ONLY" ] || [ "$ONLY" = ports ]; then
 	echo "== c. scripts/proof/ports.sh on Kubernetes"
-	proof "$CLIENT" sh /src/scripts/proof/ports.sh 2>&1 | tee "$T/ports" | sed 's/^/      /'
+	conns="nsenter -t \$(pgrep -o -f 'boxfork-operator api') -n ss -tn state established 'dport = :443 or dport = :6443'"
+	proof -e API_CONNS="$conns" -e API_DEPLOY="$RELEASE-api" "$CLIENT" sh /src/scripts/proof/ports.sh 2>&1 | tee "$T/ports" | sed 's/^/      /'
 	n="$(grep -c '^FAIL' "$T/ports")"
 	if grep -q '^== done, 0 failed' "$T/ports"; then pass "ports.sh: $(grep -c '^PASS' "$T/ports") checks passed"; else bad "ports.sh: $n checks failed"; fi
 fi

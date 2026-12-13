@@ -473,11 +473,16 @@ fi
 
 echo "== 13. a client that reads nothing for 75 seconds while the port sends"
 # A daemon puts no deadline on a client that reads slowly, so that client
-# gets each byte. On Kubernetes the exec of the API server goes over a
-# WebSocket, and client-go ends that WebSocket once its heartbeat waited
-# 61 seconds behind the client: the client then reads a cut. Either way it
-# never reads a clean end with bytes missing.
+# gets each byte. On Kubernetes the API service cuts a session whose bytes
+# waited 45 seconds, before client-go ends its WebSocket at 61 seconds and
+# leaves its heartbeat and its connection behind: the client then reads a
+# cut. Either way it never reads a clean end with bytes missing.
 flood="$((HTTP + 4))"
+# api_conns: the connections of the API service to the API server, which
+# API_CONNS lists from the network of its pod; empty on a daemon.
+api_conns() { sh -c "$API_CONNS" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '; }
+[ -n "${API_CONNS:-}" ] && conns_before="$(api_conns)"
+stall_at="$(date +%s)"
 if sdk stall "$sb" "$flood" 75; then
 	echo "      $(sdkfield got) of $(sdkfield want) bytes, then $(sdkfield end)"
 	if [ "$(sdkfield end)" = clean ]; then
@@ -492,6 +497,16 @@ else
 	bad "a client that reads nothing for 75 seconds"
 fi
 check "no helper of a bridge is left after the stall" until_true 900 no_proc "$c" "guest bridge"
+if [ -n "${API_CONNS:-}" ]; then
+	# What the cut leaves in the API service: client-go keeps the goroutine
+	# of its heartbeat and the connection of an exec whose write timed out,
+	# and logs a failed ping each 5 seconds for as long as it runs.
+	conns_at_most() { [ "$(api_conns)" -le "$1" ]; }
+	check "the API service holds no connection of the bridge after the cut ($conns_before before it)" until_true 300 conns_at_most "$conns_before"
+	sleep 12
+	pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"
+	same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
+fi
 
 echo "== end"
 bx kill "$sb" >/dev/null
