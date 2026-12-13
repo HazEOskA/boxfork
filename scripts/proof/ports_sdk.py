@@ -181,8 +181,34 @@ def serve_resets(port):
         threading.Thread(target=lambda c=conn: resets(c), daemon=True).start()
 
 
+def floods(conn):
+    """A program that sends 64 MiB and closes its side: more than the buffers
+    on the way to a client hold, so a client that reads nothing holds up the
+    stream of the bridge."""
+    piece = bytes(range(256)) * 4096
+    try:
+        for _ in range(64):
+            conn.sendall(piece)
+    except OSError as e:
+        # A client that was cut goes away in the middle; the rest is for
+        # nobody, and the log of the sandbox says so.
+        print("floods: the client went away:", e, file=sys.stderr)
+    conn.close()
+
+
+def serve_floods(port):
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ln.bind(("127.0.0.1", port))
+    ln.listen(64)
+    while True:
+        conn, _ = ln.accept()
+        threading.Thread(target=lambda c=conn: floods(c), daemon=True).start()
+
+
 threading.Thread(target=serve_websockets, args=(PORT + 1,), daemon=True).start()
 threading.Thread(target=serve_resets, args=(PORT + 2,), daemon=True).start()
+threading.Thread(target=serve_floods, args=(PORT + 4,), daemon=True).start()
 http.server.ThreadingHTTPServer.daemon_threads = True
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
 '''
@@ -422,6 +448,34 @@ def check_reset(sandbox_id, port):
             except OSError as e:
                 say(aend="%s: %s" % (type(e).__name__, e))
     asyncio.run(run())
+
+
+def check_stall(sandbox_id, port, seconds):
+    """A client that reads nothing for so many seconds while the program in
+    the sandbox has 64 MiB more to send, and then reads on.
+
+    It says how many bytes arrived and how the stream ended. A stream that
+    ends cleanly must hold every byte: a clean end with bytes missing is the
+    one answer that no client can tell from a whole one.
+    """
+    sbx = connect(sandbox_id)
+    want = 64 << 20
+    got = 0
+    with sbx.open_port(int(port)) as stream:
+        got += len(stream.recv())
+        time.sleep(float(seconds))
+        try:
+            while True:
+                piece = stream.recv()
+                if not piece:
+                    break
+                got += len(piece)
+            end = "clean"
+        except BridgeCut:
+            end = "a cut"
+        except OSError as e:
+            end = "%s: %s" % (type(e).__name__, e)
+    say(got=got, want=want, end=end, whole="yes" if got == want else "no")
 
 
 def check_listens(sandbox_id, port):
@@ -706,7 +760,7 @@ def check_latency(sandbox_id, port, count):
 
 
 CHECKS = {
-    "serve": check_serve, "forward": check_forward, "aforward": check_aforward,
+    "serve": check_serve, "forward": check_forward, "aforward": check_aforward, "stall": check_stall,
     "websocket": check_websocket, "bytes": check_bytes, "abytes": check_abytes,
     "many": check_many, "closed": check_closed, "refused": check_refused,
     "gone": check_gone, "killed": check_killed, "closes": check_closes,

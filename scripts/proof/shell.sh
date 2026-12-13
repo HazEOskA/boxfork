@@ -21,14 +21,25 @@
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
 # RESTART is the command that restarts the daemon, such as
 # "systemctl restart boxfork"; the check of a restart needs it.
-# Needs the boxfork command, python3, curl and docker. Set PY to run python3
-# in another way, for example in a container on a machine that has none.
-# Exits 1 if a check failed.
+# PLATFORM says where the sandboxes are, for the checks from the outside:
+# docker (the default), the containers of this machine's docker; or
+# kubernetes, the Sandbox objects and pods of the namespace NS (default
+# boxfork), through kubectl. SOCKETS is a command that prints the
+# established TCP connections of the daemon's own port as "ss -tno" prints
+# them; the default runs ss on this machine, for the port of URL.
+# scripts/proof/k8s-sessions.sh runs this script against an API service on
+# Kubernetes.
+# Needs the boxfork command, python3, curl, and docker or kubectl. Set PY to
+# run python3 in another way, for example in a container on a machine that
+# has none. Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
 RESTART="${RESTART:-}"
+PLATFORM="${PLATFORM:-docker}"
+NS="${NS:-boxfork}"
+SOCKETS="${SOCKETS:-}"
 BOXFORK="${BOXFORK:-boxfork}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
@@ -69,14 +80,56 @@ api() {
 	cat "$T/body"
 }
 field() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
-cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
-boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
+# cid <id>: the container of a sandbox, or on Kubernetes its pod; nothing
+# for a sandbox that has none.
+cid() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -o jsonpath='{range .items[*]}{.status.podName}{" "}{.spec.labels.boxfork\.id}{"\n"}{end}' |
+			awk -v id="$1" '$2 == id && $1 != "" { print $1 }'
+	else
+		docker ps -aq --no-trunc --filter "label=boxfork.id=$1"
+	fi
+}
+# boxes: how many sandboxes of boxfork exist, as containers or as Sandbox
+# objects that the API service made.
+boxes() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api --no-headers 2>/dev/null | wc -l | tr -d ' '
+	else
+		docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '
+	fi
+}
+no_boxes() { [ "$(boxes)" = 0 ]; }
+# inside <container> <command...>: runs a command in a sandbox from the
+# outside, past boxfork.
+inside() {
+	c="$1"
+	shift
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" exec "$c" -c sandbox -- "$@"
+	else
+		docker exec "$c" "$@"
+	fi
+}
+# lacks_cmd <container> <command>: true when the sandbox answers that it
+# has no such command. A sandbox that does not answer is not a sandbox
+# without it.
+lacks_cmd() { out="$(inside "$1" sh -c "command -v $2 || echo none" 2>/dev/null)"; [ "$out" = none ]; }
+# runtime_of <container>: the runtime that runs it: the runtime of the
+# container, or the handler of the pod's RuntimeClass.
+runtime_of() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl get runtimeclass "$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.spec.runtimeClassName}')" -o jsonpath='{.handler}'
+	else
+		docker inspect -f '{{.HostConfig.Runtime}}' "$1"
+	fi
+}
 state() { api GET "/v1/sandboxes/$1" | field state; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 # has_proc <container> <text>: true while a process of it holds the text in
 # its command line
-has_proc() { docker exec "$1" ps -eo args= 2>/dev/null | grep -q -- "$2"; }
+has_proc() { inside "$1" ps -eo args= 2>/dev/null | grep -q -- "$2"; }
 no_proc() { ! has_proc "$1" "$2"; }
 # pty <check> <sandbox>: runs one check of shell_pty.py into $T/pty
 pty() {
@@ -90,7 +143,7 @@ pty() {
 ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
 
 echo "== start"
-check "no container of boxfork runs" [ "$(boxes)" = 0 ]
+check "no sandbox of boxfork runs on $PLATFORM" [ "$(boxes)" = 0 ]
 info="$(api GET /v1/info)"
 same "the daemon reports $ISOLATION isolation" "$(printf '%s' "$info" | field isolation)" "$ISOLATION"
 check "python3 can drive a pseudo-terminal" $PY -c 'import pty, termios, fcntl'
@@ -202,8 +255,7 @@ if pty size "$sb"; then
 	same "the client exits 0 when the shell exits 0" "$(ptyfield status)" "0"
 	if [ "$ISOLATION" = gvisor ]; then
 		has "the kernel in the session is gVisor's" "$(ptyfield kernel)" "gvisor"
-		check "the engine runs the container with gVisor" \
-			sh -c "[ \"\$(docker inspect -f '{{.HostConfig.Runtime}}' \"$(cid "$sb")\")\" = runsc ]"
+		same "the engine runs the container with gVisor" "$(runtime_of "$(cid "$sb")")" runsc
 	fi
 else
 	bad "a session on a pseudo-terminal could not be opened"
@@ -300,7 +352,7 @@ echo "== 8. a suspended sandbox wakes for a session"
 out="$(printf 'printf "WOKE:%%s\\n" "$(uname -r)"\nexit 0\n' | bx shell "$idle")"
 has "a session brings a suspended sandbox back" "$out" "WOKE:"
 same "the sandbox runs again" "$(state "$idle")" "running"
-check "the sandbox has a container again" [ -n "$(cid "$idle")" ]
+check "the sandbox has a container again, or a pod on Kubernetes" [ -n "$(cid "$idle")" ]
 bx kill "$idle" >/dev/null
 
 echo "== 9. a kill ends an open session"
@@ -377,11 +429,11 @@ echo "== 10b. an image without tr and without grep gets the hangup too"
 # helper does the work itself now.
 bare="$(bx create --timeout 15m)"
 bcid="$(cid "$bare")"
-docker exec "$bcid" sh -c 'mv "$(command -v tr)" /tr.away && mv "$(command -v grep)" /grep.away' >/dev/null 2>&1 \
+inside "$bcid" sh -c 'mv "$(command -v tr)" /tr.away && mv "$(command -v grep)" /grep.away' >/dev/null 2>&1 \
 	&& pass "tr and grep are moved aside in the sandbox" \
 	|| bad "tr and grep could not be moved aside"
-check "the sandbox has no tr" sh -c "! docker exec '$bcid' sh -c 'command -v tr'"
-check "the sandbox has no grep" sh -c "! docker exec '$bcid' sh -c 'command -v grep'"
+check "the sandbox has no tr" lacks_cmd "$bcid" tr
+check "the sandbox has no grep" lacks_cmd "$bcid" grep
 printf 'printf "BARE:%%s\\n" open\nsleep 600\n' >"$T/in"
 "$BOXFORK" shell "$bare" <"$T/in" >"$T/bare" 2>&1 &
 barepid=$!
@@ -439,7 +491,7 @@ if [ -n "$RESTART" ]; then
 	until_true 300 has_proc "$jcid" "sleep 900" || bad "the job does not run in the sandbox"
 	# The job carries the mark of the session that started it, which is
 	# what the start of the daemon used to look for.
-	marked="$(docker exec "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
+	marked="$(inside "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
 	has "the job carries the mark of its session" "$marked" "BOXFORK_SESSION=term_"
 	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
 	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
@@ -458,11 +510,19 @@ fi
 
 echo "== 11. what the daemon refuses"
 paused="$(bx create --timeout 15m)"
-bx pause "$paused" >/dev/null
-apiterm "/v1/sandboxes/$paused/shell" '{}' >/dev/null
-same "a session in a paused sandbox is a 409" "$(cat "$T/status")" "409"
-has "and its code says why" "$(cat "$T/body")" "sandbox_paused"
-bx resume "$paused" >/dev/null
+if [ "$PLATFORM" = kubernetes ]; then
+	# Kubernetes has no paused sandbox: a pause is refused before it starts,
+	# and so the sandbox takes its sessions.
+	api POST "/v1/sandboxes/$paused/pause" >/dev/null
+	same "a pause on Kubernetes is a 501" "$(cat "$T/status")" "501"
+	has "and its code says why" "$(cat "$T/body")" "unsupported"
+else
+	bx pause "$paused" >/dev/null
+	apiterm "/v1/sandboxes/$paused/shell" '{}' >/dev/null
+	same "a session in a paused sandbox is a 409" "$(cat "$T/status")" "409"
+	has "and its code says why" "$(cat "$T/body")" "sandbox_paused"
+	bx resume "$paused" >/dev/null
+fi
 bx kill "$paused" >/dev/null
 apiterm "/v1/sandboxes/sbx_nope/shell" '{}' >/dev/null
 same "a session in a sandbox that does not exist is a 404" "$(cat "$T/status")" "404"
@@ -507,8 +567,9 @@ check "the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 25
 lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
 # A peer that is really gone is found by TCP keep-alive, which Go puts on
 # each connection that it accepts.
-if command -v ss >/dev/null 2>&1; then
+if [ -n "$SOCKETS" ] || command -v ss >/dev/null 2>&1; then
 	port="${URL##*:}"
+	[ -n "$SOCKETS" ] || SOCKETS="ss -tno state established sport = :$port"
 	printf 'printf "KA:%%s\n" open\nsleep 30\n' >"$T/in"
 	"$BOXFORK" shell "$sb" <"$T/in" >"$T/ka" 2>&1 &
 	kapid=$!
@@ -516,7 +577,7 @@ if command -v ss >/dev/null 2>&1; then
 	# Every connection of the daemon that is open now, and the session is
 	# one of them: a check that reads the first socket with a timer cannot
 	# fail for the session alone.
-	ss -tno state established "sport = :$port" 2>/dev/null | tail -n +2 >"$T/socks"
+	sh -c "$SOCKETS" 2>/dev/null | tail -n +2 >"$T/socks"
 	open=$(wc -l <"$T/socks" | tr -d ' ')
 	withka=$(grep -c keepalive "$T/socks")
 	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
@@ -533,8 +594,17 @@ fi
 
 echo "== end"
 bx kill "$sb" >/dev/null
-check "no sandbox is left" [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]
-check "no container of boxfork is left" [ "$(boxes)" = 0 ]
+if [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]; then
+	pass "no sandbox is left"
+else
+	bad "no sandbox is left: $(bx ls 2>&1 | tail -n +2 | tr '\n' ' ')"
+fi
+if until_true 600 no_boxes; then
+	pass "no sandbox of boxfork is left on $PLATFORM"
+else
+	bad "no sandbox of boxfork is left on $PLATFORM: $(boxes) are"
+	[ "$PLATFORM" = kubernetes ] && kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api -o wide 2>&1 | sed 's/^/      /'
+fi
 rm -rf "$T"
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ] || exit 1

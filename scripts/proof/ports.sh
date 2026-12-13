@@ -18,14 +18,21 @@
 # ISOLATION is the isolation the daemon must report: gvisor (the default) or
 # container. IMAGE is the image of the sandboxes, python:3.12-slim by
 # default; it must have python3.
-# Needs the boxfork command, python3, curl and docker. Set PY to run python3
-# in another way, for example in a container on a machine that has none.
-# Exits 1 if a check failed.
+# PLATFORM says where the sandboxes are, for the checks from the outside:
+# docker (the default), the containers of this machine's docker; or
+# kubernetes, the Sandbox objects and pods of the namespace NS (default
+# boxfork), through kubectl. scripts/proof/k8s-sessions.sh runs this script
+# against an API service on Kubernetes.
+# Needs the boxfork command, python3, curl, and docker or kubectl. Set PY to
+# run python3 in another way, for example in a container on a machine that
+# has none. Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
 IMAGE="${IMAGE:-python:3.12-slim}"
+PLATFORM="${PLATFORM:-docker}"
+NS="${NS:-boxfork}"
 BOXFORK="${BOXFORK:-boxfork}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
@@ -71,15 +78,59 @@ apiport() {
 	cat "$T/body"
 }
 field() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
-cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
-boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
+# cid <id>: the container of a sandbox, or on Kubernetes its pod; nothing
+# for a sandbox that has none.
+cid() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -o jsonpath='{range .items[*]}{.status.podName}{" "}{.spec.labels.boxfork\.id}{"\n"}{end}' |
+			awk -v id="$1" '$2 == id && $1 != "" { print $1 }'
+	else
+		docker ps -aq --no-trunc --filter "label=boxfork.id=$1"
+	fi
+}
+# boxes: how many sandboxes of boxfork exist, as containers or as Sandbox
+# objects that the API service made.
+boxes() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api --no-headers 2>/dev/null | wc -l | tr -d ' '
+	else
+		docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '
+	fi
+}
+no_boxes() { [ "$(boxes)" = 0 ]; }
+# inside <container> <command...>: runs a command in a sandbox from the
+# outside, past boxfork.
+inside() {
+	c="$1"
+	shift
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" exec "$c" -c sandbox -- "$@"
+	else
+		docker exec "$c" "$@"
+	fi
+}
 state() { api GET "/v1/sandboxes/$1" | field state; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
-# has_proc <container> <text>: true while a process of it holds the text in
-# its command line
-has_proc() { docker exec "$1" ps -eo args= 2>/dev/null | grep -q -- "$2"; }
-no_proc() { ! has_proc "$1" "$2"; }
+# procs_with <container> <text>: how many processes of it hold the text in
+# their command line. It reads /proc with the python3 of the image, which
+# has no ps; an answer that is not a number is a failure of the check, and
+# never a count of 0.
+procs_with() {
+	inside "$1" python3 -c 'import os, sys
+n = 0
+for p in os.listdir("/proc"):
+    if not p.isdigit() or int(p) == os.getpid():
+        continue
+    try:
+        line = open("/proc/%s/cmdline" % p, "rb").read().replace(b"\0", b" ").decode()
+    except OSError:
+        continue
+    n += sys.argv[1] in line
+print(n)' "$2" 2>/dev/null
+}
+has_proc() { n="$(procs_with "$1" "$2")"; [ -n "$n" ] && [ "$n" -gt 0 ]; }
+no_proc() { [ "$(procs_with "$1" "$2")" = 0 ]; }
 # sdk <check> <args...>: runs one check of ports_sdk.py into $T/sdk
 sdk() {
 	if $PY "$HERE/ports_sdk.py" "$@" >"$T/sdk" 2>"$T/sdk.err"; then
@@ -95,7 +146,7 @@ local_port() { $PY -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 
 echo "== start"
-check "no container of boxfork runs" [ "$(boxes)" = 0 ]
+check "no sandbox of boxfork runs on $PLATFORM" [ "$(boxes)" = 0 ]
 info="$(api GET /v1/info)"
 same "the daemon reports $ISOLATION isolation" "$(printf '%s' "$info" | field isolation)" "$ISOLATION"
 check "python3 is there for the checks of the SDK" $PY -c 'import asyncio, hashlib, statistics'
@@ -106,7 +157,7 @@ WS=8001
 sb="$(bx create --image "$IMAGE" --timeout 20m)"
 check "create prints an id" [ -n "$sb" ]
 c="$(cid "$sb")"
-check "the sandbox has a container" [ -n "$c" ]
+check "the sandbox has a container, or a pod on Kubernetes" [ -n "$c" ]
 if sdk serve "$sb" "$HTTP"; then
 	same "the servers of the checks answer in the sandbox" "$(sdkfield serving)" "yes"
 else
@@ -420,10 +471,41 @@ else
 	bad "the time of one small request through the bridge"
 fi
 
+echo "== 13. a client that reads nothing for 75 seconds while the port sends"
+# A daemon puts no deadline on a client that reads slowly, so that client
+# gets each byte. On Kubernetes the exec of the API server goes over a
+# WebSocket, and client-go ends that WebSocket once its heartbeat waited
+# 61 seconds behind the client: the client then reads a cut. Either way it
+# never reads a clean end with bytes missing.
+flood="$((HTTP + 4))"
+if sdk stall "$sb" "$flood" 75; then
+	echo "      $(sdkfield got) of $(sdkfield want) bytes, then $(sdkfield end)"
+	if [ "$(sdkfield end)" = clean ]; then
+		same "a stream that ends cleanly holds every byte" "$(sdkfield whole)" "yes"
+	fi
+	if [ "$PLATFORM" = kubernetes ]; then
+		same "on Kubernetes the stall is a cut that the client sees" "$(sdkfield end)" "a cut"
+	else
+		same "a daemon keeps a client that reads slowly, to the last byte" "$(sdkfield end) $(sdkfield whole)" "clean yes"
+	fi
+else
+	bad "a client that reads nothing for 75 seconds"
+fi
+check "no helper of a bridge is left after the stall" until_true 900 no_proc "$c" "guest bridge"
+
 echo "== end"
 bx kill "$sb" >/dev/null
-check "no sandbox is left" [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]
-check "no container of boxfork is left" [ "$(boxes)" = 0 ]
+if [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]; then
+	pass "no sandbox is left"
+else
+	bad "no sandbox is left: $(bx ls 2>&1 | tail -n +2 | tr '\n' ' ')"
+fi
+if until_true 600 no_boxes; then
+	pass "no sandbox of boxfork is left on $PLATFORM"
+else
+	bad "no sandbox of boxfork is left on $PLATFORM: $(boxes) are"
+	[ "$PLATFORM" = kubernetes ] && kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api -o wide 2>&1 | sed 's/^/      /'
+fi
 rm -rf "$T"
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ] || exit 1
