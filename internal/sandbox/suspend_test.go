@@ -878,13 +878,13 @@ func TestOperationsOnASuspendedSandbox(t *testing.T) {
 			t.Fatalf("containers: %+v", cs)
 		}
 	})
-	t.Run("a snapshot brings it back and saves it", func(t *testing.T) {
+	t.Run("a snapshot is made from its saved files and leaves it suspended", func(t *testing.T) {
 		e, sb := suspend(t, 0, CreateRequest{})
 		snap, err := e.m.Snapshot(ctx, sb.ID, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if state(t, e.m, sb.ID).State != StateRunning || len(kept(e.m)) != 1 || kept(e.m)[0].ID != snap.ID {
+		if state(t, e.m, sb.ID).State != StateSuspended || len(kept(e.m)) != 1 || kept(e.m)[0].ID != snap.ID || len(e.eng.Containers()) != 0 {
 			t.Fatalf("after the snapshot: %+v, %+v", state(t, e.m, sb.ID), e.m.ListSnapshots())
 		}
 		copy := mustCreate(t, e.m, CreateRequest{Snapshot: snap.ID})
@@ -892,13 +892,13 @@ func TestOperationsOnASuspendedSandbox(t *testing.T) {
 			t.Errorf("a sandbox made from a snapshot took the original's idle time: %d", copy.SuspendAfterSeconds)
 		}
 	})
-	t.Run("a fork brings it back, and its copies take after it", func(t *testing.T) {
+	t.Run("a fork leaves it suspended, and its copies take after it", func(t *testing.T) {
 		e, sb := suspend(t, 3, CreateRequest{GPU: &gpu.Request{Count: 1}})
 		f, err := e.m.Fork(ctx, sb.ID, ForkRequest{Count: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := state(t, e.m, sb.ID); got.State != StateRunning || len(got.GPUs) != 1 {
+		if got := state(t, e.m, sb.ID); got.State != StateSuspended || len(got.GPUs) != 0 {
 			t.Fatalf("the original after the fork: %+v", got)
 		}
 		for _, c := range f.Sandboxes {
@@ -906,27 +906,28 @@ func TestOperationsOnASuspendedSandbox(t *testing.T) {
 				t.Errorf("copy: %+v", c)
 			}
 		}
-		if len(held(e)) != 3 {
+		// The two copies hold one GPU each; the original holds none.
+		if len(held(e)) != 2 {
 			t.Fatalf("held: %v", held(e))
 		}
 	})
-	t.Run("a fork of one that cannot come back", func(t *testing.T) {
+	t.Run("a fork and a snapshot of one that cannot come back need no GPU", func(t *testing.T) {
 		e, sb := suspend(t, 1, CreateRequest{GPU: &gpu.Request{Count: 1}})
 		taker := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}})
 		var noGPU *gpu.ErrUnavailable
-		if _, err := e.m.Fork(ctx, sb.ID, ForkRequest{GPU: &gpu.Request{}}); !errors.As(err, &noGPU) {
-			t.Fatalf("fork: %v", err)
+		f, err := e.m.Fork(ctx, sb.ID, ForkRequest{GPU: &gpu.Request{}})
+		if err != nil || len(f.Sandboxes) != 1 {
+			t.Fatalf("fork: %+v, %v", f, err)
 		}
-		// Said as what it is, not as a failure to save files.
-		if _, err := e.m.Snapshot(ctx, sb.ID, nil); !errors.As(err, &noGPU) || !strings.HasPrefix(err.Error(), "sandbox "+sb.ID+" was suspended") {
+		if _, err := e.m.Snapshot(ctx, sb.ID, nil); err != nil {
 			t.Fatalf("snapshot: %v", err)
 		}
-		if _, err := e.m.Pause(ctx, sb.ID); !errors.As(err, &noGPU) {
+		// Only what needs the sandbox back waits for a GPU.
+		if _, err := e.m.Pause(ctx, sb.ID); !errors.As(err, &noGPU) || !strings.HasPrefix(err.Error(), "sandbox "+sb.ID+" was suspended") {
 			t.Fatalf("pause: %v", err)
 		}
-		// Nothing of the attempts is left, and the sandbox is where it was.
-		if got := state(t, e.m, sb.ID); got.State != StateSuspended || len(kept(e.m)) != 0 || len(e.m.ListSnapshots()) != 1 || len(snapshotImages(e)) != 1 || len(e.eng.Containers()) != 1 {
-			t.Fatalf("after the attempts: %+v, snapshots %+v, images %v", got, e.m.ListSnapshots(), snapshotImages(e))
+		if got := state(t, e.m, sb.ID); got.State != StateSuspended || len(kept(e.m)) != 1 || len(e.eng.Containers()) != 2 {
+			t.Fatalf("after the calls: %+v, snapshots %+v, containers %d", got, e.m.ListSnapshots(), len(e.eng.Containers()))
 		}
 		if err := e.m.Kill(ctx, taker.ID); err != nil {
 			t.Fatal(err)

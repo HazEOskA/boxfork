@@ -46,9 +46,14 @@ func newCLI(t *testing.T) *cli { return newCLILimited(t, 0) }
 // newCLILimited is newCLI for a daemon with a longest sandbox life, as
 // --max-timeout gives one. Zero means no limit.
 func newCLILimited(t *testing.T, maxTimeout time.Duration) *cli {
+	return newCLIWith(t, apitest.Options{GPUs: 1, MaxTimeout: maxTimeout})
+}
+
+// newCLIWith is newCLI for a daemon with those settings.
+func newCLIWith(t *testing.T, o apitest.Options) *cli {
 	t.Helper()
 	dir := t.TempDir()
-	d, err := apitest.NewLimited(dir, 1, maxTimeout)
+	d, err := apitest.NewWith(dir, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +109,7 @@ func (c *cli) ok(args ...string) string {
 
 func TestCLIWalkthrough(t *testing.T) {
 	c := newCLI(t)
-	if out := c.ok("ls"); out != "ID  IMAGE  STATE  GPUS  EXPIRES  WORKDIR" {
+	if out := c.ok("ls"); out != "ID  IMAGE  STATE  ISOLATION  GPUS  EXPIRES  WORKDIR" {
 		t.Fatalf("an empty list printed %q", out)
 	}
 	id := c.ok("create", "--gpu", "1", "--timeout", "20m", "--image", "python:3.12", "--suspend-after", "15m")
@@ -427,7 +432,7 @@ func TestCLIPlacement(t *testing.T) {
 
 func TestCLIPools(t *testing.T) {
 	c := newCLI(t)
-	if out := c.ok("pools"); out != "ID  FROM  CPUS  MEMORY  NETWORK  READY  PROBLEM" {
+	if out := c.ok("pools"); out != "ID  FROM  ISOLATION  CPUS  MEMORY  NETWORK  READY  PROBLEM" {
 		t.Fatalf("an empty list printed %q", out)
 	}
 	if o := c.run("pool"); o.status != 1 || !strings.Contains(o.stderr, "size must be at least 1") {
@@ -453,10 +458,10 @@ func TestCLIPools(t *testing.T) {
 		t.Fatalf("pools:\n%s", strings.Join(rows, "\n"))
 	}
 	first, second := strings.Fields(rows[1]), rows[2]
-	if strings.Join(first, " ") != id+" ubuntu:24.04 2 1024 MiB yes 3/3 -" {
+	if strings.Join(first, " ") != id+" ubuntu:24.04 container 2 1024 MiB yes 3/3 -" {
 		t.Fatalf("the first pool's row: %q", rows[1])
 	}
-	if !strings.HasPrefix(second, other+" ") || strings.Fields(second)[2] != "1" || !strings.Contains(second, " ghcr.io/none/such:1 ") || !strings.Contains(second, " 512 MiB ") || !strings.Contains(second, " no ") || !strings.Contains(second, " 0/1 ") || strings.HasSuffix(second, " -") {
+	if !strings.HasPrefix(second, other+" ") || strings.Fields(second)[3] != "1" || !strings.Contains(second, " ghcr.io/none/such:1 ") || !strings.Contains(second, " 512 MiB ") || !strings.Contains(second, " no ") || !strings.Contains(second, " 0/1 ") || strings.HasSuffix(second, " -") {
 		t.Fatalf("the second pool's row: %q", second)
 	}
 	var listed []sandbox.Pool

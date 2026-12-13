@@ -937,3 +937,85 @@ func TestTools(t *testing.T) {
 		t.Fatalf("an unknown tool: %d %v", status, body)
 	}
 }
+
+// A request for a trusted sandbox, or for a pool of them, that the first
+// cluster refuses goes on to a cluster that permits the level; the tool of
+// a model does the same. Cluster a, which does not permit it, is tried
+// first: it has no more GPUs or sandboxes than b, and comes first by name.
+func TestATrustedSandboxGoesToAClusterThatPermitsIt(t *testing.T) {
+	ctl := startControl(t, t.TempDir(), "", options{})
+	daemons := map[string]*apitest.Daemon{}
+	for _, c := range []struct {
+		name  string
+		allow bool
+	}{{"a", false}, {"b", true}} {
+		d, err := apitest.NewWith(t.TempDir(), apitest.Options{AllowTrusted: c.allow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemons[c.name] = d
+		joinAgain(t, d, ctl.addr, c.name, "tok-"+c.name, nil)
+		ctl.waitJoined(t, c.name)
+	}
+	status, body := ctl.do(t, "POST", "/v1/sandboxes", map[string]any{"isolation": "trusted"})
+	id, _ := body["id"].(string)
+	if status != http.StatusCreated || body["isolation"] != "trusted" {
+		t.Fatalf("a trusted sandbox through the control service: %d %v", status, body)
+	}
+	if _, err := daemons["b"].Manager.Get(id); err != nil {
+		t.Fatalf("the trusted sandbox is not in b: %v", err)
+	}
+	status, body = ctl.do(t, "POST", "/v1/pools", map[string]any{"isolation": "trusted", "size": 1})
+	if status != http.StatusCreated || body["isolation"] != "trusted" {
+		t.Fatalf("a trusted pool through the control service: %d %v", status, body)
+	}
+	if _, err := daemons["b"].Manager.GetPool(body["id"].(string)); err != nil {
+		t.Fatalf("the trusted pool is not in b: %v", err)
+	}
+	status, body = ctl.do(t, "POST", "/v1/tools/sandbox_create", map[string]any{"isolation": "trusted"})
+	if status != http.StatusOK || body["is_error"] == true {
+		t.Fatalf("the tool through the control service: %d %v", status, body)
+	}
+	created, _ := body["created"].([]any)
+	if len(created) != 1 {
+		t.Fatalf("the tool made %v", body["created"])
+	}
+	if _, err := daemons["b"].Manager.Get(created[0].(string)); err != nil {
+		t.Fatalf("the tool's trusted sandbox is not in b: %v", err)
+	}
+	// The daemon reads the name of a field in any case, and so does the
+	// control service: "Isolation" asks for trusted as "isolation" does.
+	status, body = ctl.do(t, "POST", "/v1/sandboxes", json.RawMessage(`{"Isolation": "trusted"}`))
+	id, _ = body["id"].(string)
+	if status != http.StatusCreated || body["isolation"] != "trusted" {
+		t.Fatalf("Isolation through the control service: %d %v", status, body)
+	}
+	if _, err := daemons["b"].Manager.Get(id); err != nil {
+		t.Fatalf("the trusted sandbox of Isolation is not in b: %v", err)
+	}
+}
+
+// The control service says that trusted sandboxes are permitted only where
+// every cluster permits them: a request for one can go to any cluster.
+func TestTrustedSandboxesArePermittedOnlyWhereEveryClusterPermitsThem(t *testing.T) {
+	ctl := startControl(t, t.TempDir(), "", options{})
+	daemon := func(cluster string, allow bool) {
+		d, err := apitest.New(t.TempDir(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Server.Info.AllowTrusted = allow
+		joinAgain(t, d, ctl.addr, cluster, "tok-"+cluster, nil)
+		ctl.waitJoined(t, cluster)
+	}
+	daemon("b", true)
+	if info, err := ctl.api.Info(bg); err != nil || !info.AllowTrusted {
+		t.Fatalf("one cluster that permits them: %+v %v", info, err)
+	}
+	// The one that does not permit them comes first in the list of
+	// clusters: what the last cluster says does not decide.
+	daemon("a", false)
+	if info, err := ctl.api.Info(bg); err != nil || info.AllowTrusted {
+		t.Fatalf("one cluster of two that permits them: %+v %v", info, err)
+	}
+}

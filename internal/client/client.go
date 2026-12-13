@@ -325,8 +325,11 @@ func (c *Client) GPUs(ctx context.Context) ([]gpu.Status, error) {
 // CreateOptions describes a sandbox to start. The zero value starts one from
 // the host's default image with its default timeout.
 type CreateOptions struct {
-	Image          string            `json:"image,omitempty"`
-	Snapshot       string            `json:"snapshot,omitempty"`
+	Image    string `json:"image,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
+	// Isolation is the level of the sandbox: "trusted", or empty for the
+	// daemon's own. Left out, an old daemon takes the request as before.
+	Isolation      string            `json:"isolation,omitempty"`
 	CPUs           float64           `json:"cpus,omitempty"`
 	MemoryMB       int               `json:"memory_mb,omitempty"`
 	GPU            int               `json:"gpu,omitempty"`
@@ -479,6 +482,8 @@ type ForkOptions struct {
 	TimeoutSeconds *float64          `json:"timeout_seconds,omitempty"`
 	GPU            *int              `json:"gpu,omitempty"`
 	Metadata       map[string]string `json:"metadata,omitempty"`
+	// Isolation is the level of the copies; empty, the original's.
+	Isolation string `json:"isolation,omitempty"`
 }
 
 func (c *Client) Fork(ctx context.Context, id string, opts ForkOptions) (sandbox.Fork, error) {
@@ -538,12 +543,13 @@ func (c *Client) DeleteVolume(ctx context.Context, name string) error {
 // PoolOptions describe a pool of sandboxes kept ready. A pool is known by
 // what its sandboxes start from and by their shape.
 type PoolOptions struct {
-	Image    string  `json:"image,omitempty"`
-	Snapshot string  `json:"snapshot,omitempty"`
-	Size     int     `json:"size"`
-	CPUs     float64 `json:"cpus,omitempty"`
-	MemoryMB int     `json:"memory_mb,omitempty"`
-	Network  *bool   `json:"network,omitempty"`
+	Image     string  `json:"image,omitempty"`
+	Snapshot  string  `json:"snapshot,omitempty"`
+	Isolation string  `json:"isolation,omitempty"`
+	Size      int     `json:"size"`
+	CPUs      float64 `json:"cpus,omitempty"`
+	MemoryMB  int     `json:"memory_mb,omitempty"`
+	Network   *bool   `json:"network,omitempty"`
 	// Placement is as for CreateOptions.
 	Placement map[string]string `json:"placement,omitempty"`
 }

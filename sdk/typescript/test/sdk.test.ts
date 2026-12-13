@@ -6,6 +6,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -21,11 +22,18 @@ const p = (...parts: string[]) => join(DIR, ...parts);
 const now = () => Date.now() / 1000;
 const near = (a: number, b: number, delta = 10) => expect(Math.abs(a - b)).toBeLessThan(delta);
 
-beforeAll(async () => {
+// Starts a test server with those flags, and returns it with the line it says hello with.
+async function testServer(...flags: string[]) {
   const binary = process.env.BOXFORK_TESTSERVER || join(import.meta.dir, "..", "..", "..", "bin", "boxfork-testserver");
-  server = spawn(binary, ["--gpus", "1"]);
-  const first = await new Promise<string>((ok) => createInterface(server.stdout).once("line", ok));
-  const hello = JSON.parse(first) as { url: string; key: string; dir: string };
+  const proc = spawn(binary, flags);
+  const first = await new Promise<string>((ok) => createInterface(proc.stdout).once("line", ok));
+  return { proc, hello: JSON.parse(first) as { url: string; key: string; dir: string } };
+}
+
+beforeAll(async () => {
+  const started = await testServer("--gpus", "1");
+  server = started.proc;
+  const hello = started.hello;
   process.env.BOXFORK_URL = hello.url;
   process.env.BOXFORK_API_KEY = hello.key;
   DIR = hello.dir;
@@ -559,6 +567,136 @@ describe("reset", () => {
       expect(got).toBeInstanceOf(SandboxReset);
       expect((got as SandboxReset).code).toBe("sandbox_reset");
     }
+  });
+});
+
+describe("trusted", () => {
+  // A second test server, started with --allow-trusted, so that a request can ask it for a trusted
+  // sandbox. It has the same key. Its daemon is in the container isolation mode: its levels are
+  // "container" and "trusted".
+  let permits: ChildProcessWithoutNullStreams;
+  const at = { url: "" };
+  beforeAll(async () => {
+    const started = await testServer("--gpus", "0", "--allow-trusted");
+    permits = started.proc;
+    at.url = started.hello.url;
+  });
+  afterAll(() => {
+    permits.stdin.end();
+  });
+  afterEach(async () => {
+    for (const pool of await Pool.list(at)) await pool.delete();
+    for (const info of await Sandbox.list(at)) await (await Sandbox.connect(info.id, at)).kill();
+    for (const snap of await Snapshot.list(at)) await snap.delete();
+  });
+
+  test("refused where the host does not permit it", async () => {
+    expect((await hostInfo()).allow_trusted).toBe(false);
+    const refused = await rejects(Sandbox.create({ isolation: "trusted" }), APIError);
+    expect([refused.status, refused.code]).toEqual([403, "not_permitted"]);
+    expect(refused.message).toContain("--allow-trusted");
+    expect(await Sandbox.list()).toEqual([]);
+    const pool = await rejects(Pool.create({ size: 1, isolation: "trusted" }), APIError);
+    expect([pool.status, pool.code]).toEqual([403, "not_permitted"]);
+    expect(await Pool.list()).toEqual([]);
+  });
+
+  test("a trusted sandbox where the host permits it", async () => {
+    expect((await hostInfo(at)).allow_trusted).toBe(true);
+    const sbx = await Sandbox.create({ ...at, isolation: "trusted" });
+    const plain = await Sandbox.create(at);
+    expect([(await sbx.info()).isolation, (await plain.info()).isolation]).toEqual(["trusted", "container"]);
+    expect((await (await Sandbox.connect(sbx.id, at)).info()).isolation).toBe("trusted");
+    expect(Object.fromEntries((await Sandbox.list(at)).map((s) => [s.id, s.isolation])))
+      .toEqual({ [sbx.id]: "trusted", [plain.id]: "container" });
+    expect((await sbx.run("echo in it")).stdout).toBe("in it\n");
+
+    // A snapshot says the level of the sandbox it was taken of, and a trusted sandbox can start
+    // from one of a trusted sandbox.
+    const snap = await sbx.snapshot();
+    const plainSnap = await plain.snapshot();
+    expect([snap.isolation, plainSnap.isolation]).toEqual(["trusted", "container"]);
+    const listed = Object.fromEntries((await Snapshot.list(at)).map((s) => [s.id, s.isolation]));
+    expect([listed[snap.id], listed[plainSnap.id]]).toEqual(["trusted", "container"]);
+    expect((await (await Sandbox.create({ ...at, snapshot: snap, isolation: "trusted" })).info()).isolation).toBe("trusted");
+
+    // A copy has the level of its original unless it is asked for another.
+    const [kept] = await sbx.fork();
+    const [contained] = await sbx.fork(1, { isolation: "container" });
+    expect([(await kept!.info()).isolation, (await contained!.info()).isolation]).toEqual(["trusted", "container"]);
+
+    // A pool keeps sandboxes of one level: a trusted pool is another pool than the default one.
+    const trustedPool = await (await Pool.create({ ...at, size: 1, isolation: "trusted" })).wait();
+    const defaultPool = await Pool.create({ ...at, size: 1 });
+    expect(trustedPool.id).not.toBe(defaultPool.id);
+    expect([trustedPool.isolation, defaultPool.isolation]).toEqual(["trusted", "container"]);
+  });
+
+  test("a daemon from before levels", async () => {
+    // Such a daemon refuses a field it does not know. Left out, the isolation is not sent; what
+    // that daemon does not say reads as empty.
+    const sandbox = (id: string) => ({
+      id, image: "python:3.12", state: "running", isolation: "container", cpus: 1, memory_mb: 512, network: true,
+      created_at: "2026-12-01T00:00:00Z",
+    });
+    const old = createHttpServer((req, res) => {
+      let raw = "";
+      req.on("data", (d) => (raw += d));
+      req.on("end", () => {
+        const body = raw ? JSON.parse(raw) : {};
+        const path = req.url ?? "";
+        const [status, out] =
+          "isolation" in body ? [400, { error: { code: "invalid_request", message: 'json: unknown field "isolation"' } }]
+          : path === "/v1/info" ? [200, { version: "0.4.1", isolation: "gvisor" }]
+          : path === "/v1/sandboxes" ? [200, sandbox("sbx_old")]
+          : path.endsWith("/fork") ? [200, { sandboxes: [sandbox("sbx_copy")] }]
+          : path.endsWith("/snapshot") ? [200, { id: "snap_old", sandbox_id: "sbx_old", image: "python:3.12", created_at: "2026-12-01T00:00:00Z" }]
+          : path === "/v1/pools" ? [201, { id: "pool_old", image: "python:3.12", size: 1, network: true, ready: 0 }]
+          : [404, { error: { code: "not_found", message: "nothing at " + path } }];
+        const text = JSON.stringify(out);
+        res.writeHead(status as number, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) });
+        res.end(text);
+      });
+    });
+    await new Promise<void>((ok) => old.listen(0, "127.0.0.1", ok));
+    try {
+      const there = { url: `http://127.0.0.1:${(old.address() as AddressInfo).port}` };
+      const sbx = await Sandbox.create(there);
+      expect((await sbx.fork()).map((c) => c.id)).toEqual(["sbx_copy"]);
+      expect((await sbx.snapshot()).isolation).toBe("");
+      expect((await Pool.create({ ...there, size: 1 })).isolation).toBe("");
+      expect((await hostInfo(there)).allow_trusted).toBe(false);
+    } finally {
+      old.closeAllConnections();
+      old.close();
+    }
+  });
+
+  test("a sandbox says why the daemon cannot bring it back", async () => {
+    // What a daemon started again without --allow-trusted says of a trusted sandbox that it made
+    // before: the sentence of the daemon, as it is.
+    const stuck = "sandbox sbx_left is a trusted sandbox, and no new container is made for it: this daemon does not permit trusted sandboxes.";
+    const raw = {
+      id: "sbx_left", image: "ubuntu:24.04", state: "suspended", isolation: "trusted", cpus: 1, memory_mb: 512,
+      network: true, created_at: "2026-12-01T00:00:00Z", stuck,
+    };
+    const daemon = createHttpServer((req, res) => {
+      const text = JSON.stringify(req.url === "/v1/sandboxes" ? { sandboxes: [raw] } : raw);
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) });
+      res.end(text);
+    });
+    await new Promise<void>((ok) => daemon.listen(0, "127.0.0.1", ok));
+    try {
+      const there = { url: `http://127.0.0.1:${(daemon.address() as AddressInfo).port}` };
+      expect((await (await Sandbox.connect("sbx_left", there)).info()).stuck).toBe(stuck);
+      expect((await Sandbox.list(there)).map((s) => s.stuck)).toEqual([stuck]);
+    } finally {
+      daemon.closeAllConnections();
+      daemon.close();
+    }
+    // A sandbox that the daemon can bring back says nothing.
+    const sbx = await Sandbox.create({ ...at, isolation: "trusted" });
+    expect((await sbx.info()).stuck).toBe("");
   });
 });
 

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound,  # noqa: E402
-                      BridgeCut, CloseNotConfirmed, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+                      BridgeCut, CloseNotConfirmed, Mount, Pool, Sandbox, SandboxInfo, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
@@ -46,9 +46,15 @@ TLS_SERVER = None
 TLS_URL = ""
 TLS_CERT = ""
 
+#: A third test server, started with --allow-trusted, so that a request can
+#: ask it for a trusted sandbox. It has the same key. Its daemon is in the
+#: container isolation mode: its levels are "container" and "trusted".
+TRUSTED_SERVER = None
+TRUSTED_URL = ""
+
 
 def setUpModule():
-    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT
+    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TRUSTED_SERVER, TRUSTED_URL
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -59,11 +65,14 @@ def setUpModule():
     TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", tls_key],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     TLS_URL = json.loads(TLS_SERVER.stdout.readline())["url"]
+    TRUSTED_SERVER = subprocess.Popen([binary, "--gpus", "0", "--allow-trusted"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    TRUSTED_URL = json.loads(TRUSTED_SERVER.stdout.readline())["url"]
 
 
 def tearDownModule():
     clients.close()
-    for server in (SERVER, TLS_SERVER):
+    for server in (SERVER, TLS_SERVER, TRUSTED_SERVER):
         server.stdin.close()
         server.wait(timeout=10)
         server.stdout.close()
@@ -90,14 +99,14 @@ class Base(unittest.TestCase):
         self.gpus, self.host_info = self.c.gpus, self.c.host_info
         self.addCleanup(self.remove_everything)
 
-    def remove_everything(self):
-        for pool in Pool.list():
+    def remove_everything(self, url=None):
+        for pool in Pool.list(url=url):
             pool.delete()
-        for info in Sandbox.list():
-            Sandbox.connect(info.id).kill()
-        for snap in Snapshot.list():
+        for info in Sandbox.list(url=url):
+            Sandbox.connect(info.id, url=url).kill()
+        for snap in Snapshot.list(url=url):
             snap.delete()
-        for volume in Volume.list():
+        for volume in Volume.list(url=url):
             volume.delete()
 
     def sandbox(self, *args, **kwargs):
@@ -785,6 +794,99 @@ class FakeDaemon:
             do_GET = do_POST = do_DELETE = answer
 
         return Handler
+
+
+class TestTrusted(Base):
+    """The trusted level: a plain container without gVisor, which a daemon
+    gives only when it was started with --allow-trusted."""
+
+    def test_refused_where_the_host_does_not_permit_it(self):
+        self.assertIs(self.host_info()["allow_trusted"], False)
+        with self.assertRaises(APIError) as raised:
+            self.sandbox(isolation="trusted")
+        self.assertEqual((raised.exception.status, raised.exception.code), (403, "not_permitted"))
+        self.assertIn("--allow-trusted", str(raised.exception))
+        self.assertEqual(self.Sandbox.list(), [])
+        # A pool of them is refused the same way, and none is made.
+        with self.assertRaises(APIError) as raised:
+            self.Pool.create(size=1, isolation="trusted")
+        self.assertEqual((raised.exception.status, raised.exception.code), (403, "not_permitted"))
+        self.assertEqual(self.Pool.list(), [])
+
+    def test_a_sandbox_says_why_the_daemon_cannot_bring_it_back(self):
+        # What a daemon started again without --allow-trusted says of a
+        # trusted sandbox that it made before: the sentence of the daemon,
+        # as it is.
+        stuck = ("sandbox sbx_left is a trusted sandbox, and no new container is made for it: "
+                 "this daemon does not permit trusted sandboxes.")
+        said = {"id": "sbx_left", "image": "ubuntu:24.04", "state": "suspended", "isolation": "trusted", "stuck": stuck}
+        self.assertEqual(SandboxInfo._from(said).stuck, stuck)
+        # Nothing to say: "", also from a daemon of an earlier build.
+        self.assertEqual(SandboxInfo._from({"id": "sbx_old"}).stuck, "")
+        url = TRUSTED_URL
+        self.addCleanup(self.remove_everything, url)
+        self.assertEqual(self.sandbox(isolation="trusted", url=url).info.stuck, "")
+
+    def test_a_trusted_sandbox_where_the_host_permits_it(self):
+        url = TRUSTED_URL
+        self.addCleanup(self.remove_everything, url)
+        self.assertIs(self.host_info(url=url)["allow_trusted"], True)
+        sbx = self.sandbox(isolation="trusted", url=url)
+        plain = self.sandbox(url=url)
+        self.assertEqual((sbx.info.isolation, plain.info.isolation), ("trusted", "container"))
+        self.assertEqual(self.Sandbox.connect(sbx.id, url=url).info.isolation, "trusted")
+        self.assertEqual({s.id: s.isolation for s in self.Sandbox.list(url=url)},
+                         {sbx.id: "trusted", plain.id: "container"})
+        self.assertEqual(sbx.run("echo in it").stdout, "in it\n")
+
+        # A snapshot says the level of the sandbox it was taken of, and a
+        # trusted sandbox can start from one of a trusted sandbox.
+        snap, plain_snap = sbx.snapshot(), plain.snapshot()
+        self.assertEqual((snap.isolation, plain_snap.isolation), ("trusted", "container"))
+        listed = {s.id: s.isolation for s in self.Snapshot.list(url=url)}
+        self.assertEqual((listed[snap.id], listed[plain_snap.id]), ("trusted", "container"))
+        self.assertEqual(self.sandbox(snapshot=snap, isolation="trusted", url=url).info.isolation, "trusted")
+
+        # A copy has the level of its original unless it is asked for another.
+        kept, = sbx.fork()
+        contained, = sbx.fork(isolation="container")
+        self.assertEqual((kept.info.isolation, contained.info.isolation), ("trusted", "container"))
+
+        # A pool keeps sandboxes of one level: another level is another pool.
+        trusted = self.Pool.create(size=1, isolation="trusted", url=url)
+        other = self.Pool.create(size=1, url=url)
+        self.assertNotEqual(trusted.id, other.id)
+        self.assertEqual((trusted.isolation, other.isolation), ("trusted", "container"))
+        self.assertEqual(trusted.wait(10).isolation, "trusted")
+        self.assertEqual({p.id: p.isolation for p in self.Pool.list(url=url)},
+                         {trusted.id: "trusted", other.id: "container"})
+
+    def test_a_daemon_from_before_levels(self):
+        """Such a daemon refuses a field it does not know. Left out, the
+        isolation is not sent; what that daemon does not say reads as empty."""
+        def answer(method, path, body):
+            if body and "isolation" in body:
+                return 400, an_error("invalid_request", 'json: unknown field "isolation"')
+            if path == "/v1/info":
+                return 200, {"version": "0.4.1", "isolation": "gvisor"}
+            if path == "/v1/sandboxes":
+                return 200, a_sandbox("sbx_old")
+            if path.endswith("/fork"):
+                return 200, {"sandboxes": [a_sandbox("sbx_copy")]}
+            if path.endswith("/snapshot"):
+                return 200, {"id": "snap_old", "sandbox_id": "sbx_old", "image": "python:3.12",
+                             "created_at": "2026-12-01T00:00:00Z"}
+            if path == "/v1/pools":
+                return 200, {"id": "pool_old", "image": "python:3.12", "size": 1, "cpus": 1, "memory_mb": 512,
+                             "network": True, "created_at": "2026-12-01T00:00:00Z"}
+            return 404, an_error("not_found", "nothing at " + path)
+        old = FakeDaemon(self, answer)
+        at = dict(url=old.url, api_key=SOME_KEY)
+        sbx = self.sandbox(**at)
+        self.assertEqual([c.id for c in sbx.fork()], ["sbx_copy"])
+        self.assertEqual(sbx.snapshot().isolation, "")
+        self.assertEqual(self.Pool.create(size=1, **at).isolation, "")
+        self.assertIs(self.host_info(**at)["allow_trusted"], False)
 
 
 class FromStep:
@@ -2262,14 +2364,17 @@ class TestToolkitKeepsToItsOwn(Base):
 
 
 class TestToolkitOnADaemonOf041(unittest.TestCase):
-    """A daemon of 0.4.1, whose tools refuse metadata: the test server with
-    --like-0.4.1 answers as that release did."""
+    """A daemon of 0.4.1, whose tools refuse metadata and which has no
+    trusted level: the test server with --like-0.4.1 answers as that release
+    did. Behind it the daemon permits trusted sandboxes, so a refusal of the
+    level is that of 0.4.1."""
 
     @classmethod
     def setUpClass(cls):
         binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
             os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
-        cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1", "--allow-trusted"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         hello = json.loads(cls.server.stdout.readline())
         cls.url, cls.key, cls.dir = hello["url"], hello["key"], hello["dir"]
 
@@ -2313,6 +2418,24 @@ class TestToolkitOnADaemonOf041(unittest.TestCase):
         self.assertEqual(Sandbox.list(url=self.url, api_key=self.key), [])
         for s in Snapshot.list(url=self.url, api_key=self.key):
             s.delete()
+
+    def test_a_trusted_sandbox_is_refused_there(self):
+        # A clear refusal, in the words of 0.4.1, and no sandbox of another
+        # level in place of the one asked for.
+        at = {"url": self.url, "api_key": self.key}
+        for ask in (lambda: Sandbox.create(isolation="trusted", **at),
+                    lambda: Pool.create(size=1, isolation="trusted", **at)):
+            with self.assertRaises(APIError) as raised:
+                ask()
+            self.assertEqual((raised.exception.status, raised.exception.code), (400, "invalid_request"))
+            self.assertIn('unknown field "isolation"', str(raised.exception))
+        r = self.kit(session="agent-2").run_tool("sandbox_create", {"isolation": "trusted"})
+        self.assertEqual((r.is_error, r.code), (True, "invalid_request"))
+        self.assertIn('unknown field "isolation"', r.text)
+        self.assertEqual(Sandbox.list(**at), [])
+        self.assertEqual(Pool.list(**at), [])
+        # The daemon does not say; the SDK says that it does not permit it.
+        self.assertIs(boxfork.host_info(**at)["allow_trusted"], False)
 
 
 class TestToolkitOnADaemonOfThisBuild(Base):
@@ -3494,7 +3617,7 @@ class TestTransport(Base):
 
 
 #: The classes that run against both clients.
-CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestRunSteps, TestTheKeyGoesNowhereElse,
+CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTrusted, TestRunSteps, TestTheKeyGoesNowhereElse,
             TestBytesAndModes, TestPorts, TestTransport]
 for _cls in CONTRACT:
     globals()[_cls.__name__ + "Async"] = type(_cls.__name__ + "Async", (_cls,), {"client": "async"})

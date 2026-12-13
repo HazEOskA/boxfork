@@ -78,9 +78,13 @@ func (s *Server) toolCreate(w http.ResponseWriter, r *http.Request, path string,
 		s.fail(w, r, err)
 		return
 	}
+	var asked struct {
+		Isolation string `json:"isolation"`
+	}
+	json.Unmarshal(args, &asked)
 	cluster, ans, err := s.tryEach(r.Context(), order, path, args, func(a answer) bool {
 		res := result(a)
-		return a.status == http.StatusOK && res.IsError && res.Code == "gpu_unavailable"
+		return a.status == http.StatusOK && res.IsError && (res.Code == "gpu_unavailable" || levelRefused(asked.Isolation != "", res.Code))
 	})
 	if err != nil {
 		s.fail(w, r, err)

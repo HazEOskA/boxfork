@@ -608,8 +608,8 @@ class Pool(PoolFields):
         pool = Pool.create("python:3.12", size=8).wait()
         sbx = Sandbox.create("python:3.12")      # already running
 
-    "That kind" is the image or snapshot together with ``cpus``,
-    ``memory_mb`` and ``network``. A request with a GPU, with ``env`` or with
+    "That kind" is the image or snapshot together with ``isolation``,
+    ``cpus``, ``memory_mb`` and ``network``. A request with a GPU, with ``env`` or with
     ``volumes`` is never served from a pool: it is started the ordinary way.
     When the pool is empty a request is started the ordinary way too, so a
     pool never makes a create fail.
@@ -623,16 +623,19 @@ class Pool(PoolFields):
 
     @classmethod
     def create(cls, image: Optional[str] = None, *, size: int, snapshot: Union[None, str, Snapshot] = None,
+               isolation: Optional[str] = None,
                cpus: Optional[float] = None, memory_mb: Optional[int] = None, network: bool = True,
                placement: Optional[Mapping[str, str]] = None,
                url: Optional[str] = None, api_key: Optional[str] = None) -> "Pool":
         """Keep ``size`` sandboxes ready, of an image or a snapshot.
 
         It returns at once; the sandboxes are started in the background
-        (:meth:`wait` waits for them). Left out, ``image``, ``cpus`` and
-        ``memory_mb`` are the host's defaults, exactly as for
+        (:meth:`wait` waits for them). Left out, ``image``, ``isolation``,
+        ``cpus`` and ``memory_mb`` are the host's defaults, exactly as for
         ``Sandbox.create``, so that a pool made with no arguments serves a
-        create made with none.
+        create made with none. ``isolation="trusted"`` keeps trusted
+        sandboxes ready, which the host refuses as :meth:`Sandbox.create`
+        does.
 
         Asking again for a pool of the same kind does not make a second one:
         it changes the size of the first. Through a control service that is
@@ -640,8 +643,8 @@ class Pool(PoolFields):
         :meth:`Sandbox.create`) picks it.
         """
         conn = Connection(url, api_key)
-        req = _api.create_pool(image=image, size=size, snapshot=snapshot, cpus=cpus, memory_mb=memory_mb,
-                               network=network, placement=placement)
+        req = _api.create_pool(image=image, size=size, snapshot=snapshot, isolation=isolation, cpus=cpus,
+                               memory_mb=memory_mb, network=network, placement=placement)
         return cls._from(conn.send(req), conn)
 
     @classmethod
@@ -697,6 +700,7 @@ class Sandbox:
 
     @classmethod
     def create(cls, image: Optional[str] = None, *, snapshot: Union[None, str, Snapshot] = None,
+               isolation: Optional[str] = None,
                gpu: int = 0, cpus: Optional[float] = None, memory_mb: Optional[int] = None,
                timeout: Optional[float] = None, env: Optional[Mapping[str, str]] = None,
                metadata: Optional[Mapping[str, str]] = None, network: bool = True,
@@ -712,6 +716,16 @@ class Sandbox:
         not free. ``timeout`` is its lifetime in seconds: left out, the
         host's default; 0, it never expires. ``network=False`` cuts it off
         from the network.
+
+        ``isolation`` left out gives the host's own isolation: gVisor on a
+        host that has it. ``"trusted"`` starts a plain container without
+        gVisor instead, for your own code only: the code in it talks to the
+        kernel of the host directly, and a defect in that kernel lets it take
+        over the machine. The host refuses it with :class:`APIError` whose
+        ``code`` is ``"not_permitted"`` (status 403) unless its daemon was
+        started with ``--allow-trusted``. A trusted sandbox starts from an
+        image, or from a snapshot of a trusted sandbox. ``"gvisor"`` asks
+        for gVisor, and a host without it refuses that.
 
         ``suspend_after`` is how many seconds the sandbox may sit idle, with
         no command or file operation and nothing left running in it, before
@@ -732,8 +746,8 @@ class Sandbox:
         :class:`APIError` with the code ``"no_cluster"``. A single host
         ignores it.
         """
-        req = _api.create_sandbox(image=image, snapshot=snapshot, gpu=gpu, cpus=cpus, memory_mb=memory_mb,
-                                  timeout=timeout, env=env, metadata=metadata, network=network,
+        req = _api.create_sandbox(image=image, snapshot=snapshot, isolation=isolation, gpu=gpu, cpus=cpus,
+                                  memory_mb=memory_mb, timeout=timeout, env=env, metadata=metadata, network=network,
                                   suspend_after=suspend_after, volumes=volumes, placement=placement)
         conn = Connection(url, api_key)
         return cls(SandboxInfo._from(conn.send(req)), conn)
@@ -769,15 +783,21 @@ class Sandbox:
         return Snapshot._from(self._conn.send(_api.snapshot(self.id, metadata)), self._conn)
 
     def fork(self, count: int = 1, *, gpu: Optional[int] = None, timeout: Optional[float] = None,
-             metadata: Optional[Mapping[str, str]] = None) -> List["Sandbox"]:
+             metadata: Optional[Mapping[str, str]] = None, isolation: Optional[str] = None) -> List["Sandbox"]:
         """Make copies of the sandbox, each a new sandbox with the same files.
 
         The copies have none of its running processes, and a change in one
         does not reach the others. ``gpu`` left out gives each copy as many
         GPUs as this sandbox has, each its own; ``gpu=0`` makes copies
         without one. It is all or nothing: if a copy cannot be made, none is.
+
+        ``isolation`` left out gives each copy the isolation of this
+        sandbox: a copy of a trusted sandbox is trusted, and the host refuses
+        it as :meth:`create` does. ``"gvisor"`` makes copies under gVisor,
+        also of a trusted sandbox. A copy of a sandbox under gVisor cannot be
+        ``"trusted"``.
         """
-        d = self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata))
+        d = self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata, isolation))
         return [Sandbox(info, self._conn) for info in _api.forked(d)]
 
     def reset(self, snapshot: Union[str, Snapshot], *, env: Optional[Mapping[str, str]] = None) -> None:
@@ -849,13 +869,15 @@ def gpus(*, url: Optional[str] = None, api_key: Optional[str] = None) -> List[GP
 
 def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
     """What the daemon runs on: version, isolation, engine, GPU count, whether snapshots work,
-    whether sandboxes are kept apart from each other (``network_isolated``) and from the
-    cloud's metadata service (``metadata_blocked``), the name servers a new sandbox gets
+    whether a request can ask for a trusted sandbox, a plain container without gVisor
+    (``allow_trusted``: the daemon was started with ``--allow-trusted``; False from a daemon
+    that does not say), whether sandboxes are kept apart from each other (``network_isolated``)
+    and from the cloud's metadata service (``metadata_blocked``), the name servers a new sandbox gets
     (``name_servers``, ``name_servers_from``), and in the process isolation mode what the
     kernel holds a sandbox to, as the daemon measured it at its start (``kernel``: its
     ``release``, its ``landlock_abi``, ``ports``, where ports is false ``ports_why``, and ``ports_from`` and ``ports_to``, the
     window each sandbox's range of ports comes from)."""
-    return Connection(url, api_key).send(_api.INFO)
+    return _api.host_info(Connection(url, api_key).send(_api.INFO))
 
 
 def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,

@@ -88,6 +88,8 @@ The snapshot can be a snapshot of a different sandbox. The reset uses the files 
 | The engine does not remove the old container and does not stop it | 500 with `internal`. The sandbox is in the new container. The message says that processes of the old container can still run until the daemon removes it. |
 | A download whose data started to arrive | The status 200 came before the reset. The daemon closes the connection before `Content-Length` bytes arrive. The SDKs raise `BoxforkError` with "cut short". |
 | The sandbox is paused | 409 with `sandbox_paused`. Resume it first. |
+| The sandbox is trusted, and the daemon runs without `--allow-trusted` now | 403 with `not_permitted`. `containerRefused` refuses it before the reset starts, and the sandbox keeps its container. |
+| The sandbox is trusted, and the snapshot is not a snapshot of a trusted sandbox | 400 with `invalid_request`. `startsFrom` refuses it, and the sandbox stays as it was. |
 | The engine has no reset (Kubernetes) | 501 with `unsupported`. |
 
 A cut lease never gives success. `lease.attach` wraps the output and the input of the stream. After the cut, each read and each write gives `ErrReset`.
@@ -118,7 +120,7 @@ A pool of the snapshot can have a container ready. `resetFromPool` takes it when
 
 - The request has no `env`. A container of a pool has no environment variables of its own.
 - The sandbox has no GPU and asks for none. A container of a pool has no GPU.
-- A pool for the snapshot has the same `cpus`, `memory_mb` and `network` as the sandbox.
+- A pool for the snapshot has the same `cpus`, `memory_mb`, `network` and isolation as the sandbox.
 - A waiting sandbox of that pool has the same volumes as the sandbox.
 
 The reset takes only the container. The sandbox keeps its own settings, and the waiting sandbox goes away. The pool then starts a new one.

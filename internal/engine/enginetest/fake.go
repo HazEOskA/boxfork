@@ -7,6 +7,8 @@ package enginetest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"maps"
@@ -67,6 +69,11 @@ type Fake struct {
 	// OnCommit, when set, is called with the container id in the middle of
 	// each commit, while the container is frozen as the real engine has it.
 	OnCommit func(id string)
+	// NoTrustedWhy, when set, is what NoTrusted says: an engine with no
+	// trusted level.
+	NoTrustedWhy string
+	// OnCreate, when set, is told the spec of each container made.
+	OnCreate func(spec engine.CreateSpec)
 	// OnRemove, when set, is called with the id before each removal.
 	OnRemove func(id string)
 	// ExecHook, when it returns a stream, stands in for the helper.
@@ -105,6 +112,8 @@ type Fake struct {
 	Procs func(id string) (int, error)
 
 	execs atomic.Int64
+	// commitCalls counts the calls of Commit, those that failed too.
+	commitCalls atomic.Int64
 	// OpenNetwork makes the sandbox network one whose containers can reach
 	// each other, as on an engine that drops the setting against it.
 	OpenNetwork bool
@@ -246,17 +255,43 @@ func (f *Fake) EnsureImage(_ context.Context, ref string) (engine.Image, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Pulled = append(f.Pulled, ref)
-	img, ok := f.images[ref]
+	img, ok := f.find(ref)
 	if !ok {
 		return engine.Image{}, fmt.Errorf("pulling %s: %w", ref, engine.ErrNotFound)
 	}
 	return img, nil
 }
 
+// find looks an image up as Docker does: by its name, by its id with or
+// without "sha256:", by the start of its id, or by name@sha256:<id>. The
+// caller holds f.mu.
+func (f *Fake) find(ref string) (engine.Image, bool) {
+	if img, ok := f.images[ref]; ok {
+		return img, true
+	}
+	if _, digest, ok := strings.Cut(ref, "@"); ok {
+		ref = digest
+	}
+	hex := strings.TrimPrefix(ref, "sha256:")
+	if hex == "" || strings.Trim(hex, "0123456789abcdef") != "" {
+		return engine.Image{}, false
+	}
+	var found []engine.Image
+	for _, img := range f.images {
+		if id := strings.TrimPrefix(img.ID, "sha256:"); strings.HasPrefix(id, hex) && !slices.ContainsFunc(found, func(o engine.Image) bool { return o.ID == img.ID }) {
+			found = append(found, img)
+		}
+	}
+	if len(found) != 1 {
+		return engine.Image{}, false
+	}
+	return found[0], true
+}
+
 func (f *Fake) LocalImage(_ context.Context, ref string) (engine.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	img, ok := f.images[ref]
+	img, ok := f.find(ref)
 	if !ok {
 		return engine.Image{}, fmt.Errorf("no such image %s: %w", ref, engine.ErrNotFound)
 	}
@@ -314,6 +349,9 @@ func (f *Fake) NetworkSubnets(_ context.Context, name string) ([]string, error) 
 }
 
 func (f *Fake) Create(_ context.Context, spec engine.CreateSpec) (string, error) {
+	if hook := f.OnCreate; hook != nil {
+		hook(spec)
+	}
 	if err := f.fail("Create"); err != nil {
 		return "", err
 	}
@@ -494,6 +532,7 @@ func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error)
 }
 
 func (f *Fake) Commit(_ context.Context, id, ref string) error {
+	f.commitCalls.Add(1)
 	if err := f.fail("Commit"); err != nil {
 		return err
 	}
@@ -515,9 +554,29 @@ func (f *Fake) Commit(_ context.Context, id, ref string) error {
 	f.commits[ref] = c.ID
 	// What is saved is the image the container came from and one layer more.
 	from := f.images[c.Spec.Image]
-	f.images[ref] = engine.Image{ID: "sha256:" + ref, Arch: "arm64", OS: "linux", Volumes: from.Volumes, Layers: from.Layers + 1}
+	sum := sha256.Sum256([]byte(ref))
+	f.images[ref] = engine.Image{ID: "sha256:" + hex.EncodeToString(sum[:]), Arch: "arm64", OS: "linux", Volumes: from.Volumes, Layers: from.Layers + 1, Labels: maps.Clone(c.Spec.Labels)}
 	if f.Lose["Commit"] {
 		return errLost
+	}
+	return nil
+}
+
+// Tag gives an image a second name, as Docker does: the same image, which
+// stays while either name does.
+func (f *Fake) Tag(_ context.Context, ref, newRef string) error {
+	if err := f.fail("Tag"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	img, ok := f.find(ref)
+	if !ok {
+		return fmt.Errorf("no such image %s: %w", ref, engine.ErrNotFound)
+	}
+	f.images[newRef] = img
+	if c, ok := f.commits[ref]; ok {
+		f.commits[newRef] = c
 	}
 	return nil
 }
@@ -608,6 +667,13 @@ func (c closer) Close() error { return c() }
 // Execs is how many times something was asked to run in a container,
 // whether or not it could.
 func (f *Fake) Execs() int { return int(f.execs.Load()) }
+
+// NoTrusted says why the engine has no trusted level, if a test says so.
+func (f *Fake) NoTrusted() string { return f.NoTrustedWhy }
+
+// Commits returns how many times Commit was called: how many times the
+// daemon began to save the files of a container.
+func (f *Fake) Commits() int { return int(f.commitCalls.Load()) }
 
 func errNotRunning(id string) error { return fmt.Errorf("container %s is not running", id) }
 func errPaused(id string) error     { return fmt.Errorf("container %s is paused", id) }

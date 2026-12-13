@@ -25,6 +25,27 @@ func TestTheAPIOnKubernetesRefusesAReset(t *testing.T) {
 	}
 }
 
+// The API service on Kubernetes has no trusted level: it refuses one as
+// unsupported, with the reason, and not as a level that a flag would
+// permit. The engine says so, so no setting of the service can forget it.
+func TestTheAPIOnKubernetesHasNoTrustedLevel(t *testing.T) {
+	ts := apiOnKubernetes(t)
+	resp, raw, body := post(t, ts, "/v1/sandboxes", `{"isolation": "trusted"}`)
+	if resp.StatusCode != http.StatusNotImplemented || body.Error.Code != "unsupported" || !strings.Contains(body.Error.Message, "Kubernetes") {
+		t.Fatalf("a trusted sandbox on Kubernetes gave %d %s", resp.StatusCode, raw)
+	}
+}
+
+// A snapshot here is a SandboxSnapshot with an image in a registry, and the
+// engine makes no second name for one. It says so as unsupported, and the
+// daemon then wakes a suspended sandbox for its snapshot, as before.
+func TestTheEngineOfKubernetesGivesNoSecondNameToSavedFiles(t *testing.T) {
+	b := newBed(t, nil)
+	if err := b.e.Tag(ctx, "boxfork-snapshot:disk", "boxfork-snapshot:copy"); !errors.Is(err, engine.ErrUnsupported) {
+		t.Fatalf("a second name on Kubernetes: %v", err)
+	}
+}
+
 // A sandbox on Kubernetes has no interactive terminal. The engine says so,
 // in words for the client, with an error the API answers as "unsupported".
 func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {

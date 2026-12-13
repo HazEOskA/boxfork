@@ -134,6 +134,7 @@ This command creates a sandbox and prints its identifier. It accepts no argument
 |---|---|---|
 | `--image <image>` | The default image of the daemon | The image to start from. |
 | `--snapshot <id>` | none | A snapshot to start from. Do not give `--image` with it. |
+| `--isolation <level>` | The isolation of the daemon | `trusted` for a trusted sandbox: a plain container without gVisor, for your own code only. The daemon refuses it unless it runs with `--allow-trusted`. `gvisor` gives the default on a daemon with gVisor. See [Trusted sandboxes](#trusted-sandboxes). |
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
 | `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
 | `--memory-mb <n>` | The default of the daemon | Memory in MiB. |
@@ -164,6 +165,25 @@ sbx_t2x7c4mq6va5k3zn
 
 With `--json`, the command prints the sandbox object.
 
+#### Trusted sandboxes
+
+**Caution:** A trusted sandbox has no gVisor, and the kernel of the machine is open to the code in it. Run only your own code in it.
+The page [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
+
+```sh
+$ boxfork create --isolation trusted
+sbx_t2x7c4mq6va5k3zn
+```
+
+The daemon refuses the level unless its administrator started it with `--allow-trusted`.
+The command then exits with status 1, and the error output has the message of the daemon, which names the flag:
+
+```
+boxfork: this daemon does not permit trusted sandboxes. A trusted sandbox runs without gVisor, and the kernel of the host is open to the code in it. The administrator of the daemon permits them by starting it with --allow-trusted
+```
+
+A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox. `boxfork info` shows if the daemon permits the level.
+
 ### `boxfork ls`
 
 ```
@@ -177,15 +197,17 @@ This command lists the sandboxes, the oldest first.
 | `ID` | The identifier of the sandbox. |
 | `IMAGE` | The image. |
 | `STATE` | `running`, `paused` or `suspended`. |
+| `ISOLATION` | `gvisor`, `container` or `process`, as the daemon gives it. `trusted` for a trusted sandbox, which runs without gVisor. `-` from a daemon of an earlier build. |
 | `GPUS` | The number of GPUs and the name of the first one, for example `1 x NVIDIA A100-SXM4-40GB`. `-` for none. |
 | `EXPIRES` | The time that is left, for example `in 4m12s`. `never` for a sandbox without a timeout. `paused` for a paused sandbox. `now` when the time is at its end. |
 | `WORKDIR` | The directory where a command starts when it names none: the working directory of the image. `-` from a daemon of an earlier build. |
 
 ```sh
 $ boxfork ls
-ID                    IMAGE         STATE    GPUS  EXPIRES    WORKDIR
-sbx_k3v7q2mzj5xw4n6a  python:3.12   running  -     in 28m41s  /
-sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   -     paused     /
+ID                    IMAGE         STATE    ISOLATION  GPUS  EXPIRES    WORKDIR
+sbx_k3v7q2mzj5xw4n6a  python:3.12   running  gvisor     -     in 28m41s  /
+sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   gvisor     -     paused     /
+sbx_t2x7c4mq6va5k3zn  ubuntu:24.04  running  trusted    -     in 4m10s   /
 ```
 
 On a daemon with `--isolation process`, `WORKDIR` is the folder of the sandbox.
@@ -193,6 +215,19 @@ That folder and the writable volumes are the only places where a sandbox writes 
 The folder changes at a reset and at a wake from a suspension.
 
 The list does not show the waiting sandboxes of a pool.
+
+If the daemon cannot bring a sandbox back, a line follows the table on the error output: the ID, a colon and the reason.
+The table on the standard output stays the same, for a program that reads it.
+An example is a trusted sandbox after the daemon starts without `--allow-trusted`:
+
+```sh
+$ boxfork ls
+ID                    IMAGE         STATE      ISOLATION  GPUS  EXPIRES    WORKDIR
+sbx_t2x7c4mq6va5k3zn  ubuntu:24.04  suspended  trusted    -     in 4m10s   /
+sbx_t2x7c4mq6va5k3zn: sandbox sbx_t2x7c4mq6va5k3zn is a trusted sandbox, and no new container is made for it: this daemon does not permit trusted sandboxes. ...
+```
+
+`boxfork ls --json` gives the reason in the field `stuck`.
 
 ### `boxfork kill`
 
@@ -907,12 +942,13 @@ This command lists the snapshots, the oldest first.
 | `ID` | The identifier of the snapshot. |
 | `FROM` | The sandbox that the snapshot came from. |
 | `IMAGE` | The image of that sandbox. |
+| `ISOLATION` | The isolation of that sandbox. Only a snapshot with `trusted` can start a trusted sandbox. `-` for a snapshot that a daemon of an earlier build took. |
 | `CREATED` | The time of creation, in the time zone of your machine. |
 
 ```sh
 $ boxfork snapshots
-ID                     FROM                  IMAGE        CREATED
-snap_p4c6w2yzr7mq3b5d  sbx_k3v7q2mzj5xw4n6a  python:3.12  2026-12-05 10:18
+ID                     FROM                  IMAGE        ISOLATION  CREATED
+snap_p4c6w2yzr7mq3b5d  sbx_k3v7q2mzj5xw4n6a  python:3.12  gvisor     2026-12-05 10:18
 ```
 
 ### `boxfork rmsnapshot`
@@ -945,6 +981,7 @@ The forks have the files of the original sandbox. They have none of its processe
 | `--count <n>` | 1 | The same as `-n`. |
 | `--gpu <n>` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` makes forks without GPUs. |
 | `--timeout <duration>` | The default timeout of the daemon | The life of each fork. |
+| `--isolation <level>` | The isolation of the original sandbox | `gvisor` gives forks under gVisor, also of a trusted sandbox. `trusted` works only for a trusted original, and only on a daemon with `--allow-trusted`. |
 
 ```sh
 $ boxfork fork --count 3 sbx_k3v7q2mzj5xw4n6a
@@ -1045,12 +1082,13 @@ boxfork pool [flags]
 ```
 
 This command creates a pool and prints its identifier. The daemon then keeps `--size` sandboxes started.
-If a pool with the same image or snapshot, CPU cores, memory and network exists, the command changes its size.
+If a pool with the same image or snapshot, isolation, CPU cores, memory and network exists, the command changes its size.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--image <image>` | The default image of the daemon | The image of the sandboxes. |
 | `--snapshot <id>` | none | A snapshot to start from. Do not give `--image` with it. |
+| `--isolation <level>` | The isolation of the daemon | `trusted` for a pool of trusted sandboxes, on a daemon with `--allow-trusted`. `boxfork create --isolation trusted` then gets a sandbox from that pool. A create of a different isolation never does. |
 | `--size <n>` | 0 | The number of sandboxes to keep. You must give a number of 1 or more. |
 | `--cpus <n>` | The default of the daemon | CPU cores of each sandbox. |
 | `--memory-mb <n>` | The default of the daemon | Memory of each sandbox in MiB. |
@@ -1079,6 +1117,7 @@ This command lists the pools, the oldest first.
 |---|---|
 | `ID` | The identifier of the pool. |
 | `FROM` | The image or the snapshot of the sandboxes. |
+| `ISOLATION` | The isolation of the sandboxes: the isolation of the daemon, or `trusted`. `-` from a daemon of an earlier build. |
 | `CPUS` | CPU cores of each sandbox. |
 | `MEMORY` | Memory of each sandbox. |
 | `NETWORK` | `yes` or `no`. |
@@ -1087,8 +1126,8 @@ This command lists the pools, the oldest first.
 
 ```sh
 $ boxfork pools
-ID                     FROM         CPUS  MEMORY    NETWORK  READY  PROBLEM
-pool_h5n2x7tva3kq6m4c  python:3.12  2     1024 MiB  yes      8/8    -
+ID                     FROM         ISOLATION  CPUS  MEMORY    NETWORK  READY  PROBLEM
+pool_h5n2x7tva3kq6m4c  python:3.12  gvisor     2     1024 MiB  yes      8/8    -
 ```
 
 ### `boxfork rmpool`
@@ -1152,6 +1191,7 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | `daemon` | The address and the version of the daemon. |
 | `engine` | The type and the version of the engine. With the isolation `process` it is `process` and the release of the kernel. |
 | `isolation` | `gvisor`, `container` or `process`. |
+| `trusted sandboxes, without gVisor` | `permitted (--allow-trusted)` if a request can ask for a trusted sandbox. `not permitted` if not, also from a daemon of an earlier build. |
 | `kernel` | The release of the kernel and its Landlock ABI. The line is there only with the isolation `process`. |
 | `sandboxes held to their own ports` | `yes` if the kernel holds each sandbox to its own range of TCP ports. The line is there only with the isolation `process`. |
 | `ports of sandboxes` | The window that the range of each sandbox comes from, below the ports that the kernel picks for itself. The line is there only with the isolation `process`. |
@@ -1168,14 +1208,16 @@ $ boxfork info
 daemon                                          http://127.0.0.1:7070 (version 0.1.0)
 engine                                          docker 29.1.0
 isolation                                       gvisor
+trusted sandboxes, without gVisor               not permitted
 sandboxes kept apart on the network             yes
 sandboxes kept from the cloud metadata service  yes
+name servers for sandboxes                      168.63.129.16 (from /run/systemd/resolve/resolv.conf)
 snapshot and fork                               yes
 GPUs                                            0
 sandboxes                                       2
 ```
 
-On a daemon with `--isolation process`, the output has two more lines:
+On a daemon with `--isolation process`, the output has three more lines:
 
 ```sh
 $ boxfork info
@@ -1183,6 +1225,7 @@ $ boxfork info
 daemon                                          http://127.0.0.1:7070 (version 0.4.1)
 engine                                          process 7.1.8
 isolation                                       process
+trusted sandboxes, without gVisor               not permitted
 kernel                                          7.1.8 (Landlock ABI 9)
 sandboxes held to their own ports               yes
 ports of sandboxes                              10000 to 32767
@@ -1238,8 +1281,11 @@ This command starts the daemon. It accepts flags only.
 [configuration.md](configuration.md) gives each flag, the data directory and the service files.
 
 `--isolation process` makes no container: each sandbox is a folder and a Linux user of its own.
-With that mode the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require` and `--gpu-check require`, each with a message that says why.
+With that mode the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--allow-trusted`, `--block-metadata require` and `--gpu-check require`, each with a message that says why.
 The mode is for your own code; [configuration.md](configuration.md#the-process-mode) gives it in full.
+
+`--allow-trusted` permits a request to ask for a trusted sandbox, a plain container without gVisor. It is off by default.
+[configuration.md](configuration.md#trusted-sandboxes) gives the flag, and the caution that comes with it.
 
 ## Limits
 

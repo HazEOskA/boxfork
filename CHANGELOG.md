@@ -27,6 +27,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 - The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
   Its tool kit refuses a negative `gpu` at the start.
 - [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
+- A trusted isolation level for one sandbox: a plain container without gVisor and without Linux capabilities, for your own code only ([#16](https://github.com/mvplab-ai/boxfork/issues/16)).
+  A create, a fork and a pool ask for it with the field `isolation`, the CLI flag `--isolation trusted` and the SDK parameter `isolation="trusted"`.
+  The daemon refuses it with 403 and the new code `not_permitted` unless the administrator starts it with `--allow-trusted`. The flag is off by default.
+- A model can ask for a trusted sandbox through the argument `isolation` of `sandbox_create`, where the daemon permits it.
+  The code of that model then runs without gVisor. [docs/security.md](docs/security.md#the-trusted-level-of-one-sandbox) gives what the level does not protect.
+- A daemon of 0.4.1 or earlier has no trusted level. It refuses a request of this client for one with 400 `invalid_request`, `unknown field "isolation"`, and makes no sandbox of a different level.
+- A trusted sandbox starts only from an image or from a snapshot of a trusted sandbox. Each snapshot and each pool reports its `isolation`.
+  After a restart without the flag, the trusted sandboxes that exist stay, and the daemon makes no new container without gVisor for them.
+- `GET /v1/info` has `allow_trusted`. `boxfork info` has a line for it, and `boxfork ls`, `boxfork snapshots` and `boxfork pools` have a column `ISOLATION`.
+- A sandbox has the field `stuck` when the daemon cannot bring it back, with the reason and what to do. An example is a trusted sandbox after a start without `--allow-trusted`.
+  `boxfork ls` gives the reason under the table, and the SDKs give it as `stuck`. The line of the sandbox in the tool kit ends with it.
 
 ### Changed
 
@@ -51,6 +62,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   a create or fork. A failed reset keeps the sandbox as it was; a failed wake
   leaves it suspended with its files. `run_steps` gives the error to its caller
   instead of treating the sandbox as ended (pull request [#165](https://github.com/mvplab-ai/boxfork/pull/165)).
+- A snapshot or a fork of a suspended sandbox does not wake it. The snapshot gets the files that the daemon saved at the suspension, and the sandbox stays suspended.
+  Thus it needs no container and no GPU. It works also for a sandbox that cannot wake, for example a trusted sandbox on a daemon without `--allow-trusted`.
+  On Kubernetes, the daemon wakes the sandbox first, as before.
 - Under Bun, or Node with `NODE_USE_ENV_PROXY=1`, the TypeScript SDK still sends nothing to a local daemon when a proxy is set.
   Its error now gives the line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1` ([#64](https://github.com/mvplab-ai/boxfork/issues/64)).
 
@@ -70,6 +84,18 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The async Python client over HTTPS also raises `CloseNotConfirmed` when the program sends while `close()` waits.
   Under Bun over HTTPS, `close()` cannot know that the bytes arrived, so it throws `CloseNotConfirmed` unless the program closed its side first.
   At the end of a Python `with` block that raised, the error of the block goes out, and no error of the close hides it.
+
+### Security
+
+- A sandbox keeps its isolation ([#169](https://github.com/mvplab-ai/boxfork/issues/169)). Before, a daemon that started again with `--isolation container` reset or woke a sandbox under gVisor in a plain container.
+  That sandbox still reported `gvisor`. Now the daemon gives a sandbox no container of another isolation, in the two directions.
+  A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
+- The files of a snapshot start a sandbox only through the field `snapshot`. The field `image` gets 400 for them, by a name, an ID, a part of an ID, a digest or a tag.
+  Before, a request named the image of a snapshot by its ID. The sandbox then did not count as a user of the snapshot.
+- A body that gives one field more than one time gets 400 `invalid_request`, also in different cases of letters, for example `isolation` and `Isolation`.
+  Before, the daemon took the last value, and the control service sent the daemon a body with the fields in a different sequence.
+  Thus `{"isolation": "trusted", "Isolation": "gvisor"}` gave a sandbox under gVisor from a daemon, and a trusted sandbox through the control service.
+  Now the daemon and the control service refuse such a body with the same answer.
 
 ## 0.4.1 - 11 December 2026
 

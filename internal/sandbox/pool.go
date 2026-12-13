@@ -20,6 +20,12 @@ type Pool struct {
 	// Image or Snapshot is what the pool's sandboxes start from.
 	Image    string `json:"image,omitempty"`
 	Snapshot string `json:"snapshot,omitempty"`
+	// Isolation is the level of the pool's sandboxes. A pool keeps
+	// sandboxes of one level, and hands one out only to a request for that
+	// level. The record keeps it only for a trusted pool: empty is the
+	// daemon's own level, which is what a pool of a build before levels
+	// kept, and what it gets after the daemon changes its isolation.
+	Isolation string `json:"isolation,omitempty"`
 	// Size is how many sandboxes the pool keeps waiting.
 	Size      int       `json:"size"`
 	CPUs      float64   `json:"cpus"`
@@ -51,9 +57,12 @@ type poolRecord struct {
 type PoolRequest struct {
 	Image    string
 	Snapshot string
-	Size     int
-	CPUs     float64
-	MemoryMB int
+	// Isolation is the level of the pool's sandboxes, as CreateRequest has
+	// it.
+	Isolation string
+	Size      int
+	CPUs      float64
+	MemoryMB  int
 	// Network is whether the pool's sandboxes can reach the internet; nil
 	// means yes.
 	Network *bool
@@ -94,7 +103,7 @@ func (p *Pool) source() string {
 func (m *Manager) setupOf() string {
 	h := sha256.New()
 	mounts, _ := checkMounts(m.withDefaults(nil))
-	fmt.Fprintf(h, "%q %q %q %q %q %v %d ", m.cfg.Version, m.cfg.Isolation, m.cfg.Runtime, m.cfg.DNS, m.cfg.HostDNS, mounts, m.cfg.PidsLimit)
+	fmt.Fprintf(h, "%q %q %q %q %q %q %v %d ", m.cfg.Version, m.cfg.Isolation, m.cfg.Runtime, m.cfg.TrustedRuntime, m.cfg.DNS, m.cfg.HostDNS, mounts, m.cfg.PidsLimit)
 	for _, arch := range []string{"amd64", "arm64"} {
 		if b, err := m.cfg.Helper(arch); err == nil {
 			h.Write(b)
@@ -145,19 +154,36 @@ func (m *Manager) SetPool(ctx context.Context, req PoolRequest) (pool Pool, crea
 	if isSnapshotImage(req.Image) {
 		return Pool{}, false, invalid("%q holds a snapshot's files; start from it with the snapshot option", req.Image)
 	}
+	level, err := m.level(req.Isolation)
+	if err != nil {
+		return Pool{}, false, err
+	}
 	p := Pool{
-		Image:    req.Image,
-		Snapshot: req.Snapshot,
-		Size:     req.Size,
-		CPUs:     req.CPUs,
-		MemoryMB: req.MemoryMB,
-		Network:  req.Network == nil || *req.Network,
+		Image:     req.Image,
+		Snapshot:  req.Snapshot,
+		Isolation: poolLevel(level),
+		Size:      req.Size,
+		CPUs:      req.CPUs,
+		MemoryMB:  req.MemoryMB,
+		Network:   req.Network == nil || *req.Network,
 	}
 	if p.Image == "" && p.Snapshot == "" {
 		p.Image = m.cfg.DefaultImage
 	}
 	if err := m.limitsHeld(req.CPUs, req.MemoryMB); err != nil {
 		return Pool{}, false, err
+	}
+	// The check of boot, made now: a pool of an image that no sandbox may
+	// start from would be tried again every half minute. Only an image that
+	// is here is looked at, and nothing is fetched for it: the files of a
+	// snapshot and an image built on them are here. Boot still refuses an
+	// image fetched with the label, and the pool then says why.
+	if p.Image != "" {
+		if img, err := m.cfg.Engine.LocalImage(ctx, p.Image); err == nil {
+			if err := m.fromSnapshot(p.Image, img); err != nil {
+				return Pool{}, false, err
+			}
+		}
 	}
 	if m.cfg.NoLimits == "" {
 		if p.CPUs == 0 {
@@ -180,6 +206,10 @@ func (m *Manager) SetPool(ctx context.Context, req PoolRequest) (pool Pool, crea
 			// good, or lose it from under itself.
 			m.mu.Unlock()
 			return Pool{}, false, invalid("%s is a snapshot a fork or a suspension made for itself; take a snapshot of your own to keep sandboxes ready from", p.Snapshot)
+		}
+		if err := startsFrom(level, snap.Snapshot); err != nil {
+			m.mu.Unlock()
+			return Pool{}, false, err
 		}
 	}
 	rec := m.poolLike(&p)
@@ -250,10 +280,12 @@ func (m *Manager) resize(rec *poolRecord, size int) (Pool, error) {
 }
 
 // poolLike returns the pool that keeps the same sandboxes as p, if there is
-// one. The caller holds m.mu.
+// one. The isolation of each is compared as it is now: a pool of the
+// daemon's own isolation makes sandboxes of the mode the daemon runs in
+// today. The caller holds m.mu.
 func (m *Manager) poolLike(p *Pool) *poolRecord {
 	for _, rec := range m.pools {
-		if !rec.dying && rec.Image == p.Image && rec.Snapshot == p.Snapshot && rec.CPUs == p.CPUs && rec.MemoryMB == p.MemoryMB && rec.Network == p.Network {
+		if !rec.dying && rec.Image == p.Image && rec.Snapshot == p.Snapshot && m.levelOf(rec.Isolation) == m.levelOf(p.Isolation) && rec.CPUs == p.CPUs && rec.MemoryMB == p.MemoryMB && rec.Network == p.Network {
 			return rec
 		}
 	}
@@ -264,7 +296,19 @@ func (m *Manager) poolLike(p *Pool) *poolRecord {
 func (m *Manager) poolView(rec *poolRecord) Pool {
 	out := rec.Pool
 	out.Ready = len(m.waiting(rec.ID))
+	if out.Isolation == "" {
+		out.Isolation = m.cfg.Isolation
+	}
 	return out
+}
+
+// poolLevel is how a pool's record keeps a level: IsolationTrusted, or
+// empty for the daemon's own.
+func poolLevel(level string) string {
+	if level == IsolationTrusted {
+		return IsolationTrusted
+	}
+	return ""
 }
 
 // waiting returns the sandboxes of a pool that can be handed out now, the
@@ -384,7 +428,7 @@ func (m *Manager) take(req *CreateRequest, want *record) *record {
 	if req.GPU != nil || len(req.Env) > 0 || len(req.Volumes) > 0 || req.volumesFinal || req.fork != "" || req.pool != "" {
 		return nil
 	}
-	p := Pool{Image: want.Image, Snapshot: req.Snapshot, CPUs: want.CPUs, MemoryMB: want.MemoryMB, Network: want.Network}
+	p := Pool{Image: want.Image, Snapshot: req.Snapshot, Isolation: want.Isolation, CPUs: want.CPUs, MemoryMB: want.MemoryMB, Network: want.Network}
 	if p.Snapshot != "" {
 		p.Image = ""
 	}
@@ -476,7 +520,7 @@ func (m *Manager) drainPools(ctx context.Context) {
 		}
 		pool, ok := m.pools[rec.Pool]
 		switch {
-		case rec.draining, !ok || pool.dying, rec.Setup != m.setup, rec.State != StateRunning:
+		case rec.draining, !ok || pool.dying, rec.Setup != m.setup, rec.State != StateRunning, m.noNewContainer(rec):
 			rec.draining = true
 		default:
 			count[rec.Pool]++
@@ -526,7 +570,7 @@ func (m *Manager) fillPass(ctx context.Context) (more bool) {
 			// No timeout is given: one that waits in a pool has none.
 			network, never := pool.Network, time.Duration(0)
 			jobs = append(jobs, poolJob{pool, CreateRequest{
-				Image: pool.Image, Snapshot: pool.Snapshot, CPUs: pool.CPUs, MemoryMB: pool.MemoryMB,
+				Image: pool.Image, Snapshot: pool.Snapshot, Isolation: pool.Isolation, CPUs: pool.CPUs, MemoryMB: pool.MemoryMB,
 				Network: &network, SuspendAfter: &never, pool: pool.ID,
 			}})
 		}
@@ -619,6 +663,15 @@ func (m *Manager) fillOne(ctx context.Context, pool *poolRecord, req CreateReque
 			m.cfg.Log.Error("could not remove a sandbox started for a pool that is gone; will retry", "id", drop, "error", err)
 		}
 	}
+}
+
+// noNewContainer reports whether the daemon gives a sandbox no new
+// container now (containerRefused): a trusted one where trusted sandboxes
+// are not permitted, or one of another isolation than the daemon runs. A
+// pool removes such a sandbox that waits in it, and one that runs is not
+// suspended, as it could not come back. The caller holds m.mu.
+func (m *Manager) noNewContainer(rec *record) bool {
+	return m.containerRefused(rec) != nil
 }
 
 // poolOn returns the id of a pool that keeps sandboxes ready from a

@@ -30,6 +30,9 @@ func processFlags(set map[string]bool, blockMetadata, gpuCheck, gpuDriver string
 	if set["default-image"] {
 		return fmt.Errorf("--default-image cannot be used with --isolation %s: a sandbox of that mode has no image of its own. It runs the programs of this container, and every sandbox reports the image %s, so that no sandbox claims an image it is not", sandbox.IsolationProcess, sandbox.ProcessImage)
 	}
+	if set["allow-trusted"] {
+		return fmt.Errorf("--allow-trusted cannot be used with --isolation %s: a trusted sandbox is a plain container without gVisor, one level of one sandbox on a daemon with a container engine, and that mode makes no containers. Every sandbox of that mode runs without a container already; it is for your own code only", sandbox.IsolationProcess)
+	}
 	if set["dns"] {
 		return fmt.Errorf("--dns cannot be used with --isolation %s: the sandboxes of that mode use the name servers of this container, which is one file for all of them and not a sandbox's to write. Set the name servers of the container itself", sandbox.IsolationProcess)
 	}

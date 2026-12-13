@@ -27,6 +27,55 @@ import (
 	"boxfork/internal/kerneltest"
 )
 
+// The process isolation mode makes no containers, so it has no trusted
+// level, a plain container: the engine says so, with the reason, whatever
+// the daemon was started with.
+func TestTheProcessModeHasNoTrustedLevel(t *testing.T) {
+	var e engine.Engine = &Engine{}
+	no, ok := e.(engine.NoTrusted)
+	if !ok {
+		t.Fatal("the engine of the process isolation mode does not say that it has no trusted level")
+	}
+	if why := no.NoTrusted(); !strings.Contains(why, "process isolation mode") || !strings.Contains(why, "Leave isolation out") {
+		t.Fatalf("the reason: %q", why)
+	}
+}
+
+// A second name for a snapshot's files is a copy of its folder: the files
+// are the same, and either can be deleted without the other.
+func TestATagOfASnapshotIsACopyOfItsFiles(t *testing.T) {
+	// The copy keeps the owner of each file, and only root may give a file
+	// to a different user.
+	if uid := os.Geteuid(); uid != 0 {
+		kerneltest.Absent(t, "a copy of a snapshot's files keeps their owners, so this test needs to be root; it runs as user %d", uid)
+	}
+	e := &Engine{root: root(t.TempDir())}
+	src := e.root.imagePath(SnapshotPrefix + "disk")
+	if err := os.MkdirAll(filepath.Join(src, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "work", "mark"), []byte("saved"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := e.Tag(ctx, SnapshotPrefix+"disk", SnapshotPrefix+"copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(src, "work", "mark")); err != nil || string(got) != "saved" {
+		t.Fatalf("the files under the first name hold %q, %v", got, err)
+	}
+	if err := e.RemoveImage(ctx, SnapshotPrefix+"disk"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(e.root.imagePath(SnapshotPrefix+"copy"), "work", "mark"))
+	if err != nil || string(got) != "saved" {
+		t.Fatalf("the copy holds %q, %v", got, err)
+	}
+	if err := e.Tag(ctx, SnapshotPrefix+"gone", SnapshotPrefix+"x"); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("a tag of files that are not there: %v", err)
+	}
+}
+
 // These tests run the engine against the real machine: a real user a
 // sandbox, a real folder, real processes. There is no other way to show
 // what the mode is for, because what keeps two sandboxes apart is the

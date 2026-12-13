@@ -57,6 +57,11 @@ type Info struct {
 	// where a sandbox keeps what the engine gave it, or "none". A daemon of
 	// a build before this field leaves it out.
 	NameServersFrom string `json:"name_servers_from,omitempty"`
+	// AllowTrusted is whether a request can ask for a trusted sandbox, a
+	// plain container without gVisor: the administrator started the daemon
+	// with --allow-trusted. A daemon of a build before this field leaves it
+	// out, and has no such level.
+	AllowTrusted bool `json:"allow_trusted"`
 }
 
 // KernelInfo is what the kernel of the machine enforces, as it answered
@@ -235,6 +240,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		exists *sandbox.ExistsError
 		unsup  *sandbox.UnsupportedError
 		bridge *sandbox.BridgeError
+		denied *sandbox.NotPermittedError
 	)
 	switch {
 	case errors.As(err, &bridge):
@@ -248,6 +254,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, status, bridge.Code, bridge.Message)
 	case errors.As(err, &unsup):
 		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
+	case errors.As(err, &denied):
+		WriteError(w, http.StatusForbidden, "not_permitted", denied.Msg)
 	case errors.Is(err, engine.ErrUnsupported):
 		WriteError(w, http.StatusNotImplemented, "unsupported", err.Error())
 	case errors.Is(err, engine.ErrInvalid):
@@ -348,6 +356,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
+	if err := OneName(body); err != nil {
+		return &sandbox.InvalidError{Msg: "invalid JSON body: " + err.Error()}
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -429,8 +440,11 @@ func DecodeGPU(raw json.RawMessage) (*gpu.Request, error) {
 }
 
 type createBody struct {
-	Image          string            `json:"image"`
-	Snapshot       string            `json:"snapshot"`
+	Image    string `json:"image"`
+	Snapshot string `json:"snapshot"`
+	// Isolation is the level of the sandbox: "gvisor", the default on a
+	// daemon with gVisor, or "trusted".
+	Isolation      string            `json:"isolation"`
 	CPUs           float64           `json:"cpus"`
 	MemoryMB       int               `json:"memory_mb"`
 	GPU            gpuField          `json:"gpu"`
@@ -454,7 +468,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	req := sandbox.CreateRequest{
-		Image: body.Image, Snapshot: body.Snapshot, CPUs: body.CPUs, MemoryMB: body.MemoryMB, GPU: body.GPU.req,
+		Image: body.Image, Snapshot: body.Snapshot, Isolation: body.Isolation, CPUs: body.CPUs, MemoryMB: body.MemoryMB, GPU: body.GPU.req,
 		Env: body.Env, Metadata: body.Metadata, Network: body.Network, Volumes: body.Volumes,
 	}
 	if body.TimeoutSeconds != nil {
@@ -560,11 +574,13 @@ func (s *Server) fork(w http.ResponseWriter, r *http.Request) error {
 		// 0 or false gives copies without one.
 		GPU      *gpuField         `json:"gpu"`
 		Metadata map[string]string `json:"metadata"`
+		// Isolation left out gives each copy the level of the original.
+		Isolation string `json:"isolation"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
-	req := sandbox.ForkRequest{Count: body.Count, Metadata: body.Metadata}
+	req := sandbox.ForkRequest{Count: body.Count, Metadata: body.Metadata, Isolation: body.Isolation}
 	if body.TimeoutSeconds != nil {
 		d := seconds(*body.TimeoutSeconds)
 		req.Timeout = &d
@@ -635,12 +651,13 @@ func (s *Server) deleteSnapshot(w http.ResponseWriter, r *http.Request) error {
 // one that exists for the same start and shape.
 func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
-		Image    string  `json:"image"`
-		Snapshot string  `json:"snapshot"`
-		Size     int     `json:"size"`
-		CPUs     float64 `json:"cpus"`
-		MemoryMB int     `json:"memory_mb"`
-		Network  *bool   `json:"network"`
+		Image     string  `json:"image"`
+		Snapshot  string  `json:"snapshot"`
+		Isolation string  `json:"isolation"`
+		Size      int     `json:"size"`
+		CPUs      float64 `json:"cpus"`
+		MemoryMB  int     `json:"memory_mb"`
+		Network   *bool   `json:"network"`
 		// Placement is for a control service; see createBody.
 		Placement map[string]string `json:"placement"`
 	}
@@ -648,7 +665,7 @@ func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	pool, created, err := s.Manager.SetPool(r.Context(), sandbox.PoolRequest{
-		Image: body.Image, Snapshot: body.Snapshot, Size: body.Size, CPUs: body.CPUs, MemoryMB: body.MemoryMB, Network: body.Network,
+		Image: body.Image, Snapshot: body.Snapshot, Isolation: body.Isolation, Size: body.Size, CPUs: body.CPUs, MemoryMB: body.MemoryMB, Network: body.Network,
 	})
 	if err != nil {
 		return err

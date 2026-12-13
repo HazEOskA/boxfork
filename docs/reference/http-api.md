@@ -64,6 +64,9 @@ The examples on this page use `http://127.0.0.1:7070` and the environment variab
 - A request body is JSON. An empty body is the same as `{}`.
 - The maximum size of a JSON body is 8 MiB.
 - A field that the API does not know is an error. The daemon does not ignore a field with a wrong name.
+- The daemon finds the name of a field in all cases of letters, for example `Isolation` for `isolation`.
+- A body that gives one field more than one time is an error, also in different cases of letters. For example, `{"isolation": "trusted", "Isolation": "gvisor"}` gets 400 `invalid_request`.
+  Such a body has a different meaning for different readers. The control service refuses it with the same answer.
 - A body that contains more than one JSON value is an error.
 - An answer is JSON with the header `Content-Type: application/json`. The file download and the streamed command are the exceptions.
 - A time is in RFC 3339 format, in UTC.
@@ -139,7 +142,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `unknown_tool` | 404 | No tool has that name. | Yes. The daemon looks for the tool before it calls it. | Use a name from `GET /v1/tools`. |
 | `sandbox_paused` | 409 | The sandbox is paused. Resume it first. | Yes. The daemon refuses before it starts the work. | Send `POST /v1/sandboxes/{id}/resume`, then send the request again. |
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
-| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. | Yes. The sandbox stays suspended, with its files. | Do what the message says, for example make the volume again. Or kill the sandbox. |
+| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it, or the daemon cannot reset it. The message tells you what to change. A sandbox of another isolation than the daemon has now is an example. | Yes. The sandbox stays as it was: suspended with its files, or in its container. | Do what the message says, for example make the volume again, or start the daemon with the isolation of the sandbox. Or kill the sandbox. |
 | `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
@@ -149,6 +152,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. |
 | `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. | Yes. The daemon answers before the upgrade of the connection, and opened nothing. | Send the request again when the daemon runs. |
 | `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. | | Do not send it again to this host. The message gives the reason. |
+| `not_permitted` | 403 | The daemon can do the operation, but its administrator did not permit it. Now this is a trusted sandbox on a daemon without `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). | Yes. The daemon refuses before it makes a container. A suspended sandbox stays suspended with its files. | Leave `isolation` out, or ask the administrator. The message names the flag. |
 | `too_large` | 413 | The request body is larger than the limit. | Yes. The helper discards a file upload that is cut. | Send a smaller body: a JSON body has a maximum of 8 MiB, and a file upload of 4 GiB. |
 | `too_large` | 422 | The answer of the helper is larger than 32 MiB. This occurs for a directory with very many entries. | | List a smaller directory. |
 | `permission_denied` | 403 | A file operation got a permission error in the sandbox. | | Use a path that the user of the sandbox can write. |
@@ -201,6 +205,7 @@ This route describes the daemon. Status: 200.
 | `sandboxes` | integer | The number of sandboxes that the list shows. |
 | `name_servers` | array of strings | The name servers that a new sandbox gets where the engine names none that the sandbox can reach. The field is absent where each sandbox keeps the name servers of the engine. |
 | `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, `the container the daemon runs in`, or `none`. The isolation `process` gives `the container the daemon runs in`. A daemon of a build before this field does not give it. |
+| `allow_trusted` | boolean | `true` if a request can ask for a trusted sandbox, because the administrator started the daemon with `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). A daemon of a build before this field does not give it, and it has no trusted level. A control service gives `true` only if each cluster that answered gives `true`. |
 
 The object `kernel` has these fields:
 
@@ -228,7 +233,8 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
   "gpus": 0,
   "sandboxes": 2,
   "name_servers": ["168.63.129.16"],
-  "name_servers_from": "/run/systemd/resolve/resolv.conf"
+  "name_servers_from": "/run/systemd/resolve/resolv.conf",
+  "allow_trusted": false
 }
 ```
 
@@ -246,7 +252,8 @@ With the isolation `process`, the answer has the object `kernel`, and `engine_ve
   "gpus": 0,
   "sandboxes": 2,
   "kernel": {"release": "7.1.8", "landlock_abi": 9, "ports": true, "ports_from": 10000, "ports_to": 32767},
-  "name_servers_from": "the container the daemon runs in"
+  "name_servers_from": "the container the daemon runs in",
+  "allow_trusted": false
 }
 ```
 
@@ -263,7 +270,7 @@ Many routes answer with a sandbox object.
 | `id` | string | The identifier of the sandbox. |
 | `image` | string | The image of the sandbox. For a sandbox from a snapshot, this is the image of the original sandbox. |
 | `state` | string | `running`, `paused` or `suspended`. |
-| `isolation` | string | `gvisor`, `container` or `process`. |
+| `isolation` | string | `gvisor`, `container` or `process`, as the daemon gives it. `trusted` for a trusted sandbox, a plain container without gVisor. No call changes the isolation of a sandbox that exists. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). |
 | `cpus` | number | The CPU limit, in cores. 0 means no limit, which is the value of each sandbox of the isolation `process`. |
 | `memory_mb` | integer | The memory limit, in MiB. 0 means no limit, which is the value of each sandbox of the isolation `process`. |
 | `gpus` | array | The GPUs of the sandbox. Each item has `index`, `uuid`, `name` and `memory_mb`. Absent when the sandbox has no GPU. |
@@ -277,6 +284,7 @@ Many routes answer with a sandbox object.
 | `snapshot` | string | The snapshot from which the daemon created the sandbox. Absent for a sandbox from an image. |
 | `expires_at` | time | The time when the daemon kills the sandbox. Absent for a sandbox without a timeout and for a paused sandbox. |
 | `workdir` | string | The directory where a command starts when it names none: the working directory of the image. With the isolation `process`, it is the folder of the sandbox, which changes at a reset and at a wake. Absent from a daemon of an earlier build. |
+| `stuck` | string | Present only when this daemon cannot bring the sandbox back. The daemon then makes no new container for it, so it refuses a wake and a reset. The text tells why and what to do. Examples: a trusted sandbox after a start without `--allow-trusted`, and a sandbox of another isolation than the daemon has now. The daemon finds this value each time that you read the sandbox, and does not keep it. |
 
 ### `POST /v1/sandboxes`
 
@@ -286,6 +294,7 @@ This route creates a sandbox and starts it. All fields are optional.
 |---|---|---|---|
 | `image` | string | The default image of the daemon (`ubuntu:24.04` unless `--default-image` gives a different one) | The image to start from. The first character is a letter or a digit. The other permitted characters are letters, digits and `._:/@-`. The text `..` is not permitted. |
 | `snapshot` | string | none | The identifier of a snapshot to start from. Do not give `image` and `snapshot` together. |
+| `isolation` | string | The isolation of the daemon | `trusted` for a trusted sandbox, which the daemon refuses unless it runs with `--allow-trusted`. `gvisor`, or the isolation of the daemon by its name, gives the default. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). |
 | `cpus` | number | 2 | CPU cores. 0 gives the default. A negative number is an error. |
 | `memory_mb` | integer | 1024, or 8192 for a sandbox with a GPU | Memory in MiB. 0 gives the default. A negative number is an error. |
 | `gpu` | integer, boolean or object | no GPU | The GPUs to attach. See the table below. |
@@ -321,6 +330,7 @@ More limits and rules:
 - A volume in the request at the path of a default volume replaces the default volume in this sandbox.
 - If `--max-timeout` is set, a `timeout_seconds` of 0 or a larger value than the maximum is an error.
 - An image that holds the files of a snapshot (`boxfork-snapshot:...`) is not permitted in `image`. Use `snapshot`.
+  The daemon also refuses an image with the label `boxfork.managed`, for example an image that a person built `FROM` the image of a snapshot. See [The trusted level of one sandbox](../security.md#the-trusted-level-of-one-sandbox).
 - The daemon refuses `suspend_after_seconds` larger than 0 if the image keeps a directory in its own volume.
 - The daemon does not write `env` to the state file.
 
@@ -329,13 +339,14 @@ Status codes:
 | Status | Code | Cause |
 |---|---|---|
 | 201 | | The sandbox runs. The body is the sandbox object. |
-| 400 | `invalid_request` | A field is wrong, or the engine did not find the image. |
+| 400 | `invalid_request` | A field is wrong, or the engine did not find the image. Also: `isolation` is not a level, or a trusted sandbox asks for a snapshot of a sandbox of another level. Also: `image` names the files of a snapshot, by a name, an ID, a part of an ID, a digest or a tag. Use `snapshot` for these. |
+| 403 | `not_permitted` | The request asks for `trusted`, and the daemon runs without `--allow-trusted`. |
 | 404 | `snapshot_not_found` | The snapshot does not exist. |
 | 404 | `volume_not_found` | A volume in `volumes` does not exist. |
 | 409 | `gpu_unavailable` | The host has no GPU, or not sufficient free GPUs. |
 | 502 | `gpu_check_failed` | The new sandbox's container failed its GPU check, so no sandbox was made. |
 | 429 | `limit_reached` | The host is at its `--max-sandboxes` limit. |
-| 501 | `unsupported` | The request has `suspend_after_seconds` larger than 0, and the host cannot save the files of a sandbox. |
+| 501 | `unsupported` | The request has `suspend_after_seconds` larger than 0, and the host cannot save the files of a sandbox. Also: the request asks for `gvisor` on a daemon without gVisor, or for `trusted` on a host that has no trusted level. |
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes \
@@ -364,6 +375,44 @@ Notes:
 - If the client closes the connection before the answer, the daemon kills the new sandbox.
 - The daemon pulls the image if the engine does not have it. The first sandbox of an image can take a long time.
 - Before the daemon answers, it makes sure that the helper in the sandbox answers.
+
+### The isolation of a sandbox
+
+Each sandbox has the isolation of the daemon, unless the request asks for the trusted level.
+A trusted sandbox is a plain container without gVisor and without Linux capabilities.
+It is for your own code only. [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what it protects and what it does not protect.
+
+`Manager.level` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) reads the field `isolation` of a create, a fork and a pool:
+
+| Value of `isolation` | Answer |
+|---|---|
+| Absent, or `""` | The isolation of the daemon. For a fork of a trusted sandbox: `trusted`. |
+| The isolation of the daemon by its name: `gvisor`, `container` or `process` | The isolation of the daemon. |
+| `gvisor` on a daemon without gVisor | 501 `unsupported`. The daemon never gives a sandbox with less isolation than the request asks for. Leave `isolation` out. |
+| `trusted`, on a daemon with `--allow-trusted` | A trusted sandbox. Its `isolation` is `trusted`. |
+| `trusted`, on a daemon without `--allow-trusted` | 403 `not_permitted`. The message names `--allow-trusted`. |
+| `trusted`, on a daemon in the process isolation mode or on the API service of Kubernetes | 501 `unsupported`. That host has no trusted level. |
+| A different value, for example `runc` or `TRUSTED` | 400 `invalid_request`. The message names the two levels. |
+
+A trusted sandbox starts only from an image, or from a snapshot of a trusted sandbox.
+A request for a trusted sandbox from a snapshot of a sandbox of another level gets 400 `invalid_request`.
+A snapshot that a daemon of an earlier build took has no `isolation`, and it cannot start a trusted sandbox either.
+A sandbox of the isolation of the daemon can start from a trusted snapshot.
+
+A daemon of a build before this field refuses it as an unknown field, with 400 `invalid_request`.
+`allow_trusted` of `GET /v1/info` tells a client if the daemon permits the level.
+
+```sh
+curl -X POST http://127.0.0.1:7070/v1/sandboxes \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
+  -d '{"image": "python:3.12", "isolation": "trusted"}'
+```
+
+On a daemon without `--allow-trusted`, the answer is status 403:
+
+```json
+{"error": {"code": "not_permitted", "message": "this daemon does not permit trusted sandboxes. A trusted sandbox runs without gVisor, and the kernel of the host is open to the code in it. The administrator of the daemon permits them by starting it with --allow-trusted"}}
+```
 
 ### `GET /v1/sandboxes`
 
@@ -1214,6 +1263,7 @@ A snapshot does not hold the contents of a mounted volume, or the directories in
 | `created_at` | time | The time when the engine completed the snapshot. |
 | `temporary` | boolean | `true` for a snapshot that a fork or a suspension made. The daemon deletes it when the last sandbox from it is gone. Absent when `false`. |
 | `excluded_paths` | array of strings | The directories of the sandbox that the snapshot does not contain. Absent when empty. |
+| `isolation` | string | The isolation of the sandbox that the snapshot came from, for example `gvisor` or `trusted`. Only a snapshot with `trusted` can start a trusted sandbox. Absent for a snapshot that a daemon of an earlier build took. |
 
 ### `POST /v1/sandboxes/{id}/snapshot`
 
@@ -1232,7 +1282,8 @@ Status codes:
 | 429 | `limit_reached` | The host is at its `--max-snapshots` limit. Delete a snapshot first. |
 | 501 | `unsupported` | Snapshots do not work on this host. The message tells you why. |
 
-- If the sandbox is suspended, the daemon wakes it first.
+- If the sandbox is suspended, the daemon does not wake it. The snapshot gets the files that the daemon saved at the suspension, and the sandbox stays suspended. Thus the snapshot needs no container and no GPU.
+- On Kubernetes, the engine cannot give saved files a second name. There, the daemon wakes a suspended sandbox first and then saves its files.
 - If the client closes the connection, the daemon continues the snapshot for a maximum of 15 minutes.
 - Temporary snapshots do not count for the `--max-snapshots` limit.
 
@@ -1248,14 +1299,23 @@ curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/snapshot \
   "sandbox_id": "sbx_k3v7q2mzj5xw4n6a",
   "image": "python:3.12",
   "metadata": {"step": "deps-installed"},
-  "created_at": "2026-12-05T10:18:44.907115Z"
+  "created_at": "2026-12-05T10:18:44.907115Z",
+  "isolation": "gvisor"
 }
 ```
 
+A snapshot of a trusted sandbox works also on a daemon that does not permit trusted sandboxes now, because it makes no container.
+The same is true for a suspended sandbox that cannot wake, for example a sandbox of another isolation than the daemon has now.
+The snapshot keeps the isolation of the sandbox, and these rules apply to a sandbox that starts from it:
+
+- A trusted sandbox starts only from a snapshot with the isolation `trusted`.
+- A sandbox of another isolation starts from any snapshot.
+
 ### `POST /v1/sandboxes/{id}/fork`
 
-This route makes one or more new sandboxes with the files of a sandbox that runs.
+This route makes one or more new sandboxes with the files of a sandbox.
 The daemon creates one temporary snapshot and creates each fork from it.
+A suspended original stays suspended, as for a snapshot.
 
 | Field | Type | Default | Meaning and limits |
 |---|---|---|---|
@@ -1263,6 +1323,7 @@ The daemon creates one temporary snapshot and creates each fork from it.
 | `timeout_seconds` | number | The default timeout of the daemon | The life of each fork. The limits are the same as for `POST /v1/sandboxes`. |
 | `gpu` | integer, boolean or object | The original GPU request | By default, each fork keeps the count, model and minimum memory. Give a count without a model or memory requirement to use any free GPU. `0` or `false` gives forks without a GPU. |
 | `metadata` | object of strings | The metadata of the original sandbox | When present, it replaces the metadata of the original sandbox on each fork. |
+| `isolation` | string | `trusted` for a trusted original, else the isolation of the daemon | The isolation of each fork. `gvisor` gives forks under gVisor, also of a trusted original. `trusted` for an original of another level gets 400. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). |
 
 Each fork gets these properties from the original sandbox:
 
@@ -1278,11 +1339,12 @@ Status codes:
 | Status | Code | Cause |
 |---|---|---|
 | 201 | | All forks run. |
-| 400 | `invalid_request` | A field is wrong. |
+| 400 | `invalid_request` | A field is wrong. Also: the request asks for `trusted`, and the original is not a trusted sandbox. The daemon saves no file. |
+| 403 | `not_permitted` | The forks are trusted, and the daemon runs without `--allow-trusted`. Give `"isolation": "gvisor"` for forks under gVisor. |
 | 404 | `sandbox_not_found` | The sandbox does not exist. |
 | 409 | `gpu_unavailable` | Each fork needs a free GPU that matches the original request, unless the request gives a count without a model or memory requirement. |
 | 429 | `limit_reached` | The forks go above the `--max-sandboxes` limit. |
-| 501 | `unsupported` | Snapshots do not work on this host. |
+| 501 | `unsupported` | Snapshots do not work on this host. Also: a value of `isolation` that the host does not have, as for a create. |
 
 The answer has these fields:
 
@@ -1353,7 +1415,8 @@ The daemon starts a new container from the snapshot. When it runs, the sandbox m
 - A command that arrives during the reset waits, and then runs in the new container.
 - The daemon removes the old container before it answers.
 - If the reset fails, the sandbox stays as it was, with its old container and its GPUs.
-- A pool of the snapshot can give its container. The pool must have the same `cpus`, `memory_mb`, `network` and volumes. The sandbox must have no GPU, and the request no `env`.
+- A pool of the snapshot can give its container. The pool must have the same `cpus`, `memory_mb`, `network`, volumes and isolation. The sandbox must have no GPU, and the request no `env`.
+- The sandbox keeps its isolation. A trusted sandbox resets only to a snapshot of a trusted sandbox. A sandbox under gVisor can reset to a trusted snapshot, and it stays under gVisor.
 - If the client closes the connection, the reset continues.
 
 Status codes:
@@ -1361,13 +1424,14 @@ Status codes:
 | Status | Code | Cause |
 |---|---|---|
 | 200 | | The sandbox runs on the snapshot. The answer is the sandbox object. |
-| 400 | `invalid_request` | `snapshot` is missing, or a field is wrong. |
+| 400 | `invalid_request` | `snapshot` is missing, or a field is wrong. Also: the sandbox is trusted, and the snapshot is not a snapshot of a trusted sandbox. |
+| 403 | `not_permitted` | The sandbox is trusted, and the daemon runs without `--allow-trusted` now. The sandbox keeps its container. |
 | 404 | `sandbox_not_found` | The sandbox does not exist. |
 | 404 | `snapshot_not_found` | The snapshot does not exist, or its files are gone. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `gpu_unavailable` | The sandbox was suspended and no GPU is free for it. It stays suspended. |
 | 502 | `gpu_check_failed` | The new container failed its GPU check. The sandbox stays as it was. |
-| 409 | `sandbox_stuck` | A volume that the sandbox mounts is gone. |
+| 409 | `sandbox_stuck` | A volume that the sandbox mounts is gone. Also: the sandbox has another isolation than the daemon has now, for example `gvisor` after a start with `--isolation container`. The sandbox keeps its container. |
 | 501 | `unsupported` | The host cannot reset a sandbox. A cluster on Kubernetes gives this answer. |
 
 ```sh
@@ -1392,14 +1456,16 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/snapsh
       "sandbox_id": "sbx_k3v7q2mzj5xw4n6a",
       "image": "python:3.12",
       "metadata": {"step": "deps-installed"},
-      "created_at": "2026-12-05T10:18:44.907115Z"
+      "created_at": "2026-12-05T10:18:44.907115Z",
+      "isolation": "gvisor"
     },
     {
       "id": "snap_d7k2m5xq4w6zr3pa",
       "sandbox_id": "sbx_k3v7q2mzj5xw4n6a",
       "image": "python:3.12",
       "created_at": "2026-12-05T10:20:11.213377Z",
-      "temporary": true
+      "temporary": true,
+      "isolation": "gvisor"
     }
   ]
 }
@@ -1445,6 +1511,7 @@ Then the daemon starts a new waiting sandbox.
 
 - The request has the image of the pool, written with the same text, or the snapshot of the pool.
 - `cpus`, `memory_mb` and `network` are equal to those of the pool, after the defaults.
+- The isolation of the request is the isolation of the pool. A pool keeps sandboxes of one isolation only.
 - The request has no `gpu`, no `env` and no `volumes`.
 
 If no waiting sandbox is available, the daemon creates the sandbox in the usual way. A pool never makes a create fail.
@@ -1456,6 +1523,7 @@ If no waiting sandbox is available, the daemon creates the sandbox in the usual 
 | `id` | string | The identifier of the pool. |
 | `image` | string | The image of the sandboxes. Absent for a pool of a snapshot. |
 | `snapshot` | string | The snapshot of the sandboxes. Absent for a pool of an image. |
+| `isolation` | string | The isolation of the sandboxes: the isolation of the daemon, or `trusted`. Absent from a daemon of an earlier build. |
 | `size` | integer | The number of sandboxes that the pool keeps. |
 | `cpus` | number | The CPU limit of each sandbox. |
 | `memory_mb` | integer | The memory limit of each sandbox, in MiB. |
@@ -1467,12 +1535,13 @@ If no waiting sandbox is available, the daemon creates the sandbox in the usual 
 ### `POST /v1/pools`
 
 This route creates a pool. The daemon answers immediately and starts the sandboxes after the answer.
-If a pool for the same image or snapshot, `cpus`, `memory_mb` and `network` exists, the route changes its size.
+If a pool for the same image or snapshot, isolation, `cpus`, `memory_mb` and `network` exists, the route changes its size.
 
 | Field | Type | Default | Meaning and limits |
 |---|---|---|---|
 | `image` | string | The default image of the daemon | The image of the sandboxes. The rules are the same as for `POST /v1/sandboxes`. |
 | `snapshot` | string | none | A snapshot to start from. Do not give `image` and `snapshot` together. A temporary snapshot is not permitted. |
+| `isolation` | string | The isolation of the daemon | `trusted` for a pool of trusted sandboxes. The rules and the answers are the same as for `POST /v1/sandboxes`. A pool of the same image with a different isolation is a different pool. |
 | `size` | integer | necessary | The number of sandboxes to keep. The minimum is 1. |
 | `cpus` | number | 2 | CPU cores of each sandbox. |
 | `memory_mb` | integer | 1024 | Memory of each sandbox in MiB. |
@@ -1485,9 +1554,11 @@ Status codes:
 |---|---|---|
 | 201 | | The daemon created the pool. The body is the pool object. |
 | 200 | | The pool was there. The daemon changed its size. The body is the pool object. |
-| 400 | `invalid_request` | A field is wrong. |
+| 400 | `invalid_request` | A field is wrong. Also: a pool of trusted sandboxes asks for a snapshot of a sandbox of another level. Also: `image` names the files of a snapshot, as for `POST /v1/sandboxes`. The daemon makes this check on an image that the engine has already, so it keeps no pool that can never start a sandbox. |
+| 403 | `not_permitted` | The pool asks for `trusted`, and the daemon runs without `--allow-trusted`. |
 | 404 | `snapshot_not_found` | The snapshot does not exist. |
 | 429 | `limit_reached` | The sizes of all pools together go above the `--max-pooled` limit. The default limit is 64. |
+| 501 | `unsupported` | A value of `isolation` that the host does not have, as for a create. |
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/pools \
@@ -1499,6 +1570,7 @@ curl -X POST http://127.0.0.1:7070/v1/pools \
 {
   "id": "pool_h5n2x7tva3kq6m4c",
   "image": "python:3.12",
+  "isolation": "gvisor",
   "size": 8,
   "cpus": 2,
   "memory_mb": 1024,
@@ -1513,6 +1585,7 @@ Notes:
 - A waiting sandbox has no timeout. The timeout clock starts when the daemon hands it out.
 - Waiting sandboxes do not count for the `--max-sandboxes` limit.
 - When a sandbox for a pool does not start, the daemon tries again after 30 seconds. `last_error` has the reason.
+- After a restart of the daemon without `--allow-trusted`, a pool of trusted sandboxes loses its waiting sandboxes and gets no new ones. The pool stays, and `last_error` names the flag. With the flag back, the pool fills again.
 
 ### `GET /v1/pools`
 
@@ -1528,6 +1601,7 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/pools
     {
       "id": "pool_h5n2x7tva3kq6m4c",
       "image": "python:3.12",
+      "isolation": "gvisor",
       "size": 8,
       "cpus": 2,
       "memory_mb": 1024,
@@ -1572,6 +1646,7 @@ curl -X PATCH http://127.0.0.1:7070/v1/pools/pool_h5n2x7tva3kq6m4c \
 {
   "id": "pool_h5n2x7tva3kq6m4c",
   "image": "python:3.12",
+  "isolation": "gvisor",
   "size": 4,
   "cpus": 2,
   "memory_mb": 1024,
@@ -1876,6 +1951,7 @@ These requests are the exceptions, and each message says why:
 
 | Request | Answer |
 |---|---|
+| `POST /v1/sandboxes`, a fork or a pool with `"isolation": "trusted"` | 501 `unsupported`. The mode makes no containers, so it has no trusted level. Leave `isolation` out. |
 | `POST /v1/sandboxes` with an `image` that is not `process:local` | 501 `unsupported`. A sandbox runs the programs of the container that the daemon runs in, so the only image is `process:local`. Put what a sandbox needs in that container. |
 | `POST /v1/sandboxes` or `POST /v1/pools` with `cpus` or `memory_mb` | 400 `invalid_request`. The control groups of the container are read-only, so nothing holds a sandbox to a limit of either. Leave both out. A sandbox and a pool report 0 for both, which means no limit. |
 | `POST /v1/sandboxes` when the daemon has no user or no range of ports left | 429 `limit_reached`. The window of ports, in ranges of 32, holds a maximum of 711 sandboxes at one time with the default ephemeral ports of the kernel. `kernel.ports_from` and `kernel.ports_to` give the window. [configuration.md](configuration.md#values-without-a-flag) gives the window of users. |

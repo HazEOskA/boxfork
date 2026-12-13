@@ -93,8 +93,9 @@ func TestSuspendedSandboxesOverTheAPI(t *testing.T) {
 		t.Fatalf("back: %+v", got)
 	}
 
-	// With its GPU taken meanwhile, the caller is told what is in the way,
-	// whatever it tries, and the sandbox is still there afterwards.
+	// With its GPU taken meanwhile, the caller of what needs the sandbox
+	// back is told what is in the way, and the sandbox is still there
+	// afterwards.
 	idle(1)
 	taker := c.create(`{"gpu": 1}`)
 	for _, req := range []struct {
@@ -105,17 +106,25 @@ func TestSuspendedSandboxesOverTheAPI(t *testing.T) {
 		{"GET", ep + "/files?path=/etc/hostname", nil},
 		{"POST", ep + "/resume", nil},
 		{"POST", ep + "/pause", nil},
-		{"POST", ep + "/snapshot", nil},
-		{"POST", ep + "/fork", map[string]any{"count": 1, "gpu": 0}},
 	} {
 		status, out := c.do(req.method, req.path, req.body)
 		if status != http.StatusConflict || errCode(t, out) != "gpu_unavailable" || !strings.Contains(string(out), "was suspended while it sat idle") {
 			t.Errorf("%s %s with its GPU taken: %d %s", req.method, req.path, status, out)
 		}
 	}
+	// A snapshot and a fork without a GPU need no GPU: they are made from
+	// the files the suspension saved, and the sandbox stays suspended.
+	var snap sandbox.Snapshot
+	json.Unmarshal(c.want(http.StatusCreated, "POST", ep+"/snapshot", nil), &snap)
+	var fork struct{ Sandboxes []sandbox.Sandbox }
+	json.Unmarshal(c.want(http.StatusCreated, "POST", ep+"/fork", map[string]any{"count": 1, "gpu": 0}), &fork)
+	if snap.SandboxID != sb.ID || len(fork.Sandboxes) != 1 || fork.Sandboxes[0].State != sandbox.StateRunning || len(fork.Sandboxes[0].GPUs) != 0 {
+		t.Fatalf("with its GPU taken: snapshot %+v, fork %+v", snap, fork)
+	}
 	if got := get(sb.ID); got.State != sandbox.StateSuspended {
 		t.Fatalf("after the refusals: %+v", got)
 	}
+	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+fork.Sandboxes[0].ID, nil)
 	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+taker.ID, nil)
 
 	// Resuming brings it back ahead of the first command.

@@ -112,8 +112,8 @@ A `Sandbox` is a context manager. At the end of a `with` block, it kills the san
 ### `Sandbox.create`
 
 ```python
-Sandbox.create(image=None, *, snapshot=None, gpu=0, cpus=None, memory_mb=None,
-               timeout=None, env=None, metadata=None, network=True,
+Sandbox.create(image=None, *, snapshot=None, isolation=None, gpu=0, cpus=None,
+               memory_mb=None, timeout=None, env=None, metadata=None, network=True,
                suspend_after=None, volumes=None, placement=None,
                url=None, api_key=None) -> Sandbox
 ```
@@ -124,6 +124,7 @@ This class method creates a sandbox and returns when the sandbox runs.
 |---|---|---|---|
 | `image` | `Optional[str]` | The default image of the daemon | The image to start from. |
 | `snapshot` | `str`, `Snapshot` or `None` | `None` | A snapshot, or its identifier, to start from. Do not give `image` with it. |
+| `isolation` | `Optional[str]` | The isolation of the daemon | `"trusted"` for a trusted sandbox: a plain container without gVisor, for your own code only. The daemon refuses it unless it runs with `--allow-trusted`. See [Trusted sandboxes](#trusted-sandboxes). |
 | `gpu` | `int` | `0` | The number of full GPUs to attach. |
 | `cpus` | `Optional[float]` | The default of the daemon | CPU cores. |
 | `memory_mb` | `Optional[int]` | The default of the daemon | Memory in MiB. |
@@ -143,6 +144,7 @@ Exceptions:
 | `GPUCheckFailed` | A container does not see the GPUs it was given, or its GPU driver fails. A create or fork makes no sandbox, a reset keeps the sandbox as it was, and a failed wake leaves it suspended with its files. |
 | `NotFound` | The snapshot or a volume does not exist. |
 | `APIError` | The daemon refused the request. `code` is, for example, `invalid_request`, `limit_reached` or `unsupported`. |
+| `APIError` with the code `not_permitted` | `isolation="trusted"`, and the daemon runs without `--allow-trusted`. The status is 403. |
 | `ValueError` | A string in `volumes` does not have the correct form. |
 | `TypeError` | An item of `volumes` is not a `Mount` or a string. Or `placement` is not a mapping of strings to strings. |
 | `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
@@ -158,6 +160,28 @@ sbx.kill()
 
 A suspended sandbox has the state `"suspended"`. The next command or file operation wakes it.
 The sandbox then has its files. It does not have the processes that ran before.
+
+#### Trusted sandboxes
+
+**Caution:** A trusted sandbox has no gVisor, and the kernel of the machine is open to the code in it. Run only your own code in it.
+The page [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
+
+```python
+import boxfork
+from boxfork import APIError, Sandbox
+
+if boxfork.host_info()["allow_trusted"]:
+    with Sandbox.create("python:3.12", isolation="trusted") as sbx:
+        print(sbx.info.isolation)  # trusted
+else:
+    try:
+        Sandbox.create("python:3.12", isolation="trusted")
+    except APIError as e:
+        print(e.status, e.code)  # 403 not_permitted
+```
+
+A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox.
+A different snapshot raises `APIError` with the code `invalid_request`.
 
 ### `Sandbox.connect`
 
@@ -191,7 +215,7 @@ for info in Sandbox.list():
 |---|---|---|
 | `run(cmd, **options)` | `CommandResult` | Run a command. The same as `commands.run`. |
 | `snapshot(*, metadata=None)` | `Snapshot` | Save the files of the sandbox. The snapshot does not contain the processes. |
-| `fork(count=1, *, gpu=None, timeout=None, metadata=None)` | `List[Sandbox]` | Make new sandboxes with the same files. |
+| `fork(count=1, *, gpu=None, timeout=None, metadata=None, isolation=None)` | `List[Sandbox]` | Make new sandboxes with the same files. |
 | `reset(snapshot, *, env=None)` | `None` | Put the sandbox back to the files of a snapshot. The ID stays. |
 | `pause()` | `None` | Pause the sandbox. The timeout clock stops. |
 | `resume()` | `None` | Resume a paused sandbox. |
@@ -208,6 +232,7 @@ The parameters of `fork`:
 | `gpu` | `Optional[int]` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` asks for none. |
 | `timeout` | `Optional[float]` | The default timeout of the daemon | The life of each fork in seconds. |
 | `metadata` | `Optional[Mapping[str, str]]` | The metadata of this sandbox | Metadata for the forks. |
+| `isolation` | `Optional[str]` | The isolation of this sandbox | `"gvisor"` gives forks under gVisor, also of a trusted sandbox. `"trusted"` works only for a trusted sandbox, and only on a daemon with `--allow-trusted`. |
 
 A fork is all or nothing. If the daemon cannot create one fork, it creates none and the method raises an exception.
 A fork has the files of the sandbox. It has none of its processes.
@@ -707,7 +732,7 @@ Until then, the bridge, the helper and the lease of the sandbox stay too, and th
 | `id` | `str` | The identifier of the sandbox. |
 | `image` | `str` | The image. |
 | `state` | `str` | `"running"`, `"paused"` or `"suspended"`. |
-| `isolation` | `str` | `"gvisor"`, `"container"` or `"process"`. |
+| `isolation` | `str` | `"gvisor"`, `"container"` or `"process"`, as the daemon gives it. `"trusted"` for a trusted sandbox, which runs without gVisor. |
 | `cpus` | `float` | The CPU limit, in cores. `0` means no limit, which is the value with the isolation `"process"`. |
 | `memory_mb` | `int` | The memory limit, in MiB. `0` means no limit, which is the value with the isolation `"process"`. |
 | `gpus` | `List[GPU]` | The GPUs of the sandbox. |
@@ -721,6 +746,7 @@ Until then, the bridge, the helper and the lease of the sandbox stay too, and th
 | `unsaved_paths` | `Tuple[str, ...]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Tuple[Mount, ...]` | The mounted volumes: those of the request and the default volumes of the daemon. |
 | `workdir` | `str` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox, the one place besides its writable volumes where a file can be written. It changes at a reset and at a wake. `""` from a daemon of an earlier build. |
+| `stuck` | `str` | Why this daemon cannot bring the sandbox back: it refuses a wake and a reset. The text tells what to do. `""` when the daemon can bring it back, and from a daemon of an earlier build. See the field `stuck` in [the HTTP API](http-api.md#the-sandbox-object). |
 
 ## `Snapshot`
 
@@ -732,6 +758,7 @@ Until then, the bridge, the helper and the lease of the sandbox stay too, and th
 | `metadata` | `Dict[str, str]` | The metadata. |
 | `created_at` | `Optional[datetime]` | The time of creation. |
 | `excluded_paths` | `Tuple[str, ...]` | The directories of the sandbox that the snapshot does not contain. |
+| `isolation` | `str` | The isolation of the sandbox that the snapshot came from, for example `"gvisor"` or `"trusted"`. Only a snapshot with `"trusted"` can start a trusted sandbox. `""` from a daemon of an earlier build. |
 
 | Method | Returns | Meaning |
 |---|---|---|
@@ -795,7 +822,7 @@ data.delete()
 ## `Pool`
 
 A pool keeps sandboxes started for one image or one snapshot.
-A `Sandbox.create` call for the same image or snapshot, `cpus`, `memory_mb` and `network` gets a waiting sandbox.
+A `Sandbox.create` call for the same image or snapshot, `isolation`, `cpus`, `memory_mb` and `network` gets a waiting sandbox.
 A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon creates that sandbox in the usual way.
 
 | Field | Type | Meaning |
@@ -803,6 +830,7 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 | `id` | `str` | The identifier of the pool. |
 | `image` | `str` | The image of the sandboxes. `""` for a pool of a snapshot. |
 | `snapshot` | `str` | The snapshot of the sandboxes. `""` for a pool of an image. |
+| `isolation` | `str` | The isolation of the sandboxes: the isolation of the daemon, or `"trusted"`. `""` from a daemon of an earlier build. |
 | `size` | `int` | The number of sandboxes that the pool keeps. |
 | `cpus` | `float` | The CPU limit of each sandbox. |
 | `memory_mb` | `int` | The memory limit of each sandbox, in MiB. |
@@ -814,18 +842,20 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 ### `Pool.create`
 
 ```python
-Pool.create(image=None, *, size, snapshot=None, cpus=None, memory_mb=None,
-            network=True, placement=None, url=None, api_key=None) -> Pool
+Pool.create(image=None, *, size, snapshot=None, isolation=None, cpus=None,
+            memory_mb=None, network=True, placement=None, url=None,
+            api_key=None) -> Pool
 ```
 
 This class method creates a pool. It returns immediately, and the daemon starts the sandboxes after that.
-If a pool for the same image or snapshot, `cpus`, `memory_mb` and `network` exists, the call changes its size.
+If a pool for the same image or snapshot, `isolation`, `cpus`, `memory_mb` and `network` exists, the call changes its size.
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | `Optional[str]` | The default image of the daemon | The image of the sandboxes. |
 | `size` | `int` | necessary | The number of sandboxes to keep. The minimum is 1. |
 | `snapshot` | `str`, `Snapshot` or `None` | `None` | A snapshot to start from. Do not give `image` with it. |
+| `isolation` | `Optional[str]` | The isolation of the daemon | `"trusted"` for a pool of trusted sandboxes, on a daemon with `--allow-trusted`. Only `Sandbox.create(..., isolation="trusted")` gets a sandbox from it. |
 | `cpus` | `Optional[float]` | The default of the daemon | CPU cores of each sandbox. |
 | `memory_mb` | `Optional[int]` | The default of the daemon | Memory of each sandbox in MiB. |
 | `network` | `bool` | `True` | `False` gives sandboxes without networking. |
@@ -870,7 +900,8 @@ boxfork.host_info(*, url=None, api_key=None) -> Dict[str, Any]
 ```
 
 `gpus()` lists the GPUs of the host. On a host without a GPU, the list is empty.
-`host_info()` returns the answer of `GET /v1/info` as a dictionary. [http-api.md](http-api.md) describes its fields.
+`host_info()` returns the answer of `GET /v1/info` as a dictionary. [http-api.md](http-api.md#get-v1info) describes its fields.
+`allow_trusted` is `True` if the daemon permits trusted sandboxes. It is `False` from a daemon of an earlier build, which does not give the field.
 
 | Field of `GPU` | Type | Meaning |
 |---|---|---|
