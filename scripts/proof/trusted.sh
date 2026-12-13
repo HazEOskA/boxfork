@@ -24,10 +24,13 @@
 #   DENY='sed -i "s/^BOXFORK_EXTRA_ARGS=.*/BOXFORK_EXTRA_ARGS=/" /etc/boxfork/boxfork.env && systemctl restart boxfork'
 #
 # The script leaves the daemon as DENY makes it. Run it as root on the
-# machine of the daemon: it needs the boxfork command, docker, curl and
-# python3 (PY runs python3 in another way). The check of the metadata
-# address needs something that answers at 169.254.169.254:80 for a plain
-# container, as on a cloud; where nothing answers, it says SKIP.
+# machine of the daemon: it needs the boxfork command, docker, curl, ip
+# and python3 (PY runs python3 in another way). The check of the metadata
+# address uses the metadata service of the cloud where this machine reaches
+# one at 169.254.169.254:80. Elsewhere the script puts a stand-in there,
+# which the machine reaches by forwarding, as it reaches the service of a
+# cloud: a server in a network namespace of its own, behind a pair of
+# virtual links. It removes the stand-in at the end. No check is skipped.
 # Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
@@ -80,17 +83,56 @@ denied() {
 }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
-cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
-runtime() { docker inspect -f '{{.HostConfig.Runtime}}' "$(cid "$1")"; }
-ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(cid "$1")"; }
-boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
+# dk <arguments>: what docker answers, or "docker-failed" and why: no check
+# passes on an answer that a docker that failed left empty.
+dk() {
+	if out="$(docker "$@" 2>&1)"; then
+		[ -z "$out" ] || printf '%s\n' "$out"
+	else
+		echo "docker-failed: $out"
+	fi
+}
+cid() { dk ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
+runtime() { dk inspect -f '{{.HostConfig.Runtime}}' "$(cid "$1")"; }
+addr() { dk inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(cid "$1")"; }
+boxes() { dk ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
 # plain: every container of boxfork that does not run under gVisor, one id
 # a line, sorted.
 plain() {
-	docker ps -aq --no-trunc --filter label=boxfork.managed=true | while read -r c; do
-		[ "$(docker inspect -f '{{.HostConfig.Runtime}}' "$c")" = runsc ] || echo "$c"
+	dk ps -aq --no-trunc --filter label=boxfork.managed=true | while read -r c; do
+		[ "$(dk inspect -f '{{.HostConfig.Runtime}}' "$c")" = runsc ] || echo "$c"
 	done | sort
 }
+# The stand-in for the metadata service, if the script made one.
+MDNS=""
+MDPID=""
+standin() {
+	if timeout 5 bash -c "exec 3<>/dev/tcp/$METADATA/80" 2>/dev/null; then
+		echo "      this machine reaches a metadata service at $METADATA:80; the check uses it"
+		return 0
+	fi
+	MDNS="bxmd$$"
+	ip netns add "$MDNS" &&
+		ip link add "${MDNS}h" type veth peer name "${MDNS}n" &&
+		ip link set "${MDNS}n" netns "$MDNS" &&
+		ip addr add 169.254.169.253/30 dev "${MDNS}h" &&
+		ip link set "${MDNS}h" up &&
+		ip netns exec "$MDNS" ip addr add "$METADATA/30" dev "${MDNS}n" &&
+		ip netns exec "$MDNS" ip link set "${MDNS}n" up || return 1
+	(cd "$T" && exec ip netns exec "$MDNS" $PY -m http.server 80 --bind "$METADATA") >/dev/null 2>&1 &
+	MDPID=$!
+	echo "      nothing answers at $METADATA:80 on this machine; a stand-in in the network namespace $MDNS does"
+	until_true 100 timeout 2 bash -c "exec 3<>/dev/tcp/$METADATA/80"
+}
+cleanup() {
+	[ -z "$MDPID" ] || kill "$MDPID" 2>/dev/null
+	if [ -n "$MDNS" ]; then
+		ip link del "${MDNS}h" 2>/dev/null
+		ip netns del "$MDNS" 2>/dev/null
+	fi
+	rm -rf "$T"
+}
+trap cleanup EXIT
 level() { api GET "/v1/sandboxes/$1" | j 'd.get("isolation")'; }
 state() { api GET "/v1/sandboxes/$1" | j 'd.get("state")'; }
 # create <body>: prints the id of the new sandbox, or nothing.
@@ -165,6 +207,7 @@ mcp() { $PY "$T/mcp.py" "$BOXFORK" >"$T/mcp" 2>"$T/mcp.err" || echo "MCP=failed 
 mcpline() { sed -n "s/^$1=//p" "$T/mcp" | head -n 1; }
 
 echo "== start"
+check "docker answers" dk version
 check "no container of boxfork runs" [ "$(boxes)" = 0 ]
 restart "$DENY" false
 same "the daemon reports gvisor isolation" "$(api GET /v1/info | j 'd["isolation"]')" gvisor
@@ -212,12 +255,14 @@ has "boxfork info says it is permitted" "$(bx info)" "permitted (--allow-trusted
 # What the daemon reports is what the engine did.
 same "docker: the trusted sandbox runs under runc" "$(runtime "$tr")" runc
 same "docker: the default one runs under runsc" "$(runtime "$gv")" runsc
-same "docker: the trusted sandbox has every capability dropped" "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$(cid "$tr")")" '["ALL"]'
-same "docker: it adds none" "$(docker inspect -f '{{json .HostConfig.CapAdd}}' "$(cid "$tr")")" null
-same "docker: it is not privileged" "$(docker inspect -f '{{.HostConfig.Privileged}}' "$(cid "$tr")")" false
-same "docker: no-new-privileges, and no seccomp profile named" "$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$(cid "$tr")")" '["no-new-privileges"]'
-same "docker: its memory limit is the default one's" "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$(cid "$tr")")" "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$(cid "$gv")")"
-same "docker: it is on the sandbox network" "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(cid "$tr")")" boxfork
+same "docker: the trusted sandbox has every capability dropped" "$(dk inspect -f '{{json .HostConfig.CapDrop}}' "$(cid "$tr")")" '["ALL"]'
+same "docker: it adds none" "$(dk inspect -f '{{json .HostConfig.CapAdd}}' "$(cid "$tr")")" null
+same "docker: it is not privileged" "$(dk inspect -f '{{.HostConfig.Privileged}}' "$(cid "$tr")")" false
+same "docker: no-new-privileges, and no seccomp profile named" "$(dk inspect -f '{{json .HostConfig.SecurityOpt}}' "$(cid "$tr")")" '["no-new-privileges"]'
+lt="$(dk inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$(cid "$tr")")"
+lg="$(dk inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' "$(cid "$gv")")"
+check "docker: its memory, CPU and process limits ($lt) are the default one's ($lg)" sh -c "echo '$lt' | grep -Eq '^[1-9][0-9]* [1-9][0-9]* [1-9][0-9]*\$' && [ '$lt' = '$lg' ]"
+same "docker: it is on the sandbox network" "$(dk inspect -f '{{.HostConfig.NetworkMode}}' "$(cid "$tr")")" boxfork
 host="$(uname -r)"
 same "the trusted sandbox has the kernel of this machine" "$(bx exec "$tr" 'uname -r')" "$host"
 k="$(bx exec "$gv" 'uname -r')"
@@ -247,8 +292,8 @@ echo "== 4. the trusted sandbox reaches no other sandbox and no metadata service
 check "control: the sandbox under gVisor reads its own server" listen "$gv" 8000 gvisor
 check "control: the second trusted sandbox reads its own server" listen "$tr2" 8001 trusted
 check "control: the trusted sandbox reads its own server" listen "$tr" 8002 self
-gip="$(ip "$gv")"
-tip="$(ip "$tr2")"
+gip="$(addr "$gv")"
+tip="$(addr "$tr2")"
 has "control: this machine reaches the server under gVisor at $gip" "$(timeout 5 bash -c "exec 3<>/dev/tcp/$gip/8000 && head -n 1 <&3" 2>/dev/null)" "hello from gvisor"
 has "control: this machine reaches the server in the second trusted sandbox at $tip" "$(timeout 5 bash -c "exec 3<>/dev/tcp/$tip/8001 && head -n 1 <&3" 2>/dev/null)" "hello from trusted"
 lacks "attack: the trusted sandbox connects to the sandbox under gVisor" "$(tcp "$tr" "$gip" 8000)" hello
@@ -260,13 +305,15 @@ same "the trusted sandbox has the name servers of the sandbox under gVisor" "$(b
 has "control: a container outside boxfork on the network boxfork finds the name of a sandbox" "$(docker run --rm --network boxfork "$IMAGE" getent hosts "boxfork-$gv" 2>&1)" "boxfork-$gv"
 same "attack: a name lookup in the trusted sandbox finds another sandbox" "$(bx exec "$tr" "getent hosts boxfork-$gv; echo status=\$?" 2>&1)" "status=2"
 same "GET /v1/info says the metadata service is blocked" "$(api GET /v1/info | j 'str(d["metadata_blocked"]).lower()')" true
-if docker run --rm --network bridge "$IMAGE" timeout 5 bash -c "exec 3<>/dev/tcp/$METADATA/80" >/dev/null 2>&1; then
-	pass "control: a plain container outside boxfork connects to $METADATA:80"
-	# REJECT is the daemon's rule: the connection is refused, not lost.
-	denied "attack: the trusted sandbox connects to $METADATA:80" "$tr" "timeout 5 bash -c 'exec 3<>/dev/tcp/$METADATA/80'" "Connection refused"
+if standin; then
+	pass "something answers at $METADATA:80: the cloud's metadata service, or the stand-in"
 else
-	echo "SKIP  the metadata address: nothing answers at $METADATA:80 for a plain container on this machine"
+	bad "nothing answers at $METADATA:80, and the stand-in could not be made"
 fi
+check "control: a plain container outside boxfork connects to $METADATA:80" docker run --rm --network bridge "$IMAGE" timeout 5 bash -c "exec 3<>/dev/tcp/$METADATA/80"
+# REJECT is the daemon's rule: the connection is refused, not lost.
+denied "attack: the trusted sandbox connects to $METADATA:80" "$tr" "timeout 5 bash -c 'exec 3<>/dev/tcp/$METADATA/80'" "Connection refused"
+denied "attack: the sandbox under gVisor connects to $METADATA:80" "$gv" "timeout 5 bash -c 'exec 3<>/dev/tcp/$METADATA/80'" "Connection refused"
 
 echo "== 5. the tool kit and MCP, where the host permits it"
 res="$(api POST /v1/tools/sandbox_create '{"isolation":"trusted","timeout_seconds":900}')"
@@ -372,8 +419,7 @@ bx kill "$tr" "$tr2" "$gv" "$s" "$fg" "$b" >/dev/null
 api DELETE "/v1/snapshots/$st" >/dev/null
 api DELETE "/v1/snapshots/$sg" >/dev/null
 check "no sandbox is left" [ "$(api GET /v1/sandboxes | j 'len(d["sandboxes"])')" = 0 ]
-until_true 300 [ "$(boxes)" = 0 ]
+until_true 300 sh -c '[ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l)" -eq 0 ]'
 check "no container of boxfork is left" [ "$(boxes)" = 0 ]
-rm -rf "$T"
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ] || exit 1

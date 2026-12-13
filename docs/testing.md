@@ -402,9 +402,10 @@ In that mode the daemon makes no container, and `docker` inside the container pr
   Check 5b needs a daemon without `--max-timeout`: a run with no timeout of its own asks for four hours.
   Its check 5b needs the default timeout of the daemon, `5m`.
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
-- For `trusted.sh`: `python3`, and the two commands `ALLOW` and `DENY`. `ALLOW` restarts the daemon with `--allow-trusted`, and `DENY` restarts it without the flag.
+- For `trusted.sh`: `python3`, `ip`, and the two commands `ALLOW` and `DENY`. `ALLOW` restarts the daemon with `--allow-trusted`, and `DENY` restarts it without the flag.
   The header of the script gives the two commands for the service of the installer, and the script leaves the daemon as `DENY` makes it.
-  Its check of the metadata address needs something that answers at `169.254.169.254:80` for a plain container, as on a cloud. Where nothing answers, the check says `SKIP`.
+  Where the machine reaches no metadata service at `169.254.169.254:80`, the script puts a stand-in there and removes it at the end.
+  The stand-in is a server in a network namespace of its own, which the machine reaches by forwarding, as a service of a cloud.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
   A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
@@ -549,7 +550,7 @@ These are the facts that the script shows:
 
 The script proves the trusted level of one sandbox on Docker with gVisor.
 Each attack is a check that passes when the attack fails, and a control shows that the same step works where it must.
-`docker inspect` makes sure of each container from the outside.
+`docker inspect` makes sure of each container from the outside. A check that reads `docker` fails when `docker` fails, and no check is skipped.
 
 | Section | What it proves |
 |---|---|
@@ -557,16 +558,17 @@ Each attack is a check that passes when the attack fails, and a control shows th
 | 1. Without `--allow-trusted` | A trusted sandbox is refused through the HTTP API, the CLI, a pool, the tool kit, MCP and a fork, with 403 `not_permitted` and a message that names the flag. MCP gives the description of the argument. An explicit `gvisor` gives a sandbox under `runsc`, and a level that does not exist gets 400. |
 | 2. With `--allow-trusted` | A trusted sandbox runs under `runc` beside a sandbox under `runsc`. Its container has `CapDrop` `ALL`, no added capability, no privileged mode, only `no-new-privileges` in `SecurityOpt`, the limits of the other sandbox, and the network `boxfork`. `uname -r` gives the kernel of the machine in it, and the kernel of gVisor in the other. The API, `boxfork ls` and `boxfork info` show the level. |
 | 3. No privilege of the host kernel | In `/proc/self/status` the five sets of capabilities are 0, `NoNewPrivs` is 1 and `Seccomp` is 2. As root, these operations fail: `chown` to another user, `mknod`, `mount`, a raw socket, a change of the clock, and a hard limit of open files made larger. The same `chown` works under gVisor. The sandbox sees only its own processes. |
-| 4. The network | A trusted sandbox cannot connect to a sandbox under gVisor or to another trusted sandbox. A sandbox under gVisor cannot connect to a trusted sandbox. The machine reaches each server. A trusted sandbox cannot connect to `169.254.169.254:80`, and a plain container outside boxfork can. |
+| 4. The network | A trusted sandbox cannot connect to a sandbox under gVisor or to another trusted sandbox. A sandbox under gVisor cannot connect to a trusted sandbox. The machine reaches each server. A trusted sandbox has the name servers of the sandbox under gVisor, and a name lookup in it does not find another sandbox, which a container outside boxfork on the network does. A trusted sandbox and a sandbox under gVisor cannot connect to `169.254.169.254:80`, and a plain container outside boxfork can. |
 | 5. The tool kit and MCP | Each makes a trusted sandbox, and its text says `trusted (no gVisor)`. `sandbox_list` over MCP gives the level. |
 | 6. Fork, snapshot, reset and pool | A fork of a trusted sandbox is trusted, and a fork that asks for `gvisor` runs under `runsc`. A snapshot keeps the level. A trusted snapshot starts a trusted sandbox and a sandbox under gVisor, with its files. A reset of a sandbox under gVisor to a trusted snapshot keeps it under gVisor. A pool of trusted sandboxes gives none to a request of the default level. A trusted sandbox with an idle time is suspended. |
 | 7. A restart without `--allow-trusted` | The trusted sandbox stays in the same container, reports `trusted` and runs its commands. These get 403: a new trusted sandbox, also from the trusted snapshot, a fork that keeps the level or asks for it, a reset, a wake of the suspended trusted sandbox, a new trusted pool, the tool kit and MCP. A fork that asks for `gvisor` and a sandbox from the trusted snapshot run under `runsc`. The trusted pool has 0 ready, and `last_error` names the flag. `docker` shows no new container without gVisor, and the waiting sandbox of the pool is gone. |
 | End | No sandbox and no container of boxfork are left. |
 
-On 13 December 2026, 108 checks passed and none failed on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
-That machine has no metadata service of a cloud. A stand-in in a network namespace answered at `169.254.169.254`, so the check of section 4 ran.
-On a GitHub-hosted runner, that check runs only where something answers at that address. Else it says `SKIP`.
+On 13 December 2026, 114 checks passed, none failed and none was skipped, on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+That machine has no metadata service of a cloud, so the script put its stand-in at `169.254.169.254`.
 A break-it run with a daemon that kept the capabilities and did not refuse the level failed 10 checks.
+In a break-it run without the rule of the daemon for the metadata address, a trusted sandbox connected to the stand-in.
+The check of section 4 fails on that.
 
 ### When you write a proof script
 

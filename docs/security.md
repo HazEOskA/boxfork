@@ -1300,10 +1300,10 @@ This list is as important as the lists above: each item is a gap that boxfork do
   [testing.md](testing.md#what-ci-runs) gives that run.
 - The other runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
 - The tests of the rules in this page use the test engine. [testing.md](testing.md) says what the test engine cannot show.
-- The trusted level ran in the proof script [scripts/proof/trusted.sh](../scripts/proof/trusted.sh): 108 checks passed and none failed.
+- The trusted level ran in the proof script [scripts/proof/trusted.sh](../scripts/proof/trusted.sh): 114 checks passed, none failed and none was skipped.
   It ran by hand on arm64 with kernel 7.1.8, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
   The e2e workflow runs it on x86_64. [testing.md](testing.md#what-trustedsh-proves) gives each check.
-- That machine has no metadata service of a cloud. A stand-in answered at `169.254.169.254` for the check of the firewall rule.
+- That machine has no metadata service of a cloud. The script put a stand-in at `169.254.169.254` for the check of the firewall rule.
 - The trusted level on Podman is not proven. The API of Podman can accept the name of a runtime and use another one. The daemon then removes the sandbox, because the check of the runtime fails.
 - The trusted level with `crun`, and a trusted sandbox with a GPU, are not proven.
 - Nobody attacked a trusted sandbox with a real defect of a kernel.
