@@ -470,6 +470,10 @@ That is the one end which means that the answer is whole.
 A bridge that did not end on its own throws `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
 
+On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
+The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
+The bytes and the end of the stream come from the program in the sandbox. They are as trusted as the code in the sandbox.
+
 `sendAll` after `endInput()` throws `BoxforkError`: the write side is gone, and the bytes reach nothing.
 
 A port that nothing listens on throws `APIError` with the code `port_closed`.
@@ -543,7 +547,8 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 - A client that goes away without a word keeps the connection open. For a port that sends nothing, the timeout of the sandbox ends the connection.
 - A local connection of a forward that breaks reaches the program in the sandbox as the end of its input, and not as an error.
 - A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
-- A control service and a cluster on Kubernetes refuse both calls with `APIError` and the code `unsupported`.
+- A control service refuses both calls with `APIError` and the code `unsupported`. So does a cluster on Kubernetes before 1.30.
+  On Kubernetes 1.30 and later the route is the same as on a daemon. The TypeScript SDK did not run against a cluster.
 - A daemon that `SIGKILL` or a crash of its machine ends resets nothing. The system closes its connections, so over HTTP `recv` gives an empty array, as for a whole answer.
 
 ## `SandboxInfo`

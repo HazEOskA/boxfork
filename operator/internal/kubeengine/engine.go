@@ -93,6 +93,26 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// SessionStall is the longest the bytes of a session may wait, in
+	// either direction, before the engine cuts the session: see
+	// DefaultSessionStall.
+	SessionStall time.Duration
+	// SessionBeat is how often the engine sends a frame to the helper of a
+	// session at the latest: see DefaultSessionBeat.
+	SessionBeat time.Duration
+	// GoneGrace is how long a session or a command keeps its exec once its
+	// sandbox is gone or ended on its own: an exec that the end of its pod
+	// does not end is cut then.
+	GoneGrace time.Duration
+	// ExecList is the name of the SandboxPodSet that the chart's admission
+	// policy reads, where the chart has the policy: a refusal of the policy
+	// reads it to say why.
+	ExecList string
+	// ExecPolicyLag is the longest an exec waits for the chart's admission
+	// policy to see the pod of a new sandbox. The operator puts the pod on
+	// the policy's list once it makes the pod, and the API server sees the
+	// list some time after that.
+	ExecPolicyLag time.Duration
 	// PolicyWait is the longest the network check waits for the operator to
 	// see the network policy in effect on the pods of its sandboxes.
 	PolicyWait time.Duration
@@ -154,6 +174,18 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.CloseGrace == 0 {
 		cfg.CloseGrace = 2 * time.Second
+	}
+	if cfg.SessionStall == 0 {
+		cfg.SessionStall = DefaultSessionStall
+	}
+	if cfg.SessionBeat == 0 {
+		cfg.SessionBeat = DefaultSessionBeat
+	}
+	if cfg.GoneGrace == 0 {
+		cfg.GoneGrace = 5 * time.Second
+	}
+	if cfg.ExecPolicyLag == 0 {
+		cfg.ExecPolicyLag = 10 * time.Second
 	}
 	if cfg.PolicyWait == 0 {
 		cfg.PolicyWait = 30 * time.Second

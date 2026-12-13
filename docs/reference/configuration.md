@@ -49,6 +49,7 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 | `--max-snapshots <n>` | `0` | The maximum number of snapshots at one time. `0` means no limit. Temporary snapshots do not count. |
 | `--max-volumes <n>` | `0` | The maximum number of volumes at one time. `0` means no limit. |
 | `--pids-limit <n>` | `4096` | The maximum number of processes of one sandbox at one time. The value must be more than zero. With `--isolation process` it is the limit of the Linux user of the sandbox. |
+| `--max-sessions <n>` | `0`: the value of `--pids-limit` divided by 32, thus 128 | The maximum number of terminal sessions and port bridges that one sandbox has open at one time. Each is a process of the helper in the sandbox. The next one gets 429 with the code `limit_reached`. |
 | `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. `0` means that the daemon keeps none. Waiting sandboxes do not count for `--max-sandboxes`. |
 | `--connection-idle <duration>` | `1m` | The time that the daemon keeps the kept connection of a sandbox open after its last command. `0` gives each command its own connection. |
 | `--volume name:/path[:ro]` | none | A volume that the daemon mounts in each new sandbox. `:ro` mounts it read-only. The daemon creates the volume if it does not exist. You can give this flag more than one time. |

@@ -125,6 +125,7 @@ func runOperator(args []string) error {
 	startTimeout := fl.Duration("move-start-timeout", 5*time.Minute, "the longest a move waits for the next pod of a sandbox to run; then the next pod is deleted, the move fails and the sandbox stays")
 	leaderElect := fl.Bool("leader-elect", false, "reconcile only while this operator holds the lease <release>-boxfork-operator in the namespace: one operator runs at a time, also in a rollout")
 	agentNamespace := fl.String("agent-namespace", "", "the namespace of the node agents: a move off a node where no agent runs fails at once, and says so (empty: no check)")
+	execList := fl.String("exec-allow-list", "", "the SandboxPodSet that lists the pods of the release's Sandboxes, which the chart's admission policy permits the API service an exec into (empty: no list)")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -188,6 +189,12 @@ func runOperator(args []string) error {
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if *execList != "" {
+		l := &controller.ExecList{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Namespace: *namespace, Name: *execList, Release: *release}
+		if err := l.SetupWithManager(mgr); err != nil {
+			return err
+		}
+	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return err
 	}
@@ -195,7 +202,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
-		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "move_on_drain", *moves, "version", version)
+		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "move_on_drain", *moves, "exec_allow_list", *execList, "version", version)
 	return mgr.Start(ctx)
 }
 
@@ -249,6 +256,8 @@ func runAPI(args []string) error {
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
 	maxSandboxes := fl.Int("max-sandboxes", 0, "most sandboxes at once (0 = no limit)")
+	apiExecList := fl.String("exec-allow-list", "", "the SandboxPodSet that the chart's admission policy reads, which the operator writes: a refusal of the policy reads it to say why (empty: no policy)")
+	maxSessions := fl.Int("max-sessions", 0, fmt.Sprintf("most terminal sessions and port bridges one sandbox may have open at once (0 = %d / %d, from the default limit of processes of a sandbox)", 4096, sandbox.SessionCost))
 	cpus := fl.Float64("default-cpus", 1, "CPUs of sandboxes that do not set them")
 	memory := fl.Int("default-memory-mb", 1024, "memory of sandboxes that do not set it, in MiB")
 	policy := fl.String("network-policy", "", "the network policy that keeps sandboxes apart; empty: none")
@@ -339,7 +348,7 @@ func runAPI(args []string) error {
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
-		Snapshots: *snapshots, SaveTimeout: *saveTimeout,
+		Snapshots: *snapshots, SaveTimeout: *saveTimeout, ExecList: *apiExecList,
 		Log: log,
 	})
 	if err != nil {
@@ -361,7 +370,7 @@ func runAPI(args []string) error {
 		StatePath: filepath.Join(*stateDir, "state.json"),
 		Runtime:   det.Runtime, Isolation: det.Isolation,
 		DefaultImage: *image, DefaultTimeout: *timeout, MaxTimeout: *maxTimeout,
-		MaxSandboxes: *maxSandboxes, DefaultCPUs: *cpus, DefaultMemoryMB: *memory,
+		MaxSandboxes: *maxSandboxes, MaxSessions: *maxSessions, DefaultCPUs: *cpus, DefaultMemoryMB: *memory,
 		Version: version, Log: log,
 	})
 	if err != nil {
@@ -465,6 +474,15 @@ func serve(ctx context.Context, log *slog.Logger, srv *api.Server, ln net.Listen
 	// The sandboxes keep running: they are recorded and taken up again on
 	// the next start.
 	log.Info("shutting down; sandboxes keep running")
+	// The sessions end first, as on a daemon (stopServing in cmd/boxfork):
+	// Shutdown does not wait for an upgraded connection, and the engine
+	// keeps the program of a session open after its client is gone, so the
+	// hangup is what ends it. Each step has a budget of its own, so a
+	// sandbox that answers its hangup slowly takes none of the time of the
+	// requests.
+	sessCtx, cancelSessions := context.WithTimeout(context.Background(), 5*time.Second)
+	srv.Manager.EndSessions(sessCtx)
+	cancelSessions()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutCtx); err != nil {

@@ -21,14 +21,29 @@
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
 # RESTART is the command that restarts the daemon, such as
 # "systemctl restart boxfork"; the check of a restart needs it.
-# Needs the boxfork command, python3, curl and docker. Set PY to run python3
-# in another way, for example in a container on a machine that has none.
-# Exits 1 if a check failed.
+# PLATFORM says where the sandboxes are, for the checks from the outside:
+# docker (the default), the containers of this machine's docker; or
+# kubernetes, the Sandbox objects and pods of the namespace NS (default
+# boxfork), through kubectl. SOCKETS is a command that prints the
+# established TCP connections of the daemon's own port as "ss -tno" prints
+# them; the default runs ss on this machine, for the port of URL.
+# scripts/proof/k8s-sessions.sh runs this script against an API service on
+# Kubernetes.
+# Needs the boxfork command, python3, curl, and docker or kubectl. Set PY to
+# run python3 in another way, for example in a container on a machine that
+# has none. Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
 RESTART="${RESTART:-}"
+# KILL_API is the command that kills the daemon or the API service with
+# SIGKILL, as a crash ends it, and has it start again: on a machine,
+# "systemctl kill -s KILL boxfork; systemctl restart boxfork".
+KILL_API="${KILL_API:-}"
+PLATFORM="${PLATFORM:-docker}"
+NS="${NS:-boxfork}"
+SOCKETS="${SOCKETS:-}"
 BOXFORK="${BOXFORK:-boxfork}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
@@ -69,15 +84,67 @@ api() {
 	cat "$T/body"
 }
 field() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
-cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
-boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
+# cid <id>: the container of a sandbox, or on Kubernetes its pod; nothing
+# for a sandbox that has none.
+cid() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -o jsonpath='{range .items[*]}{.status.podName}{" "}{.spec.labels.boxfork\.id}{"\n"}{end}' |
+			awk -v id="$1" '$2 == id && $1 != "" { print $1 }'
+	else
+		docker ps -aq --no-trunc --filter "label=boxfork.id=$1"
+	fi
+}
+# boxes: how many sandboxes of boxfork exist, as containers or as Sandbox
+# objects that the API service made.
+boxes() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api --no-headers 2>/dev/null | wc -l | tr -d ' '
+	else
+		docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '
+	fi
+}
+no_boxes() { [ "$(boxes)" = 0 ]; }
+# inside <container> <command...>: runs a command in a sandbox from the
+# outside, past boxfork.
+inside() {
+	c="$1"
+	shift
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl -n "$NS" exec "$c" -c sandbox -- "$@"
+	else
+		docker exec "$c" "$@"
+	fi
+}
+# lacks_cmd <container> <command>: true when the sandbox answers that it
+# has no such command. A sandbox that does not answer is not a sandbox
+# without it.
+lacks_cmd() { out="$(inside "$1" sh -c "command -v $2 || echo none" 2>/dev/null)"; [ "$out" = none ]; }
+# runtime_of <container>: the runtime that runs it: the runtime of the
+# container, or the handler of the pod's RuntimeClass.
+runtime_of() {
+	if [ "$PLATFORM" = kubernetes ]; then
+		kubectl get runtimeclass "$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.spec.runtimeClassName}')" -o jsonpath='{.handler}'
+	else
+		docker inspect -f '{{.HostConfig.Runtime}}' "$1"
+	fi
+}
 state() { api GET "/v1/sandboxes/$1" | field state; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
+# procs_of <container>: the command lines of its processes, one a line. A
+# sandbox that does not answer, or that answers nothing, is a failure, and
+# never a sandbox without the process: ps lists itself at least.
+procs_of() { out="$(inside "$1" ps -eo args= 2>/dev/null)" && [ -n "$out" ] && printf '%s\n' "$out"; }
 # has_proc <container> <text>: true while a process of it holds the text in
-# its command line
-has_proc() { docker exec "$1" ps -eo args= 2>/dev/null | grep -q -- "$2"; }
-no_proc() { ! has_proc "$1" "$2"; }
+# its command line; no_proc: true when the sandbox answered and none does.
+has_proc() { list="$(procs_of "$1")" && printf '%s\n' "$list" | grep -q -- "$2"; }
+no_proc() { list="$(procs_of "$1")" && ! printf '%s\n' "$list" | grep -q -- "$2"; }
+# api_conns: the number of connections of the API service to the API
+# server, which API_CONNS lists from the network of its pod. The API service
+# always holds one, its watch of the Sandboxes, so a count of none is no
+# measure: api_conns then fails.
+api_conns() { n="$(sh -c "$API_CONNS" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')"; [ "$n" -gt 0 ] && echo "$n"; }
+conns_at_most() { n="$(api_conns)" && [ "$n" -le "$1" ]; }
 # pty <check> <sandbox>: runs one check of shell_pty.py into $T/pty
 pty() {
 	if $PY "$HERE/shell_pty.py" "$1" "$2" >"$T/pty" 2>"$T/pty.err"; then
@@ -90,7 +157,7 @@ pty() {
 ptyfield() { sed -n "s/^$1=//p" "$T/pty" | head -n 1; }
 
 echo "== start"
-check "no container of boxfork runs" [ "$(boxes)" = 0 ]
+check "no sandbox of boxfork runs on $PLATFORM" [ "$(boxes)" = 0 ]
 info="$(api GET /v1/info)"
 same "the daemon reports $ISOLATION isolation" "$(printf '%s' "$info" | field isolation)" "$ISOLATION"
 check "python3 can drive a pseudo-terminal" $PY -c 'import pty, termios, fcntl'
@@ -202,8 +269,7 @@ if pty size "$sb"; then
 	same "the client exits 0 when the shell exits 0" "$(ptyfield status)" "0"
 	if [ "$ISOLATION" = gvisor ]; then
 		has "the kernel in the session is gVisor's" "$(ptyfield kernel)" "gvisor"
-		check "the engine runs the container with gVisor" \
-			sh -c "[ \"\$(docker inspect -f '{{.HostConfig.Runtime}}' \"$(cid "$sb")\")\" = runsc ]"
+		same "the engine runs the container with gVisor" "$(runtime_of "$(cid "$sb")")" runsc
 	fi
 else
 	bad "a session on a pseudo-terminal could not be opened"
@@ -300,7 +366,7 @@ echo "== 8. a suspended sandbox wakes for a session"
 out="$(printf 'printf "WOKE:%%s\\n" "$(uname -r)"\nexit 0\n' | bx shell "$idle")"
 has "a session brings a suspended sandbox back" "$out" "WOKE:"
 same "the sandbox runs again" "$(state "$idle")" "running"
-check "the sandbox has a container again" [ -n "$(cid "$idle")" ]
+check "the sandbox has a container again, or a pod on Kubernetes" [ -n "$(cid "$idle")" ]
 bx kill "$idle" >/dev/null
 
 echo "== 9. a kill ends an open session"
@@ -377,11 +443,11 @@ echo "== 10b. an image without tr and without grep gets the hangup too"
 # helper does the work itself now.
 bare="$(bx create --timeout 15m)"
 bcid="$(cid "$bare")"
-docker exec "$bcid" sh -c 'mv "$(command -v tr)" /tr.away && mv "$(command -v grep)" /grep.away' >/dev/null 2>&1 \
+inside "$bcid" sh -c 'mv "$(command -v tr)" /tr.away && mv "$(command -v grep)" /grep.away' >/dev/null 2>&1 \
 	&& pass "tr and grep are moved aside in the sandbox" \
 	|| bad "tr and grep could not be moved aside"
-check "the sandbox has no tr" sh -c "! docker exec '$bcid' sh -c 'command -v tr'"
-check "the sandbox has no grep" sh -c "! docker exec '$bcid' sh -c 'command -v grep'"
+check "the sandbox has no tr" lacks_cmd "$bcid" tr
+check "the sandbox has no grep" lacks_cmd "$bcid" grep
 printf 'printf "BARE:%%s\\n" open\nsleep 600\n' >"$T/in"
 "$BOXFORK" shell "$bare" <"$T/in" >"$T/bare" 2>&1 &
 barepid=$!
@@ -439,7 +505,7 @@ if [ -n "$RESTART" ]; then
 	until_true 300 has_proc "$jcid" "sleep 900" || bad "the job does not run in the sandbox"
 	# The job carries the mark of the session that started it, which is
 	# what the start of the daemon used to look for.
-	marked="$(docker exec "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
+	marked="$(inside "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
 	has "the job carries the mark of its session" "$marked" "BOXFORK_SESSION=term_"
 	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
 	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
@@ -458,11 +524,19 @@ fi
 
 echo "== 11. what the daemon refuses"
 paused="$(bx create --timeout 15m)"
-bx pause "$paused" >/dev/null
-apiterm "/v1/sandboxes/$paused/shell" '{}' >/dev/null
-same "a session in a paused sandbox is a 409" "$(cat "$T/status")" "409"
-has "and its code says why" "$(cat "$T/body")" "sandbox_paused"
-bx resume "$paused" >/dev/null
+if [ "$PLATFORM" = kubernetes ]; then
+	# Kubernetes has no paused sandbox: a pause is refused before it starts,
+	# and so the sandbox takes its sessions.
+	api POST "/v1/sandboxes/$paused/pause" >/dev/null
+	same "a pause on Kubernetes is a 501" "$(cat "$T/status")" "501"
+	has "and its code says why" "$(cat "$T/body")" "unsupported"
+else
+	bx pause "$paused" >/dev/null
+	apiterm "/v1/sandboxes/$paused/shell" '{}' >/dev/null
+	same "a session in a paused sandbox is a 409" "$(cat "$T/status")" "409"
+	has "and its code says why" "$(cat "$T/body")" "sandbox_paused"
+	bx resume "$paused" >/dev/null
+fi
 bx kill "$paused" >/dev/null
 apiterm "/v1/sandboxes/sbx_nope/shell" '{}' >/dev/null
 same "a session in a sandbox that does not exist is a 404" "$(cat "$T/status")" "404"
@@ -492,23 +566,130 @@ echo "== 12. a client that reads slowly keeps its output and its exit status"
 # The defect this proves: the exit frame had a write deadline of 30
 # seconds, so a reader such as "boxfork shell sbx | less" lost the exit
 # status of its program.
-mkfifo "$T/slow"
-( exec 3<"$T/slow"; sleep 40; cat <&3 >"$T/slow.out" ) &
-slowpid=$!
-start="$(date +%s)"
-bx shell "$sb" -- /bin/sh -c 'head -c 2000000 /dev/urandom | base64; exit 5' </dev/null >"$T/slow" 2>"$T/slow.err"
-status=$?
-took=$(( $(date +%s) - start ))
-wait "$slowpid"
-same "the client that read nothing for 40s still gets the exit status" "$status" 5
-check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= 35) }"
-slow=$(wc -c <"$T/slow.out" | tr -d " ")
-check "the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2500000) }"
-lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+#
+# The program here ends at once, and its output waits on the way for the
+# reader. On Kubernetes the exec of the API server dropped what it still
+# carried when its process ended, and a reader that paused for 5 seconds
+# then lost the end of the output; the helper of a session now ends only
+# once the API service has the status.
+#
+# The rule on each machine: a client that pauses gets the whole output and
+# the exit status, or a cut that it is told of; never an end with bytes
+# missing. How much of the output the sockets on the way hold differs from
+# machine to machine, so whether a long pause leaves the API service
+# waiting is not fixed: a pause of 55 seconds may end either way on
+# Kubernetes. A pause shorter than the 45 seconds of the API service never
+# gets a cut, and a daemon cuts no pause at all.
+# slow_session <seconds> <program>: a session whose reader reads nothing
+# for so long.
+slow_session() {
+	rm -f "$T/slow"
+	mkfifo "$T/slow"
+	( exec 3<"$T/slow"; sleep "$1"; cat <&3 >"$T/slow.out" ) &
+	slowpid=$!
+	start="$(date +%s)"
+	bx shell "$sb" -- /bin/sh -c "$2" </dev/null >"$T/slow" 2>"$T/slow.err"
+	status=$?
+	took=$(( $(date +%s) - start ))
+	wait "$slowpid"
+	slow=$(wc -c <"$T/slow.out" | tr -d " ")
+}
+answer='head -c 2000000 /dev/urandom | base64; exit 5'
+for stall in 5 25 40 55; do
+	slow_session "$stall" "$answer"
+	check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
+	if [ "$status" = 5 ] && [ "$slow" -gt 2700000 ]; then
+		pass "the client that read nothing for ${stall}s after the end got the whole output ($slow bytes) and the exit status"
+		lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	elif [ "$PLATFORM" = kubernetes ] && [ "$stall" -ge 45 ] && [ "$status" != 5 ] &&
+		grep -q "ended before the program" "$T/slow.err"; then
+		pass "the client that read nothing for ${stall}s after the end is told that the session was cut short (status $status, $slow bytes)"
+	else
+		bad "the client that read nothing for ${stall}s after the end got status $status and $slow bytes, and neither the whole output with the status nor a cut that it is told of: $(head -c 200 "$T/slow.err")"
+	fi
+done
+if [ "$PLATFORM" = kubernetes ]; then
+	# A stall that is certain on any machine: a program that writes without
+	# end, and a reader that takes nothing for 75 seconds. The sockets on the
+	# way fill whatever their size, the API service then waits, and after 45
+	# seconds it cuts the session before client-go ends its WebSocket.
+	if [ -n "${API_CONNS:-}" ]; then
+		conns_before="$(api_conns)" || bad "the connections of the API service could not be measured: $API_CONNS gives none"
+	fi
+	stall_at="$(date +%s)"
+	slow_session 75 'exec cat /dev/zero'
+	check "a client that takes nothing of an output without end is cut (status $status, after ${took}s)" test "$status" != 0
+	has "and it is told that the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	has "and it is told that its own pause is why" "$(cat "$T/slow.err")" "left its output waiting"
+	check "and the program of the session is ended" until_true 600 no_proc "$(cid "$sb")" "cat /dev/zero"
+	check "and no helper of a session is left" until_true 600 no_proc "$(cid "$sb")" "guest session"
+	if [ -n "${conns_before:-}" ]; then
+		# What a cut leaves in the API service: client-go keeps the goroutine
+		# of its heartbeat and the connection of an exec whose write timed
+		# out, and logs a failed ping each 5 seconds for as long as it runs.
+		check "the API service holds no connection of the session after the cut ($conns_before before it)" until_true 300 conns_at_most "$conns_before"
+		sleep 12
+		pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"
+		same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
+	fi
+fi
+echo "== 12b. nothing of a session is left after each kind of end"
+# Nothing reads what such a session writes, so its program and, on
+# Kubernetes, the helper of its session must end, or they hold processes of
+# the sandbox for good. The sandbox still runs; each count reads its
+# processes.
+# leftover <text...>: true when the sandbox answered and no helper of a
+# session and no process with one of the texts is left in it.
+leftover_none() {
+	list="$(procs_of "$(cid "$sb")")" || return 1
+	printf '%s\n' "$list" | grep -q -e 'guest session' && return 1
+	for text in "$@"; do printf '%s\n' "$list" | grep -q -- "$text" && return 1; done
+	return 0
+}
+counts() { procs_of "$(cid "$sb")" | grep -c -e 'guest session' -e "$1"; }
+# A client killed while its output is pending, five at once.
+for i in 1 2 3 4 5; do
+	( bx shell "$sb" -- /bin/sh -c 'exec seq 1 100000001' </dev/null >/dev/null 2>&1 & p=$!; sleep 2; kill -9 "$p" ) &
+done
+wait
+if until_true 900 leftover_none "seq 1 100000001"; then
+	pass "nothing is left of five sessions whose clients were killed with output pending"
+else
+	bad "of five sessions whose clients were killed, $(counts "seq 1 100000001") helpers and programs are left after 90s"
+fi
+if [ -n "$KILL_API" ]; then
+	# The daemon or the API service is killed under sessions: two that
+	# wait, and one whose output its client does not take.
+	bx shell "$sb" -- /bin/sh -c 'exec sleep 612' </dev/null >/dev/null 2>&1 &
+	k1=$!
+	bx shell "$sb" -- /bin/sh -c 'exec sleep 612' </dev/null >/dev/null 2>&1 &
+	k2=$!
+	rm -f "$T/stuck"
+	mkfifo "$T/stuck"
+	( exec 3<"$T/stuck"; sleep 600 ) &
+	stuckreader=$!
+	bx shell "$sb" -- /bin/sh -c 'exec seq 1 100000002' </dev/null >"$T/stuck" 2>/dev/null &
+	k3=$!
+	until_true 300 has_proc "$(cid "$sb")" "sleep 612" || bad "the sessions before the kill did not start"
+	sh -c "$KILL_API" >/dev/null 2>&1 || bad "the daemon could not be killed with: $KILL_API"
+	until_true 1800 curl -fsS "$URL/v1/health" >/dev/null || bad "the daemon is not back after: $KILL_API"
+	if until_true 1500 leftover_none "sleep 612" "seq 1 100000002"; then
+		pass "nothing is left of three sessions whose daemon was killed"
+	else
+		bad "of three sessions whose daemon was killed, $(counts "sleep 612") helpers and programs are left after 150s"
+	fi
+	kill -9 "$k1" "$k2" "$k3" "$stuckreader" 2>/dev/null
+	wait "$k1" "$k2" "$k3" "$stuckreader" 2>/dev/null
+	same "and the sandbox still runs a command" "$(bx exec "$sb" "echo alive" 2>&1)" "alive"
+else
+	echo "SKIP  a kill of the daemon under sessions: give KILL_API"
+fi
+
 # A peer that is really gone is found by TCP keep-alive, which Go puts on
 # each connection that it accepts.
-if command -v ss >/dev/null 2>&1; then
+if [ -n "$SOCKETS" ] || command -v ss >/dev/null 2>&1; then
 	port="${URL##*:}"
+	[ -n "$SOCKETS" ] || SOCKETS="ss -tno state established sport = :$port"
 	printf 'printf "KA:%%s\n" open\nsleep 30\n' >"$T/in"
 	"$BOXFORK" shell "$sb" <"$T/in" >"$T/ka" 2>&1 &
 	kapid=$!
@@ -516,11 +697,13 @@ if command -v ss >/dev/null 2>&1; then
 	# Every connection of the daemon that is open now, and the session is
 	# one of them: a check that reads the first socket with a timer cannot
 	# fail for the session alone.
-	ss -tno state established "sport = :$port" 2>/dev/null | tail -n +2 >"$T/socks"
+	sh -c "$SOCKETS" 2>/dev/null | tail -n +2 >"$T/socks"
 	open=$(wc -l <"$T/socks" | tr -d ' ')
 	withka=$(grep -c keepalive "$T/socks")
 	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
-	if [ "$open" -ge 1 ] && [ "$open" = "$withka" ]; then
+	if [ "$open" = 0 ]; then
+		bad "the keep-alive could not be measured: $SOCKETS shows no connection of the daemon, though the session is open"
+	elif [ "$open" = "$withka" ]; then
 		pass "each of the $open connections of the daemon has TCP keep-alive on (timer $ka)"
 	else
 		bad "$withka of the $open connections of the daemon have a keep-alive timer: $(head -n 3 "$T/socks")"
@@ -533,8 +716,17 @@ fi
 
 echo "== end"
 bx kill "$sb" >/dev/null
-check "no sandbox is left" [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]
-check "no container of boxfork is left" [ "$(boxes)" = 0 ]
+if [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]; then
+	pass "no sandbox is left"
+else
+	bad "no sandbox is left: $(bx ls 2>&1 | tail -n +2 | tr '\n' ' ')"
+fi
+if until_true 600 no_boxes; then
+	pass "no sandbox of boxfork is left on $PLATFORM"
+else
+	bad "no sandbox of boxfork is left on $PLATFORM: $(boxes) are"
+	[ "$PLATFORM" = kubernetes ] && kubectl -n "$NS" get sandboxes -l boxfork.dev/created-by=api -o wide 2>&1 | sed 's/^/      /'
+fi
 rm -rf "$T"
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ] || exit 1

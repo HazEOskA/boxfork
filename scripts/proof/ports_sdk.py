@@ -27,12 +27,15 @@ and exits 1. The checks:
 """
 import base64
 import hashlib
+import http.client
+import json
 import os
 import socket
 import statistics
 import struct
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sdk", "python", "src"))
@@ -181,14 +184,47 @@ def serve_resets(port):
         threading.Thread(target=lambda c=conn: resets(c), daemon=True).start()
 
 
+FLOOD_MIB = 256
+
+
+def floods(conn):
+    """A program that sends 256 MiB and closes its side: far more than the
+    buffers on the way to a client hold, so a client that reads nothing
+    holds up the stream of the bridge on any machine. The path through
+    Kubernetes held about 18 MiB, and the socket of a client takes up to
+    32 MiB where the kernel lets it."""
+    piece = bytes(range(256)) * 4096
+    try:
+        for _ in range(FLOOD_MIB):
+            conn.sendall(piece)
+    except OSError as e:
+        # A client that was cut goes away in the middle; the rest is for
+        # nobody, and the log of the sandbox says so.
+        print("floods: the client went away:", e, file=sys.stderr)
+    conn.close()
+
+
+def serve_floods(port):
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ln.bind(("127.0.0.1", port))
+    ln.listen(64)
+    while True:
+        conn, _ = ln.accept()
+        threading.Thread(target=lambda c=conn: floods(c), daemon=True).start()
+
+
 threading.Thread(target=serve_websockets, args=(PORT + 1,), daemon=True).start()
 threading.Thread(target=serve_resets, args=(PORT + 2,), daemon=True).start()
+threading.Thread(target=serve_floods, args=(PORT + 4,), daemon=True).start()
 http.server.ThreadingHTTPServer.daemon_threads = True
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
 '''
 
 #: The path of the servers inside a sandbox.
 SERVERS_PATH = "/tmp/boxfork-ports-servers.py"
+# What the flood server of SERVERS sends, in MiB: the two must agree.
+FLOOD_MIB = 256
 
 #: The bytes that the page of the sandbox answers with.
 PAGE = b"hello from the sandbox"
@@ -424,6 +460,34 @@ def check_reset(sandbox_id, port):
     asyncio.run(run())
 
 
+def check_stall(sandbox_id, port, seconds):
+    """A client that reads nothing for so many seconds while the program in
+    the sandbox has 256 MiB more to send, and then reads on.
+
+    It says how many bytes arrived and how the stream ended. A stream that
+    ends cleanly must hold every byte: a clean end with bytes missing is the
+    one answer that no client can tell from a whole one.
+    """
+    sbx = connect(sandbox_id)
+    want = FLOOD_MIB << 20
+    got = 0
+    with sbx.open_port(int(port)) as stream:
+        got += len(stream.recv())
+        time.sleep(float(seconds))
+        try:
+            while True:
+                piece = stream.recv()
+                if not piece:
+                    break
+                got += len(piece)
+            end = "clean"
+        except BridgeCut:
+            end = "a cut"
+        except OSError as e:
+            end = "%s: %s" % (type(e).__name__, e)
+    say(got=got, want=want, end=end, whole="yes" if got == want else "no")
+
+
 def check_listens(sandbox_id, port):
     """A bridge to a port, and the first line of what the program answers.
 
@@ -479,6 +543,41 @@ def check_closed(sandbox_id, port):
         say(code="none", message="the bridge opened")
     except APIError as e:
         say(code=e.code, message=str(e).replace("\n", " "))
+
+
+def check_limit(sandbox_id, port, n):
+    """The limit of sessions of one sandbox: n bridges open at once, and the
+    sandbox still runs a command and keeps a file; the next bridge is
+    refused with a time to try again, before anything starts in it."""
+    sbx = connect(sandbox_id)
+    streams = []
+    try:
+        for _ in range(int(n)):
+            streams.append(sbx.open_port(int(port)))
+        say(opened=len(streams))
+        result = sbx.run("echo alive")
+        say(command=result.stdout.strip(), command_exit=result.exit_code)
+        sbx.files.write("/tmp/boxfork-limit-check", "kept")
+        say(file=sbx.files.read("/tmp/boxfork-limit-check"))
+        # The request of the SDK, by hand, to read the header of the
+        # refusal: urllib would send "Connection: close" in place of the
+        # upgrade.
+        url = urllib.parse.urlsplit(os.environ["BOXFORK_URL"])
+        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = cls(url.hostname, url.port, timeout=60)
+        conn.request("POST", f"/v1/sandboxes/{sandbox_id}/ports/{port}", headers={
+            "Authorization": "Bearer " + os.environ["BOXFORK_API_KEY"],
+            "Connection": "Upgrade", "Upgrade": "boxfork-port", "Content-Length": "0"})
+        resp = conn.getresponse()
+        if resp.status == 101:
+            say(next="opened")
+        else:
+            body = json.loads(resp.read() or b"{}")
+            say(next=resp.status, next_code=body.get("error", {}).get("code", ""), retry_after=resp.getheader("Retry-After", ""))
+        conn.close()
+    finally:
+        for stream in streams:
+            stream.close()
 
 
 def check_refused(sandbox_id):
@@ -706,9 +805,9 @@ def check_latency(sandbox_id, port, count):
 
 
 CHECKS = {
-    "serve": check_serve, "forward": check_forward, "aforward": check_aforward,
+    "serve": check_serve, "forward": check_forward, "aforward": check_aforward, "stall": check_stall,
     "websocket": check_websocket, "bytes": check_bytes, "abytes": check_abytes,
-    "many": check_many, "closed": check_closed, "refused": check_refused,
+    "many": check_many, "closed": check_closed, "refused": check_refused, "limit": check_limit,
     "gone": check_gone, "killed": check_killed, "closes": check_closes,
     "acloses": check_acloses, "cutcli": check_cutcli, "reset": check_reset,
     "listens": check_listens, "latency": check_latency,

@@ -483,7 +483,7 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
 - A run that fails after the setup keeps the snapshot.
   The setup finished, so the next run of the recipe starts from it.
 - A session that the daemon refuses is a program that never started, so the sandbox goes.
-  A control service, and a cluster on Kubernetes, refuse each session.
+  A control service refuses each session, and so does a cluster on Kubernetes before 1.30.
   The run then removes the sandbox and the snapshot that it made, and writes the refusal of the daemon.
 
 #### What comes out of a sandbox
@@ -720,7 +720,7 @@ With `--tty` and a pipe for the input, your terminal is not in raw mode.
 In rare cases, a signal in raw mode ends the command with the status 1 and the message of the row below it.
 The settings of your terminal go back in each of these cases.
 
-A session ends before the program in four cases:
+A session ends before the program in these cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or a timeout.
   The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
@@ -728,16 +728,31 @@ A session ends before the program in four cases:
 - The program closed its outputs and the engine gives no status for it in five seconds.
 - The stream of the program from the engine stops in the middle of a part.
   The daemon then does not know how the program ended, and it ends the program with `SIGHUP`.
+- On Kubernetes, the bytes of the session waited for 45 seconds.
+- On Kubernetes, the helper in the sandbox sent a frame that a helper does not send.
 
-The daemon gives no exit status in these cases.
+The daemon gives no exit status in these cases. It gives the reason, and `boxfork shell` prints it after the message.
 A status that the engine can still answer with is the status of the kill or of the hangup.
 It is not the status that the program chose.
+
+The output and the exit status come from the program and the helper in the sandbox.
+They are as trusted as the code in the sandbox: a program in the sandbox can give any exit status and any output.
 
 A session that you ask for while the daemon stops is refused with the code `daemon_stopping`.
 The sandboxes keep running, so you can open the session again once the daemon runs.
 
-A control service, and a cluster on Kubernetes, refuse a session.
+A control service refuses a session. A cluster on Kubernetes before 1.30 refuses one too.
 `boxfork shell` then prints the reason and gives status 1.
+
+On Kubernetes 1.30 and later, a session works as on a daemon, with these differences:
+
+- A sandbox from a pod made before the upgrade to this release has no session: `boxfork shell` prints the code `helper_too_old`. Create the sandbox again.
+- A session is cut short when its client reads nothing for 45 seconds while output waits for it, also after the program ended.
+  That occurs only while the program has more to write than the buffers hold.
+  `boxfork shell sbx | less` at one page for that long is such a client. The program can still run: the daemon ends it with the hangup.
+  The message then says that the client left its output waiting for 45 seconds.
+- A program that takes none of its input for 45 seconds gets its session cut short too. That occurs only while you have more to send than the buffers hold.
+- One sandbox has a maximum of 32 terminal sessions and port bridges at once by default, where a daemon has 128. The value `api.maxSessions` of the chart sets it.
 
 ### `boxfork port-forward`
 
@@ -830,8 +845,18 @@ On a daemon with `--isolation process`, each sandbox has a range of TCP ports of
 The daemon refuses a port outside that range, and the message names the range.
 A program in the sandbox reads the range from the variables `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX`, or it takes the one port that `BOXFORK_PORT` names.
 
-A control service, and a cluster on Kubernetes, refuse the bridge.
+A control service refuses the bridge, and so does a cluster on Kubernetes before 1.30.
 Each connection then prints the reason.
+
+On Kubernetes 1.30 and later, the bridge works as on a daemon, with these differences:
+
+- Each new connection is one exec of the API server: about 20 ms, and the API server carries each byte.
+- A sandbox from a pod made before the upgrade to this release gives the code `helper_too_old`. Create the sandbox again.
+- A local client gets a reset when it reads nothing for 45 seconds while the port has more to send than the buffers hold.
+  That holds also after the program in the sandbox closed its side.
+  The command prints that the answer is not whole.
+- Through `kubectl port-forward` to the API service, a reset reaches the command as an ordinary end, and `kubectl port-forward` stops.
+  Use a NodePort, a load balancer or an ingress that passes an upgrade.
 
 [python-sdk.md](python-sdk.md#ports) gives the same work in Python, where `forward` needs no second process.
 

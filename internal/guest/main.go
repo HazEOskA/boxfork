@@ -26,6 +26,14 @@ import (
 //
 // 5 added the confine command, the launcher of the process isolation mode.
 //
+// 7 added the session command, which starts the program of a terminal
+// session or of a port bridge on Kubernetes with an environment and a
+// folder of its own. A sandbox of an earlier build carries a helper
+// without it; such a sandbox on Kubernetes then has no session, and the
+// daemon says that it must be made again. A daemon on Docker does not use
+// the command. 7 also reads the mark of the hangup from its input, so that
+// the mark is not in the command line of an exec.
+//
 // 6 has the launcher read its spec from a descriptor and not from its
 // command line, which every sandbox can read. That mode keeps one copy of
 // the helper for the whole machine, and a daemon puts its own copy there
@@ -34,12 +42,12 @@ import (
 // found again keeps its first process, which runs the earlier helper's
 // init; every process started after the restart goes through this
 // launcher.
-const Version = "6"
+const Version = "7"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | confine -- <command> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | confine -- <command> [argument...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -75,8 +83,10 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 2
 		}
 		return runBridge(args[1], in, out)
+	case "session":
+		return runSession(in, out, errOut)
 	case "hangup":
-		return runHangUp(args[1:], out, errOut)
+		return runHangUp(args[1:], in, out, errOut)
 	case "procs":
 		return runProcs(out, errOut)
 	case "gpus":

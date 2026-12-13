@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"text/template"
@@ -92,10 +93,17 @@ func renderGoOver(t *testing.T, base map[string]any, values string, cluster map[
 	}
 	var chart map[string]any
 	read(t, "Chart.yaml", &chart)
+	// The cluster runs Kubernetes 1.37, or the version of
+	// cluster["KubeVersion"]["Version"].
+	kube := "v1.37.0"
+	if v, ok := cluster["KubeVersion"]["Version"].(string); ok {
+		kube = v
+	}
 	data := map[string]any{
-		"Values":  merge(base, over),
-		"Release": map[string]any{"Name": release, "Namespace": namespace, "Service": "Helm"},
-		"Chart":   map[string]any{"Name": chart["name"], "Version": chart["version"], "AppVersion": chart["appVersion"]},
+		"Values":       merge(base, over),
+		"Release":      map[string]any{"Name": release, "Namespace": namespace, "Service": "Helm"},
+		"Chart":        map[string]any{"Name": chart["name"], "Version": chart["version"], "AppVersion": chart["appVersion"]},
+		"Capabilities": map[string]any{"KubeVersion": map[string]any{"Version": kube}},
 	}
 
 	// As Helm: a missing key is nil, and a field of nil is an error.
@@ -155,6 +163,26 @@ func funcs(tpl *template.Template) template.FuncMap {
 		"toYaml": func(v any) (string, error) {
 			b, err := yaml.Marshal(v)
 			return strings.TrimSuffix(string(b), "\n"), err
+		},
+		// The one form the chart uses: "<1.30-0" against "v1.37.0".
+		"semverCompare": func(constraint, version string) (bool, error) {
+			minor := func(v string) (int, error) {
+				v = strings.TrimPrefix(strings.TrimPrefix(v, "<"), "v")
+				parts := strings.SplitN(v, ".", 3)
+				if len(parts) < 2 || parts[0] != "1" {
+					return 0, fmt.Errorf("semverCompare: %q", v)
+				}
+				return strconv.Atoi(strings.TrimSuffix(parts[1], "-0"))
+			}
+			if !strings.HasPrefix(constraint, "<") {
+				return false, fmt.Errorf("semverCompare: only < is here, not %q", constraint)
+			}
+			want, err := minor(constraint)
+			if err != nil {
+				return false, err
+			}
+			got, err := minor(version)
+			return got < want, err
 		},
 		"indent":  indent,
 		"nindent": func(n int, s string) string { return "\n" + indent(n, s) },

@@ -121,7 +121,7 @@ func (m *Manager) sizeAllowed(size int, except *poolRecord) error {
 	}
 	max := m.cfg.MaxPooled
 	if max < 0 {
-		return &LimitError{"this host keeps no sandboxes ready (it was started with --max-pooled 0)"}
+		return &LimitError{Msg: "this host keeps no sandboxes ready (it was started with --max-pooled 0)"}
 	}
 	others := 0
 	for _, pool := range m.pools {
@@ -131,9 +131,9 @@ func (m *Manager) sizeAllowed(size int, except *poolRecord) error {
 	}
 	switch {
 	case size > max:
-		return &LimitError{fmt.Sprintf("this host keeps at most %d sandboxes ready", max)}
+		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %d sandboxes ready", max)}
 	case others+size > max:
-		return &LimitError{fmt.Sprintf("this host keeps at most %d sandboxes ready in all its pools, and the other pools keep %d", max, others)}
+		return &LimitError{Msg: fmt.Sprintf("this host keeps at most %d sandboxes ready in all its pools, and the other pools keep %d", max, others)}
 	}
 	return nil
 }

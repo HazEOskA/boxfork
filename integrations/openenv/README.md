@@ -200,7 +200,9 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 
 - **The provider cannot read the `CMD` of an image.** The daemon clears that `CMD` when it creates the sandbox, and its API reports no part of the configuration of an image. An image without `openenv.yaml` needs `cmd`.
 - **One connection for each step costs one exec.** A client of OpenEnv keeps one WebSocket open, so it pays that cost one time. A client that opens a connection for each step pays about 10 ms for each step.
-- **A control service and a cluster on Kubernetes refuse a forward.** They answer the code `unsupported`. Point the provider at the daemon of one machine.
+- **A control service refuses a forward, and so does a cluster on Kubernetes before 1.30.** They answer the code `unsupported`.
+  Point the provider at the daemon of one machine, or at the API service of a cluster of 1.30 or later.
+  The provider did not run against a cluster yet: `scripts/proof/ports.sh` ran the `forward` of the SDK there.
 - **The port of `openenv.yaml` is not read.** The provider uses `BOXFORK_PORT` of the sandbox or port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
 - **The question for the port is one command, in the process isolation mode only.** Each start in a sandbox of that mode runs one command that reads `BOXFORK_PORT` and `TMPDIR`. A sandbox that is a container is asked nothing.
 - **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.

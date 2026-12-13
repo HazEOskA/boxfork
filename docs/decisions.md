@@ -32,9 +32,9 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. Each release from 0.1.0 of 6 December 2026 uses it. |
-| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, and on Kubernetes with decision 36. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
-| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
+| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, and on Kubernetes with decision 36. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
@@ -43,6 +43,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 33 | A limit of GPUs for one session, in which a suspended sandbox keeps its share | Accepted on 13 December 2026 |
 | 34 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
+| 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Not through a control service yet. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -633,7 +634,7 @@ The first question was thus whether a session goes that way.
   Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The idle time starts again when it ends.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
-- A control service and a cluster on Kubernetes refuse a session with the code `unsupported`.
+- A control service refuses a session with the code `unsupported`. A cluster on Kubernetes refused one too, until decision 36.
   An engine says beforehand that it holds no session (`engine.NoSessions`), so a suspended sandbox is not woken only to be refused.
 
 **Reason.**
@@ -895,7 +896,7 @@ The question is where that one command belongs, and what it is permitted to keep
 - No field of `GET /v1/info` gives the longest life that a daemon permits.
   The command reads it out of the refusal of the daemon, which names it.
   A daemon whose message changes costs a run its four hours and nothing else.
-- A control service, and a cluster on Kubernetes, hold no session (decision 24).
+- A control service, and a cluster on Kubernetes before 1.30, hold no session (decisions 24 and 32).
   The command learns this only when it opens the session, which is after the setup.
   It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.
   The CLI cannot know it beforehand: no field of `GET /v1/info` says it, and a request that asks is a request that starts a session.
@@ -990,7 +991,7 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox ends it, and a kill or a reset ends it.
   One sandbox takes many bridges at the same time.
-- A control service and a cluster on Kubernetes refuse the route with the code `unsupported`, as they refuse a terminal session.
+- A control service refuses the route with the code `unsupported`, as it refuses a terminal session. A cluster on Kubernetes refused it too, until decision 36.
 - The CLI has `boxfork port-forward`. The Python SDK has `Sandbox.forward` and `Sandbox.open_port`, in both clients.
 
 **Reason.**
@@ -1531,3 +1532,158 @@ A review found this on 13 December 2026, as issue [#169](https://github.com/mvpl
 - After a change of mode, a sandbox of the earlier mode cannot be reset or woken until the daemon has that mode again. A person must start the daemon in that mode, or kill the sandbox.
 
 Source: `containerRefused`, `levelOf` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `poolLike` in [internal/sandbox/pool.go](../internal/sandbox/pool.go). [security.md](security.md#a-sandbox-keeps-its-isolation) gives the rule.
+
+## 36. A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames
+
+**Context.** Decisions 24 and 26 built terminal sessions and port bridges on a daemon.
+On Kubernetes the API service refused both with 501 and the code `unsupported`.
+Thus a trainer on a cluster did not reach port 8000 of an environment of OpenEnv.
+Decision 5 still holds: nothing connects to a sandbox over the network, and no port of a sandbox is published.
+
+**Decision.**
+
+- The Kubernetes engine runs each session as one exec of the API server, `pods/exec`, over a WebSocket with the protocol `v5.channel.k8s.io`.
+  A session does not use SPDY. The commands of decision 13 keep SPDY as a fallback.
+- The exec runs the helper's command `guest session`, which version 7 of the helper adds. The exec has no terminal of its own.
+  The command writes a first line, `BOXFORK-SESSION-READY`.
+  Then it reads the program, its environment, its folder and the size of its terminal as one frame of its input.
+  It writes a second line, `BOXFORK-SESSION-START`, and starts the program as its child.
+- After the second line, the engine and the command talk in the frames of `guest run`.
+  The input, its end, a new size of the terminal and `FrameExitRead` go to the command. The two outputs and the status come from it.
+  A program that asks for a terminal gets one of the command, and its bytes go in frames too.
+- The command ends only after the engine sends `FrameExitRead`, which says that the engine read the status.
+  The end of the stream for the client is that status. An exec that ends without it is a cut.
+- The session ends with the program, and not with a job that the program left in the background.
+- The engine gives the stream to the manager after the second line.
+  The routes, the frames, the codes, the lease, the mark of the session and the hangup are those of a daemon.
+- The engine cuts a session whose bytes waited for 45 seconds in one direction.
+  These are output that the client does not take, or input that the program does not take.
+  The constant is `DefaultSessionStall`, and the setting `SessionStall` of the engine.
+- A sandbox that is removed, or that ended on its own, cuts each of its sessions after 5 seconds. An exec that ended before is not cut.
+- The helper of a session never outlives its engine:
+  - The end of its input without `FrameExitRead` ends each process of the session, and then the helper, within 5 seconds.
+  - The engine sends `FrameBeat` each 15 seconds. A helper that waits for a frame and gets none for 60 seconds ends in the same way.
+  - The helper runs itself again after the handshake, with the variables of the session. Thus the mark of the session is in its environment, and the hangup ends it.
+
+  The API service keeps the marks of its open sessions in its state file. After a kill, the next API service sends their hangups.
+- The engine takes no frame of the helper larger than 32 KiB, `guest.MaxSessionFrame`. A larger header is a cut at once, and a frame that stays unfinished for 45 seconds is a cut.
+- One sandbox has a maximum of 32 sessions at once by default on Kubernetes, the value `api.maxSessions` of the chart. A daemon keeps 128.
+  A session keeps its place until its processes are gone. The refusal at the limit has `Retry-After: 5`.
+- A terminal session that ends without the exit status of its program gets a last frame, `ShellCut`, with the reason in words.
+  A bridge is cut with a reset, which carries nothing. So the text of the error of a cut names each cause, also the 45 seconds of a client that took nothing.
+- A pod with a helper of an earlier build gets 409 with the code `helper_too_old`, and the message says to make the sandbox again.
+- An API server before Kubernetes 1.30 gets 501 with the code `unsupported` before the manager touches the sandbox.
+  An API server or a proxy that refuses the WebSocket gets the same answer at the first session.
+- A move of the sandbox to another node cuts each of its sessions.
+  The client of a bridge then reads a reset, and a terminal session ends without an exit frame.
+- The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy.
+  The value `execPolicy.enabled` turns it on, and it is on by default.
+  The operator keeps the names of the pods of the sandboxes of its release in a `SandboxPodSet`, `<release>-sandbox-pods`, which the policy reads.
+  `SandboxPodSet` is a custom resource of its own for that list.
+
+  The list holds a maximum of 20,000 names and 1 MiB of names. A name of a pod that is gone always leaves the list.
+  A pod that the full list leaves out gets 429 with the code `limit_reached` for a session or a command.
+
+**Reason.**
+
+- **The exec of the API server, not a connection to the pod.** This keeps decision 5 on Kubernetes: a sandbox without network has sessions too.
+  The API service has had the right on `pods/exec` since the first phase on Kubernetes, for its commands. A session adds no right.
+- **The exec is good enough for a bridge, if its end waits.** These are measurements on a kind cluster, Kubernetes 1.37, a pod under gVisor.
+  - An exec opened in 19.9 ms at the median and 21.6 ms at the 90th percentile, of 30.
+  - 4 MiB with each of the 256 byte values came back the same.
+  - A writer to a program that read nothing stopped after about 18 MiB, the buffers on the way.
+  - A process stayed in the pod after its client cut the exec, with a terminal and without one. Thus the mark and the hangup of decision 24 stay.
+- **The end of the helper waits for the engine.** When the process of an exec ends, the API server drops what the exec still carries for a reader that is slow.
+  Its stream to the node (`moby/spdystream`) has one queue for each kind of frame.
+  The end of the process closes the queue of the output while that queue holds bytes.
+
+  On the cluster, a client of client-go read nothing for 5 to 12 seconds after the program ended, and it lost part of 2 MiB.
+  Over SPDY it then got a clean end with bytes missing. Over a WebSocket it got a cut.
+  A program that did not end yet lost nothing in the same test. Thus the helper keeps the exec until the engine has each byte.
+- **Frames, not the bytes of the program.** The end of the output must be a frame that the engine can find, and the bytes of a program can hold any value.
+  The end of the input and the size of a terminal in frames do not depend on what an exec of the cluster passes on.
+- **A terminal of the helper.** A terminal of the exec joins the output and the end into one stream with no frames.
+  The terminal of the helper keeps the session and the status of the program in frames, with a terminal and without one.
+- **The cut at 45 seconds.** client-go ends a WebSocket when no answer to its heartbeat comes in 61 seconds.
+  It ends one too when one of its writes waits for 60 seconds. While the bytes of a session wait, its heartbeat does not move.
+  After such an end, client-go keeps the goroutine of its heartbeat and its connection to the API server.
+  It keeps them for as long as the API service runs, and the goroutine logs a failed ping each 5 seconds.
+  A cut of the engine 16 seconds before that closes the connection, and with it each of those goroutines.
+
+  For the same reason the close of a session ends the exec without the end of its input.
+  The library client-go writes that end with the deadline of its last write of input. After a minute without input, that write timed out.
+  A test with client-go and a WebSocket server counts the goroutines and the connections after each end of a session.
+  One of those ends comes after a minute without input.
+- **A WebSocket, not SPDY.** Over SPDY, the cancel of a stream whose program read no input did not return in 3 minutes.
+  A dump of the goroutines showed the close of the connection of client-go in a write that the full connection did not take.
+  Over a WebSocket the same cancel returned at once.
+- **The spec on the input, not on the command line.** An exec of Kubernetes has no environment and no folder of its own.
+  Its command line is a part of the request, and an audit log of the API server or a proxy can keep that request.
+  A variable of a client can be a secret. A command of a client already goes in a frame of `guest run`, and the mark of a hangup goes on the input too.
+- **A cut for a sandbox that ended.** An exec of a container that the limit of processes ended stayed open for about 10 minutes, and its client waited all that time.
+- **A list that the operator keeps.** A role of Kubernetes cannot select pods by a label, so the right reaches each pod of the namespace, the operator's too.
+  A person who controls the API service can then run a program in the pod of the operator and use the rights of the operator.
+  A ValidatingAdmissionPolicy sees only the name of the pod of an exec, not the pod.
+  The operator makes the pods, so it knows which pods are sandboxes, and the API service cannot write the list.
+- **A wait for the policy.** The policy sees the list some time after the operator writes it.
+  Thus an exec that the policy refuses runs again, for a maximum of 10 seconds.
+- **The helper ends without its engine.** Only the engine reads what the helper writes.
+  A review found helpers and their programs in the pod after a kill of the API service. Clients that were killed with output pending left them too.
+  They held tasks of the sandbox for as long as the sandbox ran. The hangup did not reach the helper, whose environment had no mark.
+
+  The beat is there because an exec can stay open on the side of the node after the API service is gone.
+  The silence counts only while the helper waits for a frame. Thus a program that does not read its input does not end a session that is healthy.
+- **A bound on a frame of the helper.** What answers runs in the sandbox, and a program there can write to the output of its helper.
+  A forged header of 4 MiB made the engine keep 4 MiB for that session. Many such sessions fill the memory of the API service.
+- **32 sessions on Kubernetes.** These are measurements on kind under gVisor. At 32 bridges, a bridge cost about 6 tasks of the node.
+  An idle sandbox had about 50 tasks, and the scope of a container has 307.
+  A sandbox ended at 43 bridges. At 32 it had 238 tasks and still ran a command and kept a file.
+
+  Check 14 of `ports.sh` proves that in CI. A daemon keeps 128, because a sandbox there has its own limit of 4096 processes.
+
+**Cost.**
+
+- Each byte of a bridge and of a terminal goes through the API server and the kubelet. The API server carries that traffic and can read it.
+  [security.md](security.md#a-port-bridge-and-a-terminal-on-kubernetes) gives what that means.
+- One exec for each connection, about 20 ms. A client that keeps its connection open pays it once.
+- Two processes of the helper for each session, its command and the program, where a daemon has one.
+  The limit of sessions of one sandbox counts them: see `--max-sessions` in [reference/cli.md](reference/cli.md).
+  The API service does not read the real limit of tasks of a pod. An administrator sizes `api.maxSessions` against it ([internals/kubernetes.md](internals/kubernetes.md#the-cost-of-a-session)).
+- A session that is closed keeps its place for a few seconds, until its processes are gone. A client that opens and closes at the limit gets 429 for that time.
+- A program of a session is ended 60 seconds after its engine fell silent. An exec that the node keeps open without the API service thus lasts a minute.
+- A client that reads nothing for 45 seconds, while the program has more to send than the buffers on the way hold, gets a cut.
+  After the program ended, that is the time too. A daemon has no such limit.
+  The Python SDK reads the cut as `BridgeCut`, and the CLI says that the answer is not whole.
+- A program that takes none of its input for 45 seconds gets its session cut too. That occurs only while the client has more to send than the buffers hold.
+- No session on Kubernetes before 1.30, and none through a proxy in front of the API server that refuses a WebSocket.
+- A sandbox from a pod made before the upgrade has no session. Make the sandbox again.
+- While the operator does not run, a new pod is not on the list. The name of a pod that is gone stays on it.
+  The policy then refuses an exec into the new pod. The API service says that the operator has not put the pod on the list.
+- A `helm upgrade` does not change the custom resources of a chart. Before the upgrade to this release, apply `operator/chart/crds/`.
+- The policy needs Kubernetes 1.30. The chart refuses an older cluster until `execPolicy.enabled` is `false`.
+- The streaming server of containerd ends an exec that is idle for 4 hours by default.
+  The library client-go and the API server send a ping each 5 seconds, which keeps an idle session open.
+  That is from the source code: nobody waited 4 hours.
+- Through `kubectl port-forward`, a reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
+  A check of a cut needs a path that passes a reset, such as a NodePort or a load balancer.
+- A control service does not carry a session yet.
+
+**Other choices.**
+
+- SPDY as a fallback, as the commands have. Not selected: see the reason above.
+- The environment in the command line, with `env` or `sh -c`. Not selected: the command line goes to the API server, and an image does not have to have `sh`.
+- The bytes of the program on the exec, with the end of the program as the end of the session. This was the first build.
+  Not selected: a client that paused for 5 seconds after the end of the program lost part of the output, as the reason above says.
+- The terminal of the exec. This was the first build too. Not selected: its stream has no place for the frame of the end.
+- A buffer in the API service for each session. Not selected: a buffer is bounded, and a client that pauses for longer than it holds loses the end again.
+- A list of names by a form, or a list of names to refuse. Not selected: a Sandbox that kubectl makes has a name of its own choice, and a list to refuse leaves each other pod open.
+- The list in a ConfigMap. Not selected: the API server reads such a parameter with its shared informer of ConfigMaps.
+  When such a policy is deleted, the API server stops that informer. A policy made again then reads a list that never changes.
+
+  On kind with Kubernetes 1.37, after `helm uninstall` and `helm install`, the policy refused the exec into each new sandbox.
+  The list stayed old until the API server restarted. A custom resource gets an informer of its own for each policy.
+- A namespace that holds only sandboxes. That is the right end state for the right on `pods/exec`.
+  It is a later issue, because the operator, the API service and the network policies change with it.
+- The mark of the hangup only on the program, as before. Not selected: the hangup then did not reach the helper, and a helper whose program ended in another way stayed.
+- A time limit on an idle helper without a beat. Not selected: an idle session, such as a terminal that a person keeps open, must stay open for hours.
+- A limit of sessions that the API service reads from the pod. That is better than a fixed number, and it is a later issue.

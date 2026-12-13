@@ -10,7 +10,8 @@
 //	guest dial <port>   pipe stdio to a TCP port inside the sandbox
 //	guest listen <port> take connections on a port until stdin ends
 //	guest bridge <port> carry one connection to a loopback port of the sandbox
-//	guest hangup <mark>  end a terminal session that a client left
+//	guest session       run a session's program with the spec on its input; framed stdio both ways
+//	guest hangup        end what a session left; the mark on its input
 //
 // That keeps a sandbox controllable with networking disabled, and means an
 // idle sandbox runs nothing but a sleeping PID 1. The one exception is `guest
@@ -31,13 +32,22 @@ const Path = "/.boxfork/guest"
 
 // Frame types. Daemon to guest frames are below 0x10, guest to daemon above.
 const (
-	FrameSpec     byte = 0x01 // JSON RunSpec; must be the first frame of `run`
+	FrameSpec     byte = 0x01 // JSON RunSpec, the first frame of `run`; JSON SessionSpec for `session`
 	FrameStdin    byte = 0x02 // bytes for the process's stdin (or a file body)
 	FrameStdinEOF byte = 0x03 // close stdin (or end of file body)
 	FrameSignal   byte = 0x04 // signal name or number, as text
 	// FrameClose stops a command of `serve` and everything it started.
 	// Nothing more is reported for it.
 	FrameClose byte = 0x05
+	// FrameResize sets the size of the terminal of a session: JSON
+	// TermSize.
+	FrameResize byte = 0x06
+	// FrameExitRead says that the daemon read the FrameExit of a session,
+	// so the session command may end: see session.go.
+	FrameExitRead byte = 0x07
+	// FrameBeat says that the engine of a session is there; it has no
+	// payload. See SessionSpec.BeatMS.
+	FrameBeat byte = 0x08
 
 	// FrameHello is the first frame of `serve`: JSON Hello.
 	FrameHello   byte = 0x10

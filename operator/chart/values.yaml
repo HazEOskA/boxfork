@@ -49,6 +49,14 @@ api:
   defaultTimeout: 5m
   maxTimeout: 0s
   maxSandboxes: 0
+  # The most terminal sessions and port bridges one sandbox has open at
+  # once. Each takes about 6 tasks of the node from the limit of tasks of
+  # the sandbox's pod (the kubelet's podPidsLimit, or the pids.max of the
+  # cgroup of the pod or its container), and a sandbox at that limit ends,
+  # files and all. 32 holds on kind, where a container got 307 tasks. Size
+  # it as described in docs/internals/kubernetes.md. 0 takes the daemon's
+  # default of 128.
+  maxSessions: 32
   defaultCPUs: 1
   defaultMemoryMB: 1024
   # The longest wait for a sandbox's pod to run, with its image pulled.
@@ -214,6 +222,20 @@ snapshots:
 # Network policies that keep sandboxes from each other and from the cloud's
 # metadata service. They work only with a network plugin that enforces
 # network policies; the API service checks that it does when it starts.
+# The API service runs the helper in sandbox pods through pods/exec, and a
+# role of Kubernetes cannot hold that right to some pods of a namespace: it
+# reaches each pod of the namespace, the operator's too. With
+# execPolicy.enabled, a ValidatingAdmissionPolicy holds the right to the
+# pods of this release's sandboxes. The API server refuses an exec of the
+# API service into each other pod. The operator keeps the names of those
+# pods in the SandboxPodSet <release>-sandbox-pods, which the policy reads.
+# The policy needs Kubernetes 1.30 or later, and the chart does not install
+# without it. Set enabled to false on an older cluster: then a person who
+# controls the API service can run a program in the operator's pod and use
+# the operator's rights.
+execPolicy:
+  enabled: true
+
 networkPolicy:
   enabled: true
   # The addresses of the clouds' metadata services, which sandboxes never

@@ -130,6 +130,7 @@ func serve(args []string) error {
 	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
 	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
 	pidsLimit := fl.Int64("pids-limit", 4096, "most processes one sandbox may have at once")
+	maxSessions := fl.Int("max-sessions", 0, fmt.Sprintf("most terminal sessions and port bridges one sandbox may have open at once (0 = the pids limit / %d)", sandbox.SessionCost))
 	maxPooled := fl.Int("max-pooled", sandbox.DefaultMaxPooled, "most sandboxes kept ready in all pools together; they are not counted by --max-sandboxes (0 = keep none ready)")
 	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
@@ -355,6 +356,7 @@ func serve(args []string) error {
 		AllowTrusted:   *allowTrusted,
 		TrustedRuntime: trusted,
 		PidsLimit:      *pidsLimit,
+		MaxSessions:    *maxSessions,
 		GPUDriver:      *gpuDriver,
 		GPUCheck:       *gpuCheck,
 		GPUIdleSuspend: *gpuIdle,

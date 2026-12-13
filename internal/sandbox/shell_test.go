@@ -226,6 +226,37 @@ func TestAHangUpForASuspendedSandboxWakesNothing(t *testing.T) {
 	}
 }
 
+// The mark of a hangup goes on the input of the helper, and the command
+// line of the exec does not carry it: that command line is part of the
+// request to the API server of Kubernetes, which its audit log keeps.
+func TestTheHangUpSendsItsMarkOnTheInput(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	var mu sync.Mutex
+	var argvs [][]string
+	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
+		mu.Lock()
+		argvs = append(argvs, spec.Argv)
+		mu.Unlock()
+		return nil
+	}
+	if err := sh.HangUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || calls[0].OnCommandLine || calls[0].Mark != SessionEnv+"="+sh.mark {
+		t.Fatalf("the hangups were %+v, want one with the mark %q on the input", calls, SessionEnv+"="+sh.mark)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, argv := range argvs {
+		if strings.Contains(strings.Join(argv, " "), sh.mark) {
+			t.Fatalf("the command line %q carries the mark", argv)
+		}
+	}
+}
+
 // A sandbox that goes while its hangup is under way is not a failure. The
 // line of shell of an older helper then runs in a sandbox that is no longer
 // there, and what the session left went with the container.
@@ -236,7 +267,7 @@ func TestAHangUpForASandboxThatGoesUnderItIsNotAFailure(t *testing.T) {
 	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	killed := false
 	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" && !killed {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" && !killed {
 			killed = true
 			if err := e.m.Kill(ctx, sb.ID); err != nil {
 				t.Errorf("killing the sandbox under the hangup: %v", err)
@@ -279,7 +310,7 @@ func TestAQuestionTheSandboxDoesNotAnswerInTimeSaysSo(t *testing.T) {
 	sb := mustCreate(t, e.m, CreateRequest{})
 	// The command starts and the helper answers nothing at all.
 	e.eng.ExecIn = func(_ string, spec engine.ExecSpec) *engine.ExecStream {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" {
 			silent := newStandIn("")
 			t.Cleanup(func() { silent.toDaemon.Close() })
 			return silent.stream
@@ -306,7 +337,7 @@ func TestAHelperThatDoesNotAnswerInTimeIsNotTakenForAnOlderOne(t *testing.T) {
 		mu.Lock()
 		execs = append(execs, strings.Join(spec.Argv, " "))
 		mu.Unlock()
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" {
 			// The helper is asked and never answers, so the deadline of the
 			// caller is what ends the hangup.
 			<-ctx.Done()
@@ -676,8 +707,11 @@ func TestAHangUpInASandboxOfAnEarlierBuildUsesAShell(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if asked != 1 {
-				t.Fatalf("the daemon asked the helper's command %d times, want 1", asked)
+			// Once with the mark on the input, and once with it on the
+			// command line, which is all that a helper of a build before 7
+			// takes.
+			if asked != 2 {
+				t.Fatalf("the daemon asked the helper's command %d times, want 2", asked)
 			}
 			if len(ran) != 1 {
 				t.Fatalf("the daemon ran %d commands the old way, want 1: %+v", len(ran), ran)
@@ -845,7 +879,7 @@ func TestAPauseBetweenTheTwoAttemptsOfAHangUpWaitsForTheResume(t *testing.T) {
 	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	paused := false
 	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" && !paused {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" && !paused {
 			paused = true
 			if _, err := e.m.Pause(ctx, sb.ID); err != nil {
 				t.Errorf("pausing the sandbox under the hangup: %v", err)
@@ -866,11 +900,55 @@ func TestAPauseBetweenTheTwoAttemptsOfAHangUpWaitsForTheResume(t *testing.T) {
 	}
 }
 
-// A daemon that starts sends no hangup, and neither does the resume of a
-// sandbox that no hangup waits for. A job that a session left in the
-// background carries the mark of that session for as long as it runs, so a
-// hangup at the start would end work that a user meant to leave running.
+// A daemon that starts sends no hangup for a session that ended, and
+// neither does the resume of a sandbox that no hangup waits for. A job that
+// a session left in the background carries the mark of that session for as
+// long as it runs, so such a hangup would end work that a user meant to
+// leave running.
 func TestADaemonThatStartsSendsNoHangUp(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	runs := mustCreate(t, e.m, CreateRequest{})
+	paused := mustCreate(t, e.m, CreateRequest{})
+	endSession := func(id string) {
+		sh, out := session(t, e.m, id, ShellRequest{Terminal: true})
+		sh.Write([]byte("exit 0\n"))
+		io.Copy(io.Discard, out)
+		if code, err := sh.Wait(ctx); err != nil || code != 0 {
+			t.Fatalf("the session ended with %d, %v", code, err)
+		}
+		sh.Close()
+	}
+	endSession(paused.ID)
+	if _, err := e.m.Pause(ctx, paused.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The last change of the state before the kill is the end of this
+	// session: nothing else saves the state after it.
+	endSession(runs.ID)
+
+	// The daemon is killed, and another starts on the same state file.
+	m2, err := New(ctx, e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// And a resume sends none: no session of these sandboxes lost its
+	// client while the sandbox was paused.
+	for _, id := range []string{paused.ID, runs.ID} {
+		if _, err := m2.Resume(ctx, id); err != nil {
+			t.Fatalf("resuming %s: %v", id, err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("a daemon that started sent %+v, want none", calls)
+	}
+}
+
+// A daemon that was killed left its sessions open: their clients went with
+// it, and nothing ended their programs. The daemon that starts next sends
+// their hangups, once a paused sandbox resumes, so nothing of them stays.
+func TestADaemonThatStartsEndsTheSessionsLeftOpen(t *testing.T) {
 	e := setup(t, 0, nil)
 	ctx := context.Background()
 	runs := mustCreate(t, e.m, CreateRequest{})
@@ -884,31 +962,31 @@ func TestADaemonThatStartsSendsNoHangUp(t *testing.T) {
 		t.Fatalf("%d terminals are open, want 2", open)
 	}
 
-	// The daemon stops and another starts on the same state file.
+	// The daemon is killed: it closes nothing, and another starts on the
+	// same state file.
 	m2, err := New(ctx, e.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls := e.eng.HangUps(); len(calls) != 0 {
-		t.Fatalf("a daemon that started sent %+v, want none", calls)
+	if !holdsWithin(5*time.Second, func() bool { return e.eng.TTYsOpen() == 1 }) {
+		t.Fatalf("%d terminals are open after the daemon started, want 1: the session of the paused sandbox waits", e.eng.TTYsOpen())
 	}
-	if open := e.eng.TTYsOpen(); open != 2 {
-		t.Fatalf("%d terminals are open after the daemon started, want 2", open)
+	if _, err := m2.Resume(ctx, paused.ID); err != nil {
+		t.Fatal(err)
 	}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the resume, want 0", open)
+	}
+}
 
-	// And a resume sends none: no session of these sandboxes lost its
-	// client while the sandbox was paused.
-	for _, id := range []string{paused.ID, runs.ID} {
-		if _, err := m2.Resume(ctx, id); err != nil {
-			t.Fatalf("resuming %s: %v", id, err)
+// holdsWithin tells whether ok holds within limit.
+func holdsWithin(limit time.Duration, ok func() bool) bool {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return true
 		}
 	}
-	if calls := e.eng.HangUps(); len(calls) != 0 {
-		t.Fatalf("a resume sent %+v, want none", calls)
-	}
-	if open := e.eng.TTYsOpen(); open != 2 {
-		t.Fatalf("%d terminals are open after the resumes, want 2", open)
-	}
+	return ok()
 }
 
 // A daemon that starts makes no call to the engine for each sandbox it
@@ -1153,5 +1231,34 @@ func TestTheEndOfTheInputOfATerminalIsTheEndOfFileCharacter(t *testing.T) {
 	code, err := sh.Wait(ctx)
 	if err != nil || code != 0 {
 		t.Fatalf("the session ended with %d, %v; want 0", code, err)
+	}
+}
+
+// A session whose client went away keeps its mark in the state until its
+// hangup: the end of its stream after the close is the close, and not the
+// end of its program, which still runs. A daemon that is killed before the
+// hangup thus leaves the hangup to the daemon that starts next.
+func TestAClosedSessionKeepsItsMarkUntilItsHangUp(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	sh.Close()
+	// The reader of the daemon reads to the end of the closed stream.
+	for {
+		if _, _, err := sh.Next(make([]byte, 64)); err != nil {
+			break
+		}
+	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open after the close, want 1: a close does not end the program", open)
+	}
+
+	// The daemon is killed before its hangup, and another starts.
+	if _, err := New(ctx, e.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !holdsWithin(5*time.Second, func() bool { return e.eng.TTYsOpen() == 0 }) {
+		t.Fatalf("%d terminals are open after the next daemon started, want 0", e.eng.TTYsOpen())
 	}
 }

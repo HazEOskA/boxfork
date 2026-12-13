@@ -560,6 +560,10 @@ The async client raises over HTTPS; see [Ports in the async client](#ports-in-th
 That is the one end which means that the answer is whole.
 A bridge that did not end on its own raises `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
+
+On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
+The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
+The bytes and the end of the stream come from the program in the sandbox. They are as trusted as the code in the sandbox.
 A client that reads an answer to the end of a stream must read the two ends apart.
 
 One end is outside this rule: a daemon that `SIGKILL` or a crash of its machine ends.
@@ -721,7 +725,12 @@ Until then, the bridge, the helper and the lease of the sandbox stay too, and th
 - A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
 - One sandbox takes many connections at the same time. Each is one exec of the engine, about 10 ms.
-- A control service and a cluster on Kubernetes refuse both calls with `APIError` and the code `unsupported`.
+  It takes a maximum of 128 by default, the setting `--max-sessions` of the daemon, with its terminal sessions. The next one gives `APIError` with the code `limit_reached`.
+- A control service refuses both calls with `APIError` and the code `unsupported`. So does a cluster on Kubernetes before 1.30.
+- On Kubernetes 1.30 and later, both calls work as on a daemon. Each connection is one exec of the API server, about 20 ms, and the API server carries each byte.
+  A sandbox from a pod made before the upgrade gives `APIError` with the code `helper_too_old`: create the sandbox again.
+  A client that reads nothing for 45 seconds gets `BridgeCut`, if the port has more to send than the buffers hold.
+  That occurs also after the program closed its side.
 
 ## `SandboxInfo`
 

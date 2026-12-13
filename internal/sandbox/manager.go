@@ -198,6 +198,11 @@ type record struct {
 	// resetDone is set while the sandbox is being reset, and closed when
 	// that is over. A command that arrives meanwhile waits for it.
 	resetDone chan struct{}
+	// Sessions are the marks of the sessions that are open in this
+	// sandbox. They are in the state file: a daemon that ended without
+	// ending its sessions, as one that was killed, sends their hangups at
+	// its next start, and nothing of them stays in the sandbox.
+	Sessions []string `json:"sessions,omitempty"`
 	// hangUps are the marks of terminal sessions whose processes are still
 	// to be ended in this sandbox. No command runs in a paused sandbox, so
 	// a hangup for a session that lost its client waits here until the
@@ -274,8 +279,12 @@ func (e *InvalidError) Error() string { return e.Msg }
 
 func invalid(format string, a ...any) error { return &InvalidError{fmt.Sprintf(format, a...)} }
 
-// LimitError means the host is at a configured limit.
-type LimitError struct{ Msg string }
+// LimitError means the host is at a configured limit. RetryAfter, where it
+// is set, is how long a client waits before it tries again.
+type LimitError struct {
+	Msg        string
+	RetryAfter time.Duration
+}
 
 func (e *LimitError) Error() string { return e.Msg }
 
@@ -332,6 +341,12 @@ type Config struct {
 	// engine enforces both.
 	NoLimits  string
 	PidsLimit int64
+	// MaxSessions caps the terminal sessions and port bridges that one
+	// sandbox has open at once; zero takes PidsLimit / SessionCost. Each is
+	// a process of the helper in the sandbox, which counts against the
+	// sandbox's limit of processes, and a sandbox at that limit can start
+	// nothing more: not a command, and on Kubernetes not its own work.
+	MaxSessions int
 	// MaxSandboxes caps how many exist at once; zero means no cap.
 	MaxSandboxes int
 	// MaxSnapshots caps how many kept snapshots exist at once; zero means no
@@ -398,6 +413,9 @@ func (c *Config) defaults() {
 	}
 	if c.PidsLimit == 0 {
 		c.PidsLimit = 4096
+	}
+	if c.MaxSessions == 0 {
+		c.MaxSessions = max(1, int(c.PidsLimit/SessionCost))
 	}
 	if c.ConnectionIdle == 0 {
 		c.ConnectionIdle = DefaultConnectionIdle
@@ -608,6 +626,9 @@ type Manager struct {
 	// shells are the terminal sessions that are open. A daemon that stops
 	// ends each of them: see EndSessions.
 	shells map[*Shell]struct{}
+	// sessionsIn counts, by sandbox, the sessions that are open and the
+	// ones that start, for MaxSessions.
+	sessionsIn map[string]int
 	// stopping is set once the daemon ends its sessions. It opens no new
 	// one from then on, and a session it ends is cut short for its client.
 	stopping bool
@@ -816,8 +837,24 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			m.orphans[id] = owner
 		}
 	}
+	// The sessions that the daemon before this one left open: nothing ended
+	// them, and their clients are gone with that daemon.
+	var orphanSessions []string
+	for id, rec := range m.boxes {
+		if len(rec.Sessions) > 0 {
+			for _, mark := range rec.Sessions {
+				rec.addHangUp(SessionEnv + "=" + mark)
+			}
+			rec.Sessions = nil
+			orphanSessions = append(orphanSessions, id)
+		}
+	}
 	if err := m.save(); err != nil {
 		return nil, err
+	}
+	for _, id := range orphanSessions {
+		cfg.Log.Info("ending what the sessions of the daemon before left in a sandbox", "sandbox", id)
+		go m.sendPendingHangUps(context.WithoutCancel(ctx), id)
 	}
 	if why := m.trustedRefused(); why != nil {
 		// They stay: a sandbox holds work that a removal would delete. Each
@@ -1147,7 +1184,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	// counted against the limit nor held to it.
 	atLimit := func() error {
 		if max := m.cfg.MaxSandboxes; max > 0 && req.pool == "" && m.owned()+m.pending >= max {
-			return &LimitError{fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
+			return &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
 		}
 		return nil
 	}
@@ -1661,11 +1698,22 @@ var errAskTimedOut = errors.New("timed out")
 // askAs runs the helper with arguments in a container, as a user ("" for
 // the image's own), and returns the one line it answers with.
 func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time.Duration, argv ...string) (string, error) {
+	return m.askWith(ctx, containerID, user, wait, "", argv...)
+}
+
+// askWith is askAs with input for the helper: what the command line of an
+// exec must not carry.
+func (m *Manager) askWith(ctx context.Context, containerID, user string, wait time.Duration, input string, argv ...string) (string, error) {
 	stream, err := m.cfg.Engine.Exec(ctx, containerID, engine.ExecSpec{Argv: append([]string{guest.Path}, argv...), User: user})
 	if err != nil {
 		return "", err
 	}
 	defer stream.Close()
+	if input != "" {
+		// Not waited for: a helper that does not read it answers all the
+		// same, and the close of the stream ends the write.
+		go io.WriteString(stream.Stdin, input)
+	}
 	type result struct {
 		line string
 		err  error

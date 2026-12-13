@@ -59,6 +59,9 @@ func newCLIWith(t *testing.T, o apitest.Options) *cli {
 	}
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
+	// Before the server closes, the daemon stops, as a daemon stops before
+	// its API: no write of a session lands in dir after the test.
+	t.Cleanup(d.Close)
 	return &cli{t: t, d: d, dir: dir, env: []string{
 		"BOXFORK_RUN_AS_CLI=1", "BOXFORK_URL=" + ts.URL, "BOXFORK_API_KEY=" + apitest.Key,
 		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "BOXFORK_DATA_DIR=" + dir,

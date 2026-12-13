@@ -158,7 +158,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		}
 		if kept+m.snapsPending >= max {
 			m.mu.Unlock()
-			return nil, &LimitError{fmt.Sprintf("this host is at its limit of %d snapshots; delete one first", max)}
+			return nil, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d snapshots; delete one first", max)}
 		}
 		m.snapsPending++
 		counted = true

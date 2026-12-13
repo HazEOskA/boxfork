@@ -125,6 +125,8 @@ With a mode that it does not know, it writes `guest: unknown command "<mode>"` a
 | `fs` | One spec, see "File operations" | For `write`: plain frames | One JSON line. For `read`: then the bytes of the file | `Manager.fsOp`, `helperFS` |
 | `dial` | A port, or `host:port` | Bytes for the TCP connection | One line, `OK` or `ERR <reason>`, then bytes from the TCP connection | None in this tree |
 | `bridge` | A port, from 1 to 65535 | Bytes for the connection to that port | One line, `OK` or `ERR <reason>`, then bytes from that connection | `Manager.Bridge` |
+| `session` | none | One frame `FrameSpec` with a JSON `SessionSpec`: argv, environment, folder, size of a terminal. Then plain frames | The line `BOXFORK-SESSION-READY`, the line `BOXFORK-SESSION-START`, then plain frames | `ExecTTY` and `ExecPipes` of the Kubernetes engine, [session.go](../../operator/internal/kubeengine/session.go) |
+| `hangup` | none, or the mark of a session | The mark as one line, when the arguments have none | One line, `OK <number>` or `ERR <reason>` | `Manager.HangUp` |
 | `procs` | none | The directory `/proc` | One line: a number | `Manager.suspend` |
 | `gpus` | none | The output of `nvidia-smi`, or the directory `/dev` | One line | `Manager.checkGPUs` |
 | `dns` | Zero or more IP addresses | The file `/etc/resolv.conf` | It writes the file again. One line | `Manager.setDNS`, as user `0` |
@@ -168,6 +170,50 @@ An argument without `:` is a port on `127.0.0.1`, from 1 to 65535.
 The helper waits a maximum of 5 seconds for the connection.
 It writes `OK` or `ERR <reason>` as the first line, thus the caller knows if the port refused the connection.
 The copy stops when one of the two sides ends.
+
+### `session`
+
+`runSession` in [session.go](../../internal/guest/session.go) runs the program of a session on Kubernetes, where an exec has no environment, no folder and no terminal of its own.
+It writes the line `BOXFORK-SESSION-READY`, and reads one frame `FrameSpec` with a `SessionSpec`.
+The spec has argv, the environment, the folder, and the size of a terminal or none.
+It writes the line `BOXFORK-SESSION-START` and starts the program as its child.
+
+- With a size in the spec, the program gets a terminal of the helper: a new pseudo-terminal.
+  The program is the leader of the session of that terminal.
+  The two outputs of the program are one, as on a terminal.
+- Without a size, the program gets three pipes.
+
+From there the helper and the engine talk in plain frames:
+
+| From | Frames |
+|---|---|
+| The engine | `FrameStdin` for the input of the program. `FrameStdinEOF` to close that input; a terminal ignores it. `FrameResize` with a JSON `TermSize` for a new size of the terminal. `FrameExitRead` once the engine read `FrameExit`. |
+| The helper | `FrameStdout` and `FrameStderr` with the output of the program, a maximum of 32 KiB each. `FrameExit` with the status, once the program ended. |
+
+When the program ends, the helper waits for each output to end, or to sit empty for 300 ms.
+An output that still holds bytes for a slow reader is not empty, so the reader gets all of them.
+The reason is that the exec of Kubernetes ends only when the last process that holds its output closes it.
+A job that the program left in the background holds it, but the session ends with the program.
+
+Then the helper sends `FrameExit` and waits for `FrameExitRead`, or for the end of its input, before it ends.
+When the process of an exec ends, the API server drops what the exec still carries for a reader that is slow.
+Thus the helper keeps the exec until the engine has each byte before `FrameExit`.
+An input that ends without its frame is an engine that went away. The helper then closes the input of the program, as at the end of the input of an exec.
+
+A program that is not there ends the session with status 127, as a shell does, and says why on `FrameStderr`.
+A folder that is not there ends it with status 126.
+
+Three errors end the command with status 2 before the second line.
+They are a frame that is not a spec, a terminal without a size, and an input that ends before the spec.
+A program of the spec that is the helper itself, `/.boxfork/guest`, runs from the file of the helper that runs, whatever `PATH` holds. A port bridge is such a program.
+Decision 36 in [decisions.md](../decisions.md) gives the reasons.
+
+### `hangup`
+
+`runHangUp` in [hangup.go](../../internal/guest/hangup.go) sends `SIGHUP` to each process whose environment holds the mark of one session, such as `BOXFORK_SESSION=term_abc`.
+It reads the mark as one line of its input, of a maximum of 4 KiB, when its arguments have none.
+The daemon sends the mark that way. The command line of an exec of Kubernetes is a part of the request to the API server, and its audit log keeps that request.
+A helper of a build before 7 takes the mark only as its argument. `Manager.HangUp` then asks again with the mark as the argument.
 
 ### `procs`
 
@@ -245,6 +291,8 @@ A type of `0x10` or more goes from the helper to the daemon.
 | `FrameStdinEOF` | `0x03` | Daemon | Empty | Close the standard input of the command. In `fs`, the end of the file. |
 | `FrameSignal` | `0x04` | Daemon | Text: a signal name or a number | Send the signal to the process group of the command. |
 | `FrameClose` | `0x05` | Daemon | Empty | Only in `serve`. Kill the command and its process group. The helper sends no `FrameExit` for it. |
+| `FrameResize` | `0x06` | Daemon | JSON `TermSize`: `cols`, `rows` | Only in `session`. Set the size of the terminal of the program. |
+| `FrameExitRead` | `0x07` | Daemon | Empty | Only in `session`. The daemon read `FrameExit`, so the helper can end. |
 | `FrameHello` | `0x10` | Helper | JSON `Hello` | Only in `serve`. The first frame, with the number 0. |
 | `FrameStarted` | `0x11` | Helper | JSON `Started` | The process of the command exists. |
 | `FrameStdout` | `0x12` | Helper | Bytes, a maximum of 32 KiB | Output of the command. |
@@ -530,7 +578,11 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"4"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"7"`.
+Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
+On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
+Version 7 also reads the mark of `hangup` from its input.
+
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon does not compare the value at this time.
 `Manager.probe` only makes sure that a line comes.

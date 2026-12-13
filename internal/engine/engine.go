@@ -333,6 +333,13 @@ var ErrInvalid = errors.New("invalid request")
 // daemon.
 var ErrNoRoom = errors.New("no room for another sandbox")
 
+// ErrHelperTooOld reports a sandbox whose helper is of a build before what
+// the operation needs. The sandbox must be made again, which gives it the
+// helper of this build. An error that wraps it says so in words for the
+// client; the API answers it as a state of that sandbox, as it answers a
+// port bridge to such a sandbox.
+var ErrHelperTooOld = errors.New("the helper of this sandbox is of an earlier build")
+
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a
 // failure of the daemon.

@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -46,20 +47,35 @@ var hangUpProcs = func(mark string) (int, error) {
 	})
 }
 
-// runHangUp sends the hangup and answers one line.
-func runHangUp(args []string, out, errOut io.Writer) int {
-	if len(args) != 1 {
-		fmt.Fprintln(errOut, "usage: guest hangup <NAME>=<value>")
+// maxHangUpMark bounds the mark that the command reads from its input.
+const maxHangUpMark = 4 << 10
+
+// runHangUp sends the hangup and answers one line. The mark comes on the
+// input, as one line, when the command line has none: the command line of
+// an exec of Kubernetes is part of the request to the API server, which its
+// audit log keeps. A helper of a build before 7 takes it on the command
+// line only.
+func runHangUp(args []string, in io.Reader, out, errOut io.Writer) int {
+	var mark string
+	switch {
+	case len(args) == 1:
+		mark = args[0]
+	case len(args) == 0 && in != nil:
+		line, _ := bufio.NewReaderSize(io.LimitReader(in, maxHangUpMark), maxHangUpMark).ReadString('\n')
+		mark = strings.TrimRight(line, "\r\n")
+	}
+	if len(args) > 1 || mark == "" {
+		fmt.Fprintln(errOut, "usage: guest hangup [<NAME>=<value>], with the mark on the input where the command line has none")
 		return 2
 	}
-	name, value, ok := strings.Cut(args[0], "=")
+	name, value, ok := strings.Cut(mark, "=")
 	if !ok || name == "" || value == "" {
 		// A mark that names no session could match every process of the
 		// sandbox, and the hangup would end the sandbox's own work.
-		fmt.Fprintf(errOut, "guest: %q is not the environment entry of one session; it must be <NAME>=<value>\n", args[0])
+		fmt.Fprintf(errOut, "guest: %q is not the environment entry of one session; it must be <NAME>=<value>\n", mark)
 		return 2
 	}
-	n, err := hangUpProcs(args[0])
+	n, err := hangUpProcs(mark)
 	if err != nil {
 		fmt.Fprintf(out, "%s %s\n", HangUpErr, strings.ReplaceAll(err.Error(), "\n", " "))
 		return 1

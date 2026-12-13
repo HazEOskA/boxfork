@@ -69,6 +69,10 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
+	// First of the cleanups: a session that a test left open ends, and the
+	// daemon saves no state after that, as a daemon that stops. A save
+	// while the folder of the state is removed would fail the test.
+	t.Cleanup(func() { mgr.EndSessions(context.Background()) })
 	return &client{t: t, base: ts.URL, key: testKey, eng: eng, srv: s}
 }
 
@@ -825,5 +829,25 @@ func TestAFailedGPUCheckHasItsOwnCode(t *testing.T) {
 	status, out := c.do("POST", "/v1/sandboxes", map[string]any{"gpu": 1})
 	if status != http.StatusBadGateway || errCode(t, out) != "gpu_check_failed" {
 		t.Fatalf("a failed GPU check: got %d %s, want 502 gpu_check_failed", status, out)
+	}
+}
+
+// A limit that a client can wait out says how long, in Retry-After: the
+// limit of sessions of a sandbox gives a place back once a session that
+// closed has no process left. The other limits say nothing of a wait.
+func TestALimitThatPassesSaysWhenToTryAgain(t *testing.T) {
+	s := &Server{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, c := range []struct {
+		err  *sandbox.LimitError
+		want string
+	}{
+		{&sandbox.LimitError{Msg: "the sandbox has 2 terminal sessions and port bridges open", RetryAfter: 5 * time.Second}, "5"},
+		{&sandbox.LimitError{Msg: "this host is at its limit of 3 sandboxes"}, ""},
+	} {
+		w := httptest.NewRecorder()
+		s.writeErr(w, httptest.NewRequest("POST", "/v1/sandboxes/sbx_a/ports/8000", nil), c.err)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != c.want || !strings.Contains(w.Body.String(), "limit_reached") {
+			t.Fatalf("%q gave %d, Retry-After %q, %s; want 429 and %q", c.err.Msg, w.Code, w.Header().Get("Retry-After"), w.Body.String(), c.want)
+		}
 	}
 }

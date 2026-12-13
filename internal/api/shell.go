@@ -62,6 +62,11 @@ const (
 	// there is no input to close, so the daemon writes the character that a
 	// terminal reads as the end of an input, once. Its payload is empty.
 	ShellEndInput byte = 4
+	// ShellCut says why a session ended without the exit code of its
+	// program, in words for a person: the sandbox went, or the session was
+	// cut. It goes down only, and it is the last frame; a client of an
+	// earlier build skips it and sees the end of the stream.
+	ShellCut byte = 5
 )
 
 // shellHeader is the type byte and the four bytes of the length.
@@ -285,6 +290,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		// the program to give. The client learns from the end of the stream,
 		// with no exit frame, that the session did not end on its own.
 		s.Log.Info("a terminal session ended without the program", "id", id, "reason", why)
+		send(ShellCut, []byte(cutReason(why)))
 		return nil
 	}
 	if errors.Is(rerr, io.ErrUnexpectedEOF) {
@@ -303,6 +309,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
 		}
+		send(ShellCut, []byte("the stream of the program stopped in the middle; the program was ended"))
 		return nil
 	}
 
@@ -319,6 +326,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
 		}
+		send(ShellCut, []byte(cutReason(err)))
 		return nil
 	}
 	// Without a deadline, as every other write to the client: a reader that
@@ -332,6 +340,21 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.endStream(conn, sh, reader)
 	return nil
+}
+
+// cutReason says to a person why a session ended without the exit status of
+// its program. An engine that cut the session, as Kubernetes does, gives
+// its own words.
+func cutReason(why error) string {
+	switch {
+	case errors.Is(why, sandbox.ErrNotFound):
+		return "the sandbox was killed or reached its timeout"
+	case errors.Is(why, sandbox.ErrStopping):
+		return "the daemon stopped, and it ended the program of the session; the sandbox keeps running"
+	case errors.Is(why, context.DeadlineExceeded):
+		return fmt.Sprintf("the engine gave no exit status of the program in %s, so the program was ended", shellStatus)
+	}
+	return why.Error()
 }
 
 // relay reads what the program writes and sends it on as frames, each of

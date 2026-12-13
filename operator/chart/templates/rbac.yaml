@@ -54,6 +54,17 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  {{- if .Values.execPolicy.enabled }}
+  # The list of the sandbox pods that the admission policy reads. A role
+  # cannot hold create to one name; get and update are held to it.
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxpodsets]
+    verbs: [create]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxpodsets]
+    resourceNames: [{{ .Release.Name }}-sandbox-pods]
+    verbs: [get, update]
+  {{- end }}
   {{- if $moves }}
   # Each Sandbox's budget refuses the eviction of its pod while the
   # operator moves it.
@@ -118,6 +129,15 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     resourceNames: [{{ .Release.Name }}-sandboxes]
+    verbs: [get]
+  {{- end }}
+  {{- if .Values.execPolicy.enabled }}
+  # The list of the pods that the admission policy permits it an exec
+  # into, which the operator writes: read only, to say why the policy
+  # refuses one.
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxpodsets]
+    resourceNames: [{{ .Release.Name }}-sandbox-pods]
     verbs: [get]
   {{- end }}
 ---

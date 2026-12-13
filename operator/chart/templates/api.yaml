@@ -79,6 +79,10 @@ spec:
             - --default-timeout={{ .Values.api.defaultTimeout }}
             - --max-timeout={{ .Values.api.maxTimeout }}
             - --max-sandboxes={{ .Values.api.maxSandboxes }}
+            - --max-sessions={{ .Values.api.maxSessions }}
+            {{- if .Values.execPolicy.enabled }}
+            - --exec-allow-list={{ .Release.Name }}-sandbox-pods
+            {{- end }}
             - --default-cpus={{ .Values.api.defaultCPUs }}
             - --default-memory-mb={{ .Values.api.defaultMemoryMB }}
             - --start-timeout={{ .Values.api.startTimeout }}

@@ -277,7 +277,7 @@ A session follows the same rules as a command:
 
 A session is not available everywhere yet:
 
-- A cluster on Kubernetes refuses it. Its exec API has no call that changes the size of a terminal.
+- A cluster on Kubernetes before 1.30 refuses it. From 1.30, the API service opens it through the exec of the API server.
 - A control service refuses it. Open the session on the daemon of the cluster of the sandbox.
 - The Python SDK and the TypeScript SDK do not have it. Use the CLI, or the HTTP API directly.
 
@@ -346,6 +346,7 @@ What to know about a port:
 - The bridge reaches a port of the sandbox. It reaches nothing that the sandbox itself can reach.
 - A port that nothing listens on is an error that says so. Start the program first, and open the connection again.
 - One sandbox takes many connections at the same time: one for each client that needs the port.
+  The default limit is 128 connections and terminal sessions for one sandbox (`--max-sessions`), and 32 on Kubernetes.
 - A connection keeps the sandbox from a suspension while it is open, and it wakes a suspended sandbox.
   The timeout of the sandbox still ends it.
 
@@ -429,7 +430,9 @@ What to expect:
 - Give the pool the same `cpus`, `memory_mb` and `network` that the providers ask for. The daemon hands out a waiting sandbox only for a request of that kind.
 - The variables in `env_vars` go to the command that starts the server. The create of the sandbox carries none of them, which is also why a pool can serve it. They reach the server and every process the server starts, as a container gives them.
 - A client of OpenEnv keeps one WebSocket open, so the steps of one episode share one bridge.
-- A control service and a cluster on Kubernetes refuse a forward. Point the provider at the daemon of one machine.
+- A control service refuses a forward, and so does a cluster on Kubernetes before 1.30.
+  Point the provider at the daemon of one machine, or at the API service of a cluster of 1.30 or later.
+  The provider did not run against a cluster yet; `ports.sh` ran its `forward` there.
 - The package needs boxfork 0.3 or a later version, the SDK and the daemon both. The port bridge arrived in 0.3.
 - The local port asks for no key. Every process of the machine that runs the trainer reaches the environment while the forward is open.
 - Each environment uses about 115 processes and threads of the machine at its peak, measured twice on an arm64 machine with gVisor: 114 and 117. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.

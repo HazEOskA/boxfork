@@ -252,6 +252,10 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusInternalServerError
 		}
 		WriteError(w, status, bridge.Code, bridge.Message)
+	case errors.Is(err, engine.ErrHelperTooOld):
+		// The same answer as for a port bridge to such a sandbox: a state of
+		// the sandbox, which a new sandbox does not have.
+		WriteError(w, http.StatusConflict, sandbox.CodeHelperTooOld, err.Error())
 	case errors.As(err, &unsup):
 		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
 	case errors.As(err, &denied):
@@ -293,6 +297,9 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &inv):
 		WriteError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
 	case errors.As(err, &limit):
+		if limit.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(limit.RetryAfter.Round(time.Second)/time.Second)))
+		}
 		WriteError(w, http.StatusTooManyRequests, "limit_reached", limit.Msg)
 	case errors.As(err, &noGPU):
 		WriteError(w, http.StatusConflict, "gpu_unavailable", noGPU.Reason)

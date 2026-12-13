@@ -111,7 +111,8 @@ func bridging(hc *http.Client, taken chan<- net.Conn) *http.Client {
 // client that reads an answer to the end of a stream must not take what it
 // read for a whole answer.
 var ErrBridgeCut = errors.New("the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
-	"so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, or the daemon stopped")
+	"so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, the daemon stopped, " +
+	"or, on Kubernetes, this client took no bytes for 45 seconds")
 
 // Read gives what the program in the sandbox sent. It ends with io.EOF once
 // that program closed its side of the connection, and with an error that

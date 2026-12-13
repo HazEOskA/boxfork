@@ -66,6 +66,9 @@ func joinVia(t *testing.T, h http.Handler, d *apitest.Daemon, dir string, change
 	t.Helper()
 	ts := httptest.NewServer(h)
 	t.Cleanup(ts.Close)
+	// Before the server closes, the daemon stops, as a daemon stops before
+	// its API: no write of a session lands in dir after the test.
+	t.Cleanup(d.Close)
 	c, err := client.New(ts.URL, apitest.Key)
 	if err != nil {
 		t.Fatal(err)

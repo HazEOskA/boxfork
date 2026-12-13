@@ -151,6 +151,34 @@ func TestTheHangUpCommandAnswersOneLine(t *testing.T) {
 	}
 }
 
+// The mark comes on the input where the command line has none, as the
+// daemon sends it: the command line of an exec is part of the request to
+// the API server of Kubernetes, which its audit log keeps.
+func TestTheHangUpCommandTakesItsMarkFromItsInput(t *testing.T) {
+	real := hangUpProcs
+	t.Cleanup(func() { hangUpProcs = real })
+	var got []string
+	hangUpProcs = func(m string) (int, error) { got = append(got, m); return 2, nil }
+	var out, errOut bytes.Buffer
+	if code := Main([]string{"hangup"}, strings.NewReader(mark+"\n"), &out, &errOut); code != 0 {
+		t.Fatalf("the command ended with %d: %s", code, errOut.String())
+	}
+	if len(got) != 1 || got[0] != mark || strings.TrimSpace(out.String()) != HangUpOK+" 2" {
+		t.Fatalf("it hung up %q and answered %q, want %q and %q", got, out.String(), mark, HangUpOK+" 2")
+	}
+	// A mark of the input is refused as one of the command line is.
+	for _, in := range []string{"", "\n", "no-equals-sign\n", "MARK=\n", strings.Repeat("a", maxHangUpMark+1)} {
+		out.Reset()
+		errOut.Reset()
+		if code := Main([]string{"hangup"}, strings.NewReader(in), &out, &errOut); code != 2 {
+			t.Errorf("the input %.20q ended with %d, want 2", in, code)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("it looked for processes for marks it cannot use: %q", got)
+	}
+}
+
 // A mark the command cannot use is a usage error, and no hangup at all: a
 // mark that matched everything would end the whole sandbox.
 func TestTheHangUpCommandRefusesAMarkItCannotUse(t *testing.T) {

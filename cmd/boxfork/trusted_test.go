@@ -69,6 +69,7 @@ func TestCLILsSaysWhyASandboxCannotComeBack(t *testing.T) {
 	}
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
+	t.Cleanup(d.Close)
 	again := &cli{t: t, d: d, dir: c.dir, env: append(slices.Clone(c.env), "BOXFORK_URL="+ts.URL)}
 	o := again.run("ls")
 	rows := strings.Split(strings.TrimSpace(o.stdout), "\n")

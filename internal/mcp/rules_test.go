@@ -123,6 +123,7 @@ func TestTheAgentStopsReading(t *testing.T) {
 	}
 	ts := httptest.NewServer(d.Server.Handler())
 	defer ts.Close()
+	defer d.Close()
 	c, err := client.New(ts.URL, apitest.Key)
 	if err != nil {
 		t.Fatal(err)

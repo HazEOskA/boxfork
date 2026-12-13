@@ -1013,7 +1013,7 @@ CLOSE_NOT_KNOWN_ASYNC_TLS = (
 #: the whole of it.
 BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
               "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
-              "or the daemon stopped")
+              "the daemon stopped, or, on Kubernetes, this client took no bytes for 45 seconds")
 
 
 #: What a bridge that did not end on its own looks like to a client.

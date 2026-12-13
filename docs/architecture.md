@@ -1137,6 +1137,7 @@ Source: [internal/sandbox](../internal/sandbox).
 | Default CPUs | `Config.DefaultCPUs` | 2 |
 | Default memory | `Config.DefaultMemoryMB` | 1024 MB, and 8192 MB for a sandbox with a GPU |
 | Processes in one sandbox | `Config.PidsLimit` | 4096 |
+| Open terminal sessions and port bridges of one sandbox | `Config.MaxSessions`, `--max-sessions` | `PidsLimit` divided by `SessionCost` (32), thus 128 |
 | Size of `/dev/shm` | `ShmMB` in `boot` | Half of the memory |
 | Maximum number of sandboxes | `Config.MaxSandboxes`, `--max-sandboxes` | 0: no limit. Waiting sandboxes and adopted sandboxes do not count. |
 | Maximum number of kept snapshots | `Config.MaxSnapshots`, `--max-snapshots` | 0: no limit. Temporary snapshots do not count. |

@@ -396,6 +396,9 @@ func (f *Fake) NoSessions() string {
 type HangUpCall struct {
 	Container string
 	Mark      string
+	// OnCommandLine says that the mark came on the command line of the
+	// exec, as a helper of a build before 7 takes it, and not on its input.
+	OnCommandLine bool
 }
 
 // HangUps are the hangups the daemon sent, oldest first.

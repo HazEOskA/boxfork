@@ -1,0 +1,49 @@
+{{- if .Values.execPolicy.enabled }}
+{{- /* The policy API is served from Kubernetes 1.30. The version and not
+the list of APIs: helm template, without a cluster, knows no kinds. */}}
+{{- if semverCompare "<1.30-0" .Capabilities.KubeVersion.Version }}
+{{- fail (printf "execPolicy.enabled needs the ValidatingAdmissionPolicy API, which Kubernetes 1.30 and later serve, and this cluster runs %s. Set execPolicy.enabled=false to install without it: then the API service's right to run a process (pods/exec) reaches each pod of the namespace, the operator's too, and a person who controls the API service can use the operator's rights" .Capabilities.KubeVersion.Version) }}
+{{- end }}
+# The right of the API service on pods/exec reaches each pod of the
+# namespace. This policy holds it to the pods of the release's sandboxes:
+# the API server refuses an exec of the API service's account into a pod
+# whose name is not in the SandboxPodSet that the operator keeps
+# (internal/controller/execlist.go). Cluster-wide objects, so their names
+# hold the namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-exec
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: boxfork.dev/v1alpha1
+    kind: SandboxPodSet
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec]
+  matchConditions:
+    - name: the-api-service
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-api"
+  validations:
+    - expression: request.namespace == "{{ .Release.Namespace }}" && has(params.spec.pods) && request.name in params.spec.pods
+      messageExpression: '"the API service of boxfork runs processes only in the pods of its sandboxes, and " + request.name + " is not one"'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-exec
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Namespace }}-{{ .Release.Name }}-exec
+  validationActions: [Deny]
+  paramRef:
+    name: {{ .Release.Name }}-sandbox-pods
+    namespace: {{ .Release.Namespace }}
+    parameterNotFoundAction: Deny
+{{- end }}

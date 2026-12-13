@@ -23,6 +23,11 @@ on:
       - "scripts/proof/k8s-*.sh"
       - "scripts/proof/control-k8s.sh"
       - "scripts/proof/sdk_cli.py"
+      # k8s-sessions.sh runs these two against the API service.
+      - "scripts/proof/ports.sh"
+      - "scripts/proof/ports_sdk.py"
+      - "scripts/proof/shell.sh"
+      - "scripts/proof/shell_pty.py"
       - ".github/workflows/k8s-e2e.yml"
 
 permissions:
@@ -43,9 +48,9 @@ env:
   HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
 
 jobs:
-  # One cluster with a control plane and two workers. The three scripts run
+  # One cluster with a control plane and two workers. The four scripts run
   # one after the other on it, as the scripts tell; each installs the chart
-  # again. k8s-phase1.sh builds the images, the other two use them.
+  # again. k8s-phase1.sh builds the images, the others use them.
   phases:
     name: chart, snapshots and drains on one cluster
     runs-on: ubuntu-24.04
@@ -60,6 +65,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # k8s-sessions.sh builds the CLI for the container of its client.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - &tools
         name: install kind, kubectl and Helm
         run: |
@@ -93,6 +102,11 @@ jobs:
         run: |
           kubectl get nodes -o custom-columns=NODE:.metadata.name,CPUS:.status.allocatable.cpu,MEMORY:.status.allocatable.memory
           CPUS=0.5 BUILD=no sh scripts/proof/k8s-phase4.sh 2>&1 | tee "$LOGS/k8s-phase4.log"
+      - name: "a port bridge and a terminal on Kubernetes (scripts/proof/k8s-sessions.sh)"
+        if: ${{ !cancelled() && steps.phase1.outcome != 'skipped' }}
+        # ports.sh and shell.sh from a container on the network of kind,
+        # through a NodePort, with the exec policy of the chart.
+        run: BUILD=no sh scripts/proof/k8s-sessions.sh 2>&1 | tee "$LOGS/k8s-sessions.log"
       - name: collect the state of the cluster
         if: ${{ failure() }}
         run: |
