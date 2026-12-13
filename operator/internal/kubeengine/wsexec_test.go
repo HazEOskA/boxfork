@@ -359,3 +359,82 @@ func TestEachEndOfASessionLeavesNothingInTheAPIService(t *testing.T) {
 		a.nothingLeft(t)
 	})
 }
+
+// A proxy in front of the API server that does not pass the WebSocket of
+// the exec gives no session, and the API answers 501 unsupported for it: the
+// real exec of client-go against what such proxies answer. A proxy that
+// drops the upgrade passes a plain GET, and the API server answers that GET
+// with its own refusal, "Upgrade request required", as kube-apiserver 1.37
+// did on kind. A refusal of the API server itself, such as the exec policy,
+// is not that.
+func TestAProxyThatRefusesTheWebSocketGivesNoSession(t *testing.T) {
+	// status is the body of a refusal of the API server itself.
+	status := func(code int, reason, msg string) string {
+		p, _ := json.Marshal(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Message: msg, Reason: metav1.StatusReason(reason), Code: int32(code)})
+		return string(p)
+	}
+	for _, c := range []struct {
+		name        string
+		code        int
+		contentType string
+		body        string
+		refused     bool
+	}{
+		{"a proxy that drops the upgrade", http.StatusBadRequest, "application/json", status(400, "BadRequest", "Upgrade request required"), true},
+		{"a proxy that forbids a WebSocket with a page of its own", http.StatusForbidden, "text/html", "<html><body>WebSockets are not allowed</body></html>", true},
+		{"a proxy that answers the exec with a page", http.StatusOK, "text/html", "<html><body>hello</body></html>", true},
+		{"a gateway that has no route for it", http.StatusBadGateway, "text/plain", "bad gateway", true},
+		{"the exec policy of the API server", http.StatusForbidden, "application/json", status(403, "Forbidden", "pods \"demo\" is forbidden: ValidatingAdmissionPolicy denied request"), false},
+		{"a pod that is gone", http.StatusNotFound, "application/json", status(404, "NotFound", "pods \"demo\" not found"), false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", c.contentType)
+			w.WriteHeader(c.code)
+			io.WriteString(w, c.body)
+		}))
+		cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := RemoteExec{Config: &rest.Config{Host: srv.URL}, REST: cs.CoreV1().RESTClient()}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = r.Session(ctx, "boxfork", "demo", "sandbox", []string{"/.boxfork/guest", "session"}, SessionIO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard})
+		cancel()
+		srv.Close()
+		if got := errors.Is(err, engine.ErrUnsupported); got != c.refused {
+			t.Errorf("%s: the exec gave %v; a refusal of the WebSocket: %v, want %v", c.name, err, got, c.refused)
+		}
+	}
+}
+
+// A command falls back to SPDY where the WebSocket of the exec is refused,
+// as kubectl does: a cluster before 1.30, or a proxy that does not pass a
+// WebSocket. The real exec of client-go asks with a GET for the WebSocket,
+// and then with a POST that upgrades to SPDY.
+func TestACommandFallsBackToSPDYWhereTheWebSocketIsRefused(t *testing.T) {
+	var spdy atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && strings.HasPrefix(req.Header.Get("Upgrade"), "SPDY/") {
+			spdy.Store(true)
+		}
+		// A proxy that passes neither: its own page.
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, "<html><body>not allowed</body></html>")
+	}))
+	defer srv.Close()
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := RemoteExec{Config: &rest.Config{Host: srv.URL}, REST: cs.CoreV1().RESTClient()}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = r.Stream(ctx, "boxfork", "demo", "sandbox", []string{"true"}, strings.NewReader(""), io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("a command through a proxy that refuses both ran")
+	}
+	if !spdy.Load() {
+		t.Fatalf("the command gave %v without a try over SPDY", err)
+	}
+}

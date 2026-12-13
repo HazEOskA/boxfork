@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,9 +19,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/streaming/pkg/httpstream"
 
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
@@ -114,7 +115,13 @@ func (r RemoteExec) Session(ctx context.Context, namespace, pod, container strin
 // refusedWebSocket says whether err is a server, or a proxy before it, that
 // does not take the exec over a WebSocket. A refusal of the API server with
 // a status of its own, such as a policy that forbids the exec, is not that:
-// the server took the WebSocket and said no.
+// the server took the WebSocket and said no. The one status that is a
+// refusal of the WebSocket is "Upgrade request required": a proxy that drops
+// the upgrade passes a plain request, and the API server answers that.
+//
+// The error is of the package httpstream of k8s.io/streaming, which client-go
+// uses from 0.35. The type of the same name in k8s.io/apimachinery is
+// another type, and no error of client-go is of it.
 func refusedWebSocket(err error) bool {
 	if httpstream.IsHTTPSProxyError(err) {
 		return true
@@ -124,7 +131,11 @@ func refusedWebSocket(err error) bool {
 		return false
 	}
 	var status apierrors.APIStatus
-	return !errors.As(failed.Cause, &status)
+	if !errors.As(failed.Cause, &status) {
+		return true
+	}
+	s := status.Status()
+	return s.Code == http.StatusBadRequest && strings.Contains(s.Message, "Upgrade request required")
 }
 
 // NoSessions says why this cluster holds no session, or nothing where it
