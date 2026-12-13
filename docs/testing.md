@@ -374,6 +374,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
+| [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
@@ -401,6 +402,9 @@ In that mode the daemon makes no container, and `docker` inside the container pr
   Check 5b needs a daemon without `--max-timeout`: a run with no timeout of its own asks for four hours.
   Its check 5b needs the default timeout of the daemon, `5m`.
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
+- For `trusted.sh`: `python3`, and the two commands `ALLOW` and `DENY`. `ALLOW` restarts the daemon with `--allow-trusted`, and `DENY` restarts it without the flag.
+  The header of the script gives the two commands for the service of the installer, and the script leaves the daemon as `DENY` makes it.
+  Its check of the metadata address needs something that answers at `169.254.169.254:80` for a plain container, as on a cloud. Where nothing answers, the check says `SKIP`.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
   A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
@@ -541,6 +545,29 @@ These are the facts that the script shows:
 
 [security.md](security.md#the-process-isolation-mode) gives each of these facts in full, with the section of the script that measures it.
 
+### What `trusted.sh` proves
+
+The script proves the trusted level of one sandbox on Docker with gVisor.
+Each attack is a check that passes when the attack fails, and a control shows that the same step works where it must.
+`docker inspect` makes sure of each container from the outside.
+
+| Section | What it proves |
+|---|---|
+| Start | No container of boxfork runs, and the daemon reports the isolation `gvisor`. |
+| 1. Without `--allow-trusted` | A trusted sandbox is refused through the HTTP API, the CLI, a pool, the tool kit, MCP and a fork, with 403 `not_permitted` and a message that names the flag. MCP gives the description of the argument. An explicit `gvisor` gives a sandbox under `runsc`, and a level that does not exist gets 400. |
+| 2. With `--allow-trusted` | A trusted sandbox runs under `runc` beside a sandbox under `runsc`. Its container has `CapDrop` `ALL`, no added capability, no privileged mode, only `no-new-privileges` in `SecurityOpt`, the limits of the other sandbox, and the network `boxfork`. `uname -r` gives the kernel of the machine in it, and the kernel of gVisor in the other. The API, `boxfork ls` and `boxfork info` show the level. |
+| 3. No privilege of the host kernel | In `/proc/self/status` the five sets of capabilities are 0, `NoNewPrivs` is 1 and `Seccomp` is 2. As root, these operations fail: `chown` to another user, `mknod`, `mount`, a raw socket, a change of the clock, and a hard limit of open files made larger. The same `chown` works under gVisor. The sandbox sees only its own processes. |
+| 4. The network | A trusted sandbox cannot connect to a sandbox under gVisor or to another trusted sandbox. A sandbox under gVisor cannot connect to a trusted sandbox. The machine reaches each server. A trusted sandbox cannot connect to `169.254.169.254:80`, and a plain container outside boxfork can. |
+| 5. The tool kit and MCP | Each makes a trusted sandbox, and its text says `trusted (no gVisor)`. `sandbox_list` over MCP gives the level. |
+| 6. Fork, snapshot, reset and pool | A fork of a trusted sandbox is trusted, and a fork that asks for `gvisor` runs under `runsc`. A snapshot keeps the level. A trusted snapshot starts a trusted sandbox and a sandbox under gVisor, with its files. A reset of a sandbox under gVisor to a trusted snapshot keeps it under gVisor. A pool of trusted sandboxes gives none to a request of the default level. A trusted sandbox with an idle time is suspended. |
+| 7. A restart without `--allow-trusted` | The trusted sandbox stays in the same container, reports `trusted` and runs its commands. These get 403: a new trusted sandbox, also from the trusted snapshot, a fork that keeps the level or asks for it, a reset, a wake of the suspended trusted sandbox, a new trusted pool, the tool kit and MCP. A fork that asks for `gvisor` and a sandbox from the trusted snapshot run under `runsc`. The trusted pool has 0 ready, and `last_error` names the flag. `docker` shows no new container without gVisor, and the waiting sandbox of the pool is gone. |
+| End | No sandbox and no container of boxfork are left. |
+
+On 13 December 2026, 108 checks passed and none failed on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+That machine has no metadata service of a cloud. A stand-in in a network namespace answered at `169.254.169.254`, so the check of section 4 ran.
+On a GitHub-hosted runner, that check runs only where something answers at that address. Else it says `SKIP`.
+A break-it run with a daemon that kept the capabilities and did not refuse the level failed 10 checks.
+
 ### When you write a proof script
 
 - Start with a comment that says what the script proves, and give an example command.
@@ -595,7 +622,8 @@ The job `one daemon, end to end` does these steps in sequence:
 1. It builds a release with `make dist`.
 2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
 3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
-4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `ports.sh`, `run.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `ports.sh`, `run.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh`, `reset-faults.sh` and `trusted.sh`.
+   `trusted.sh` changes `BOXFORK_EXTRA_ARGS` and restarts the service. It ends with the service as its command `DENY` makes it, without `--allow-trusted`.
 5. It makes sure that no container of boxfork is left.
 6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
 
@@ -743,6 +771,7 @@ It also makes sure that five pages of the site answer with 200.
 | Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
+| Trusted sandboxes | `trusted.sh`: all sections. `make test-go`: [internal/sandbox/trusted_test.go](../internal/sandbox/trusted_test.go) for the level, the snapshot rule, forks, resets, pools, suspend and a restart without the flag. [internal/api/trusted_test.go](../internal/api/trusted_test.go) for each route and code, [internal/tools/trusted_test.go](../internal/tools/trusted_test.go) and [internal/mcp/trusted_test.go](../internal/mcp/trusted_test.go) for the argument and the refusal that a model gets, and [cmd/boxfork/trusted_test.go](../cmd/boxfork/trusted_test.go) for the runtime and the CLI. `bin/boxfork-testserver --allow-trusted` gives the SDK tests a daemon that permits the level. |
 | The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change

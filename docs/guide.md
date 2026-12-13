@@ -32,6 +32,7 @@ This page tells you how the features work together and what to expect from them.
 - [GPUs](#gpus)
 - [Give it to an agent](#give-it-to-an-agent)
 - [Long tasks, and a sandbox that ends in the middle of one](#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one)
+- [Your own code without gVisor: a trusted sandbox](#your-own-code-without-gvisor-a-trusted-sandbox)
 - [What a sandbox can reach](#what-a-sandbox-can-reach)
 - [What it does not do yet](#what-it-does-not-do-yet)
 
@@ -842,6 +843,63 @@ The daemon does not do this work for you yet. Issue [#137](https://github.com/mv
 
 The helper of the Python SDK is built ([#135](https://github.com/mvplab-ai/boxfork/issues/135)): `run_steps` above.
 The TypeScript SDK does not have it.
+
+## Your own code without gVisor: a trusted sandbox
+
+Some programs do not run under gVisor, or run too slowly there.
+A simulator is an example, and so is a program that needs a system call that gVisor does not have.
+For such a program you can ask for a trusted sandbox: one plain container without gVisor and without Linux capabilities.
+The other sandboxes of the daemon stay under gVisor.
+
+**Caution:** Use a trusted sandbox only for code that you wrote or that you trust.
+The kernel of the machine is open to the code in it.
+A defect in that kernel lets the code take over the machine and each other sandbox.
+On a daemon that permits trusted sandboxes, each client with the API key can ask for one.
+Each model that a client gives the tools can ask for one too.
+
+The page [security.md](security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
+
+Do these steps on the machine of the daemon, as root, for the service of the installer:
+
+1. Add `--allow-trusted` to the line `BOXFORK_EXTRA_ARGS` of `/etc/boxfork/boxfork.env`. If the line is empty, this command does it:
+
+   ```sh
+   sed -i 's/^BOXFORK_EXTRA_ARGS=$/BOXFORK_EXTRA_ARGS=--allow-trusted/' /etc/boxfork/boxfork.env
+   ```
+
+2. Restart the service. The sandboxes continue to run.
+
+   ```sh
+   systemctl restart boxfork
+   ```
+
+3. Make sure that the daemon permits the level:
+
+   ```console
+   $ boxfork info | grep trusted
+   trusted sandboxes, without gVisor               permitted (--allow-trusted)
+   ```
+
+4. Create the sandbox. Use an image that has all the packages that the program needs:
+
+   ```sh
+   ID=$(boxfork create --image python:3.12 --isolation trusted)
+   boxfork exec $ID -- uname -r
+   ```
+
+   `uname -r` gives the release of the kernel of the machine. Under gVisor, it gives the release of gVisor.
+5. Make sure that `boxfork ls` shows `trusted` in the column `ISOLATION` for that sandbox.
+
+These rules apply to a trusted sandbox:
+
+- It starts from an image, or from a snapshot of a trusted sandbox. It cannot start from a snapshot of a sandbox under gVisor.
+- `apt-get` does not work in it, because root in it has no capabilities. Put the packages in the image.
+- A fork of it is trusted. `boxfork fork --isolation gvisor <sandbox>` gives forks under gVisor.
+- The Python SDK takes `isolation="trusted"` in `Sandbox.create`, `fork` and `Pool.create`.
+
+To take the permission away, remove `--allow-trusted` from the line and restart the service.
+The trusted sandboxes that exist stay, in their containers, until you kill them with `boxfork kill`.
+The daemon makes no new container without gVisor for them.
 
 ## What a sandbox can reach
 

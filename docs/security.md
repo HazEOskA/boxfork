@@ -18,6 +18,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - The project trusts the host, the engine, the daemon and each holder of the API key.
 - gVisor is the boundary between a sandbox and the host kernel. Without gVisor, a sandbox is a plain container.
 - `--isolation process` makes no container at all: a sandbox is a folder and a Linux user of its own. That mode is for your own code.
+- A trusted sandbox is one plain container without gVisor, for your own code only. A request gets one only where the administrator started the daemon with `--allow-trusted`. The flag is off by default.
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
@@ -34,7 +35,7 @@ The project trusts each party that controls the host or holds the API key, and i
 | The engine | Yes | It makes the containers. The daemon checks its results for errors of configuration, not for an attack. |
 | The daemon | Yes | It has the engine socket and the API key. |
 | A holder of the API key | Yes | The key permits each operation on each sandbox. |
-| A model that calls the tools | As the client that gives it the tools | The tools run with the API key of that client. |
+| A model that calls the tools | As the client that gives it the tools | The tools run with the API key of that client. Where the daemon permits trusted sandboxes, a model can ask for one. |
 | An image | No | Its content runs only in a sandbox. |
 | Each process in a sandbox | No | It runs the code of the agent. |
 | The helper in a sandbox | No | Code in the sandbox can stop it, replace its file or write to its output. |
@@ -62,6 +63,11 @@ The system calls of the sandbox then go to the kernel of gVisor in user space, n
 Without gVisor, they go to the host kernel. A defect in that kernel is then a way out of the sandbox (see [What is not protected](#what-is-not-protected)).
 The mode `process` is the exception in that table: it makes no container, so `Detect` refuses it and the daemon sets the mode up itself.
 
+The flag `--isolation` sets the isolation of the whole daemon.
+One request can also ask for the trusted level for one sandbox: a plain container without gVisor.
+The daemon refuses that request unless its administrator started it with `--allow-trusted`.
+See [The trusted level of one sandbox](#the-trusted-level-of-one-sandbox).
+
 ### How the daemon verifies the isolation
 
 The daemon does not rely on the list of runtimes of the engine, because the list can be wrong.
@@ -72,6 +78,8 @@ The API of Podman does this. Thus the daemon checks the runtime that each contai
   The daemon then inspects the trial container and reads the runtime that the engine used.
 - If the runtime is different, or the container stops immediately, gVisor does not work.
 - At each create, `boot` inspects the new container again. If the runtime is not the expected one, the daemon removes the container and the create fails.
+- For a trusted sandbox, the expected runtime is the plain runtime that the daemon selected for that level, for example `runc`.
+  Thus a trusted sandbox is never a sandbox under gVisor that reports `trusted`.
 
 Each path that starts a container uses `boot`: a create, a fork, the start of a waiting sandbox and a wake.
 `boxfork info` and the HTTP route `/v1/info` report the isolation that is in use.
@@ -99,6 +107,7 @@ These limits apply with gVisor and without it.
 |---|---|
 | `no-new-privileges` | A process cannot get more privileges than it started with. |
 | Capabilities `NET_RAW`, `MKNOD` and `AUDIT_WRITE` dropped | No raw sockets, no device nodes, no audit records. |
+| All capabilities dropped, for a trusted sandbox only | Root in the sandbox has no capability of the host kernel. See [The trusted level of one sandbox](#the-trusted-level-of-one-sandbox). |
 | CPU limit | The default is 2 CPUs. |
 | Memory limit, with no swap above it | The default is 1024 MiB, or 8192 MiB for a sandbox with a GPU. |
 | Process limit | The value of `--pids-limit`. The default is 4096 processes. |
@@ -106,6 +115,159 @@ These limits apply with gVisor and without it.
 
 The daemon does not ask for a privileged container and does not publish a port.
 It accepts an image reference only if the reference matches a fixed pattern and does not contain `..`.
+
+## The trusted level of one sandbox
+
+A trusted sandbox is a plain container without gVisor.
+It is the level of one sandbox, which a request asks for with `"isolation": "trusted"`.
+The other sandboxes of the same daemon keep the isolation of the daemon, which is gVisor on a host that has it.
+`IsolationTrusted`, `level` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) are the source.
+
+**A trusted sandbox is not a safe wall against hostile code.** Run only code in it that you wrote or that you trust.
+
+The level is off by default.
+The daemon refuses a request for it with 403 `not_permitted` unless its administrator started it with `--allow-trusted`.
+Thus, without the flag, no request gets a sandbox without gVisor on a daemon that has gVisor.
+With the flag, the daemon writes a warning at its start.
+`boxfork info` and the field `allow_trusted` of `GET /v1/info` tell a client if the daemon permits the level.
+
+### It is not the process isolation mode
+
+The two are different things, and one does not replace the other:
+
+- `--isolation process` is a mode of the whole daemon. It is for a rented container that cannot make containers, and each sandbox there is a folder and a Linux user.
+- `trusted` is the level of one sandbox on a daemon with a container engine. Each sandbox that does not ask for it keeps the isolation of the daemon.
+- A daemon in the process isolation mode has no trusted level. It does not start with `--allow-trusted`, and it answers a request for `trusted` with 501 `unsupported`.
+
+### What a trusted sandbox gives up
+
+The system calls of a trusted sandbox go directly to the kernel of the host. gVisor does not stand between them.
+A defect in the host kernel is then a way out of the sandbox.
+Through such a defect, the code in the sandbox can take over the machine.
+It then controls each other sandbox, the daemon, the API key and the engine.
+
+The settings in the next section make the part of the kernel that the sandbox can reach smaller.
+They are not a wall: a defect of the kernel that a process without capabilities can reach goes through them.
+
+### What still holds
+
+`boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) and `Docker.Create` in [internal/engine/docker.go](../internal/engine/docker.go) give a trusted sandbox these settings:
+
+| Setting | Effect |
+|---|---|
+| All Linux capabilities dropped (`CapDrop` `ALL`) | Root in the sandbox has no capability of the host kernel. A sandbox under gVisor drops only three, because there a capability is one of the kernel of gVisor. |
+| `no-new-privileges` | A process cannot get more privileges than it started with, also through a program with the setuid bit. |
+| The default seccomp profile of the engine | The daemon names no other profile. |
+| The limits of CPU, memory, shared memory and processes | The same values as for each other sandbox. |
+| The network `boxfork` and the firewall rules for the metadata service | The same rules as for each other sandbox. See [Boundary 4](#boundary-4-the-network). |
+| No path of the host, no published port, no privileged mode | The same as for each other sandbox. |
+| The check of the runtime | `boot` reads the runtime of the container back, and removes a container that did not get the plain runtime. |
+
+The runtime of a trusted sandbox is the default runtime of the engine, for example `runc` on Docker, or `crun`.
+If the engine runs each container under gVisor by default, the daemon uses `runc`.
+If the engine has no runtime other than `runsc`, the daemon does not start with `--allow-trusted`.
+`trustedRuntime` in [cmd/boxfork/trusted.go](../cmd/boxfork/trusted.go) makes this selection.
+
+Without capabilities, root in a trusted sandbox cannot do these operations.
+The proof script tries each of them as root, and each one fails:
+
+- give a file to another user, which `chown` does
+- make a device node
+- mount a file system
+- open a raw socket, which `ping` uses
+- set the clock of the machine
+- make a limit of resources larger than its hard limit
+
+Under gVisor, root can give a file to another user. In a trusted sandbox it cannot.
+For the same reason, the helper cannot give a new empty volume to the user of the image ([Boundary 6](#boundary-6-volumes-and-the-model-cache)).
+An image that runs as a user other than root then cannot write to a new volume. The daemon writes a warning to its log.
+
+A program that changes to another user also fails, because root cannot change its groups.
+`apt-get` is such a program: `apt-get update` and `apt-get install` fail in a trusted sandbox.
+Put the packages that the sandbox needs in its image.
+Root can still write files in the directories that root owns, so an install into such a directory works, for example with `pip`.
+
+A trusted sandbox keeps the name server that the engine gives it, because outside gVisor a sandbox reaches the name server of Docker.
+`--dns` still sets the name servers of each sandbox.
+
+### Who can use it, and who must not
+
+The level is for a person or a team that runs its own code.
+It is for code that does not run under gVisor, or that runs too slowly there.
+A simulator is an example. A program that needs a system call that gVisor does not have is another example.
+
+Do not use it for code from an unknown source. These are examples of such code:
+
+- a downloaded program
+- a package or a repository that nobody checked
+- code that an agent wrote after it read text from others
+
+**Caution:** Do not start the daemon with `--allow-trusted` where a client runs code that you do not trust.
+The permission is for each client and each model of the daemon, as the next section says.
+
+### A model can ask for a trusted sandbox
+
+On a daemon with `--allow-trusted`, the tool `sandbox_create` accepts `"isolation": "trusted"`.
+Thus a model that a client gives the tools can ask for a sandbox without gVisor, through MCP and through the tool kits.
+The code of that model then runs directly on the kernel of the host.
+
+The description of the argument tells the model to ask for the level only when the user asks for it.
+It also tells the model never to ask for it for code from an unknown source.
+A description is text for a model. It does not stop a model that an attacker steered with text that the model read.
+[mcp-and-tools.md](reference/mcp-and-tools.md#the-isolation-of-a-sandbox) gives the argument and its description.
+
+The permission is for the whole daemon. No setting gives it to one API key, one client or one model.
+The daemon has one API key ([Boundary 2](#boundary-2-a-client-and-the-daemon)).
+Thus an administrator who permits trusted sandboxes permits them to each holder of the key, and to each model that a client gives the tools.
+
+### Snapshots, forks, resets and pools
+
+A trusted sandbox starts only from an image, or from the files of another trusted sandbox.
+The daemon refuses a trusted sandbox from a snapshot of a sandbox of another level with 400 `invalid_request`.
+The reason is that code under gVisor can write each file of its sandbox, also a program that attacks a kernel.
+Under gVisor that program reaches the kernel of gVisor. In a trusted sandbox the same file reaches the kernel of the host.
+`startsFrom` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) applies the rule.
+
+These rules follow from it:
+
+- Each snapshot keeps the level of its sandbox as `isolation`. A snapshot that a build before this level took has no level, and it cannot start a trusted sandbox.
+- A sandbox under gVisor can start from a trusted snapshot. That direction gives the code more walls, not fewer.
+- A copy of a fork has the level of its original, unless the request names a level. A fork with `"isolation": "gvisor"` gives copies under gVisor, also of a trusted original.
+- On a daemon that permits the level, a fork of a sandbox under gVisor that asks for `trusted` gets 400. The daemon refuses it before it saves a file.
+- A reset keeps the level of the sandbox. A trusted sandbox cannot reset to a snapshot of a sandbox of another level.
+- A pool keeps sandboxes of one level. A create gets a waiting sandbox only from a pool of its own level, and a reset takes a container only from such a pool.
+
+No call changes the level of a sandbox that exists.
+
+### A restart without the flag
+
+The administrator can start the daemon again without `--allow-trusted`.
+The trusted sandboxes that exist then stay. Each one keeps its container, still without gVisor, and runs its commands in it.
+The daemon writes a warning at its start with the identifiers of those sandboxes.
+
+The daemon makes no new container without gVisor after such a restart:
+
+- A create of a trusted sandbox gets 403 `not_permitted`, also from a trusted snapshot. A create of the default level from a trusted snapshot works, under gVisor.
+- A reset of a trusted sandbox gets 403. The sandbox keeps its container.
+- A suspended trusted sandbox does not wake. A command gets 403, and the sandbox stays suspended with its files.
+- The daemon does not suspend a trusted sandbox that runs, because it cannot come back.
+- A fork that keeps the trusted level gets 403. A fork with `"isolation": "gvisor"` works.
+- The waiting sandboxes of a trusted pool go at the next pass of the pools, and the daemon starts no new ones. The pool stays, with `ready` 0 and a `last_error` that names `--allow-trusted`.
+- A snapshot of a trusted sandbox works, because it makes no container.
+
+The daemon does not kill those sandboxes, because a kill deletes work that nobody can get back.
+A kill is a decision for a person: the administrator kills them with `boxfork kill`.
+The cost is that each such sandbox keeps its exposure to the kernel of the host until a person kills it.
+`New` and `containerRefused` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) are the source.
+
+### Limits of the trusted level
+
+- **A volume carries files across the levels.** A trusted sandbox can mount a volume that a sandbox under gVisor wrote.
+  The daemon keeps no record of which sandbox wrote a file in a volume. Do not run a program from such a volume in a trusted sandbox.
+- **One permission for the whole daemon.** No API key, client or model has a permission of its own.
+- **Kubernetes.** The API service on Kubernetes has no trusted level. It answers a request for one with 501 `unsupported`.
+- **A daemon with `--isolation container`.** Each sandbox there shares the host kernel already. The daemon accepts `--allow-trusted` there, and a trusted sandbox differs from the others in its capabilities: it has none.
+- **Not proven.** Podman, `crun` and a GPU in a trusted sandbox are not proven. See [Not proven](#not-proven).
 
 ## The process isolation mode
 
@@ -713,6 +875,7 @@ A volume stays when a sandbox goes, so its data can go from one sandbox to the n
 - A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.boxfork`, `/proc`, `/sys` or `/dev`.
 - A sandbox mounts a maximum of 16 volumes.
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
+  In a trusted sandbox the helper has no capability for this, and the daemon writes a warning.
 
 The model cache is a volume that the operator gives with the flag `--volume`, for example `--volume models:/models:ro`.
 Each new sandbox then gets the volume at that path.
@@ -970,6 +1133,10 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **The process isolation mode.** With `--isolation process` there is no container at all, and each sandbox calls the kernel of the machine directly.
   [The process isolation mode](#the-process-isolation-mode) gives what keeps two sandboxes apart there, and the longer list of what that mode does not protect.
   Run only your own code in it.
+- **Trusted sandboxes.** With `--allow-trusted`, a request can get a sandbox without gVisor, and so can a model that a client gives the tools.
+  A defect in the kernel of the host is then a way out of that sandbox, to the machine and to each other sandbox.
+  The permission is for the whole daemon, and no key, client or model has a setting of its own.
+  See [The trusted level of one sandbox](#the-trusted-level-of-one-sandbox).
 - **The fallback to plain containers.** With `--isolation auto`, a host where gVisor does not work runs sandboxes on the host kernel.
   A defect in the kernel is then a way out of the sandbox, and the daemon only writes a warning and starts. Use `--isolation gvisor` to make the daemon refuse.
 - **The GPU driver.** A sandbox with a GPU sends calls to the NVIDIA driver in the host kernel.
@@ -1098,3 +1265,11 @@ This list is as important as the lists above: each item is a gap that boxfork do
   [testing.md](testing.md#what-ci-runs) gives that run.
 - The other runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
 - The tests of the rules in this page use the test engine. [testing.md](testing.md) says what the test engine cannot show.
+- The trusted level ran in the proof script [scripts/proof/trusted.sh](../scripts/proof/trusted.sh): 108 checks passed and none failed.
+  It ran by hand on arm64 with kernel 7.1.8, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+  The e2e workflow runs it on x86_64. [testing.md](testing.md#what-trustedsh-proves) gives each check.
+- That machine has no metadata service of a cloud. A stand-in answered at `169.254.169.254` for the check of the firewall rule.
+- The trusted level on Podman is not proven. The API of Podman can accept the name of a runtime and use another one. The daemon then removes the sandbox, because the check of the runtime fails.
+- The trusted level with `crun`, and a trusted sandbox with a GPU, are not proven.
+- Nobody attacked a trusted sandbox with a real defect of a kernel.
+  The proof script tries only the operations that the capabilities and the seccomp profile refuse.

@@ -36,6 +36,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
+| 29 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1196,3 +1197,67 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   The daemon then refuses a sandbox without a network.
   On the kernel of this build the daemon measures that Landlock governs them.
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
+
+## 29. A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit
+
+**Context.** Some programs do not run under gVisor, or run too slowly there.
+A simulator that draws with the GPU is an example, and so is a program that needs a system call that gVisor does not have.
+For your own code a plain container is sufficient, but the default must stay gVisor.
+Issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) asks for such a level, and its design was accepted on 6 December 2026.
+
+**Decision.**
+
+- `trusted` is the level of one sandbox, and not a mode of the daemon. A create, a fork and a pool ask for it with the field `isolation`.
+  The other sandboxes of the daemon keep its isolation.
+- The level is off by default. The daemon refuses it with 403 and the new code `not_permitted` unless its administrator started it with `--allow-trusted`.
+  The message names the flag.
+- A trusted sandbox is a plain container under the default runtime of the engine, for example `runc`, and never under `runsc`.
+  `boot` reads the runtime back from the engine, as it does for gVisor.
+- A trusted sandbox drops all Linux capabilities. It keeps `no-new-privileges`, the default seccomp profile of the engine, the limits and the network rules of each sandbox.
+- A trusted sandbox starts only from an image, or from a snapshot of a trusted sandbox. Each snapshot keeps the level of its sandbox.
+  A sandbox under gVisor can start from a trusted snapshot.
+- A fork keeps the level of its original unless the request names one. A reset keeps the level of the sandbox. A pool keeps sandboxes of one level.
+- After a restart without the flag, the trusted sandboxes that exist stay, in the containers that they have.
+  The daemon makes no new container without gVisor. It refuses a reset, a wake, a fork that keeps the level and the fill of a trusted pool.
+- A model can ask for the level through the tools, on a daemon that permits it. The argument of `sandbox_create` says what the level gives up and when not to ask for it.
+- The process isolation mode and the API service on Kubernetes have no trusted level. They answer a request for it with 501 `unsupported`.
+- `GET /v1/info` reports `allow_trusted`, and each list reports the level of each sandbox, snapshot and pool.
+
+**Reason.**
+
+- A level of one sandbox keeps the rest of the daemon under gVisor. A mode of the whole daemon makes each sandbox weaker for one program.
+- A wrong default is the worst failure of a security setting. Thus the daemon refuses the level, and only the person who starts the daemon can change that.
+  The answer 403 tells a client that the daemon can do it but is not permitted to, which 501 does not say.
+- Under gVisor a capability is one of the kernel of gVisor. In a plain container it is one of the host kernel.
+  So the trusted sandbox gets none, and the attack surface of the host kernel is smaller.
+- Code under gVisor can write a file that attacks a kernel. Under gVisor that file reaches the kernel of gVisor, and in a trusted sandbox it reaches the host kernel.
+  So a trusted sandbox does not start from the files of a sandbox of another level.
+- A kill of a sandbox deletes work that nobody can get back. So a restart without the flag keeps the trusted sandboxes, and a person decides to kill them.
+  The daemon still makes no new container without gVisor, so the restart takes the permission away for each new container.
+- A model must be able to use the level where the person permits it, or the person cannot give the model a simulator.
+  The issue asks for this.
+
+**Other choices.**
+
+- A mode of the whole daemon, as `--isolation container`. Not selected: each sandbox then loses gVisor, also those that do not need to.
+- The answer 501 `unsupported` for a level that the administrator did not permit. Not selected: the host can do it, and a client must know that a person can permit it.
+- The default capabilities of Docker in a trusted sandbox. Not selected: they are capabilities of the host kernel, and a program for which the level is meant needs none of them.
+- A trusted sandbox from any snapshot. Not selected: for the reason above.
+- A removal of the trusted sandboxes at a restart without the flag. Not selected: it deletes work, and the decision is one for a person.
+- A permission for each API key or each model. Not selected: the daemon has one API key (decision 9).
+- The level on Kubernetes. Not in this step: a pod of a sandbox has one RuntimeClass, and nothing decided what a trusted one is.
+- Models that cannot ask for the level. Not selected: the issue asks that a model can.
+
+**Cost.**
+
+- A trusted sandbox is not a safe wall against hostile code. A defect in the host kernel lets its code take over the machine, each other sandbox and the daemon.
+- The permission is for the whole daemon. Each holder of the API key and each model that a client gives the tools can ask for a trusted sandbox.
+  An administrator who permits the level for one program permits it for all of them.
+- Root in a trusted sandbox cannot give a file to another user, and cannot change to another user. `apt-get` does not work, and the packages must be in the image.
+  The helper cannot give a new volume to the user of the image. Thus an image that does not run as root cannot write to a new volume.
+- A trusted sandbox cannot start from the snapshot of a sandbox under gVisor, also where a person knows that the files are safe.
+- After a restart without the flag, a trusted sandbox keeps its exposure until a person kills it. A suspended one stays suspended and cannot wake.
+- A volume carries files from a sandbox under gVisor to a trusted sandbox. The daemon keeps no record of who wrote a file in a volume.
+- Kubernetes has no trusted level. Podman, `crun` and a GPU in a trusted sandbox are not proven.
+
+Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `trustedRuntime` in [cmd/boxfork/trusted.go](../cmd/boxfork/trusted.go). [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.

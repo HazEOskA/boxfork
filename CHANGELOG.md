@@ -8,6 +8,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ## Unreleased
 
+### Added
+
+- A trusted isolation level for one sandbox: a plain container without gVisor and without Linux capabilities, for your own code only ([#16](https://github.com/mvplab-ai/boxfork/issues/16)).
+  A create, a fork and a pool ask for it with the field `isolation`, the CLI flag `--isolation trusted` and the SDK parameter `isolation="trusted"`.
+  The daemon refuses it with 403 and the new code `not_permitted` unless the administrator starts it with `--allow-trusted`. The flag is off by default.
+- A model can ask for a trusted sandbox through the argument `isolation` of `sandbox_create`, where the daemon permits it.
+  The code of that model then runs without gVisor. [docs/security.md](docs/security.md#the-trusted-level-of-one-sandbox) gives what the level does not protect.
+- A trusted sandbox starts only from an image or from a snapshot of a trusted sandbox. Each snapshot and each pool reports its `isolation`.
+  After a restart without the flag, the trusted sandboxes that exist stay, and the daemon makes no new container without gVisor for them.
+- `GET /v1/info` has `allow_trusted`. `boxfork info` has a line for it, and `boxfork ls`, `boxfork snapshots` and `boxfork pools` have a column `ISOLATION`.
+
 ### Changed
 
 - A fork keeps the model and minimum memory of the original GPU request. A count

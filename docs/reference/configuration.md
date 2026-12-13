@@ -41,6 +41,7 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--isolation <mode>` | `auto` | `auto`, `gvisor`, `container` or `process`. See [Isolation](#isolation). |
+| `--allow-trusted` | off | Permit a request to ask for a trusted sandbox: a plain container without gVisor and without Linux capabilities. See [Trusted sandboxes](#trusted-sandboxes). |
 | `--default-image <image>` | `ubuntu:24.04` | The image for a sandbox that names none. |
 | `--default-timeout <duration>` | `5m` | The life of a sandbox that sets none. The value must be more than zero. |
 | `--max-timeout <duration>` | `0` | The longest life that a sandbox can ask for. `0` means no limit. |
@@ -89,7 +90,8 @@ See [../internals/kubernetes.md](../internals/kubernetes.md#join-a-control-servi
 - A `--dns` address must not be a loopback address or an unspecified address such as `0.0.0.0`.
 - A value of `--max-pooled` or `--connection-idle` below zero has the same effect as `0`.
 - `--pids-limit` must be more than zero. A sandbox with no process runs nothing.
-- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi`. See [The process mode](#the-process-mode).
+- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--allow-trusted`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi`. See [The process mode](#the-process-mode).
+- With `--allow-trusted` the daemon needs a plain runtime on the engine. If the default runtime of the engine is `runsc` and the engine has no `runc`, the daemon does not start.
 - A wrong flag or a wrong value stops the daemon before it starts a sandbox. The exit status is 1.
 
 ### Values without a flag
@@ -158,6 +160,40 @@ For `auto` and `gvisor`, the daemon does a test at start:
 
 The test can pull the default image. `GET /v1/info` and each sandbox object report the result as `gvisor` or `container`.
 When the daemon uses gVisor, it also makes sure for each new sandbox that the engine used `runsc`.
+
+### Trusted sandboxes
+
+`--isolation` sets the isolation of the whole daemon. `--allow-trusted` adds one more level for one sandbox at a time: `trusted`.
+A trusted sandbox is a plain container without gVisor, with no Linux capability.
+A request asks for it with the field `isolation` of `POST /v1/sandboxes`, or with `boxfork create --isolation trusted`.
+
+**Caution:** The kernel of the host is open to the code in a trusted sandbox. A defect in that kernel lets the code take over the machine.
+A model that a client gives the tools can also ask for a trusted sandbox.
+Give the flag only where all code that the clients run is code that you trust.
+The page [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
+
+The flag works in this way:
+
+- Without the flag, which is the default, the daemon refuses a request for a trusted sandbox with 403 `not_permitted`. The message names the flag.
+- With the flag, the daemon writes a warning at its start. The line `boxfork is serving` of the log has `allow_trusted`.
+- The runtime of a trusted sandbox is the default runtime of the engine, for example `runc`. Where that default is `runsc`, the daemon uses `runc`.
+- The flag is for the whole daemon. No setting gives it to one API key, one client or one model.
+- With `--isolation process` the daemon does not start with the flag. That mode makes no containers, so it has no trusted level.
+- With `--isolation container` the daemon accepts the flag. A trusted sandbox reports `trusted`, and the others report `container`.
+
+A restart of the daemon without the flag keeps the trusted sandboxes that exist, in the containers that they have.
+The daemon makes no new container for them. [../security.md](../security.md#a-restart-without-the-flag) gives each case.
+
+For the service of the installer, put the flag in `BOXFORK_EXTRA_ARGS` of `/etc/boxfork/boxfork.env`, and restart the service:
+
+```sh
+sudo sed -i 's/^BOXFORK_EXTRA_ARGS=$/BOXFORK_EXTRA_ARGS=--allow-trusted/' /etc/boxfork/boxfork.env
+sudo systemctl restart boxfork
+```
+
+The command above changes only an empty `BOXFORK_EXTRA_ARGS`. If the line has other flags, add `--allow-trusted` to them by hand.
+The installer option `--extra-args --allow-trusted` also sets the flag, but it replaces the extra flags that you gave before.
+To take the permission away, remove the flag from the line and restart the service.
 
 ### The process mode
 
@@ -350,7 +386,8 @@ The state file does not contain the environment variables of a sandbox, because 
       "id": "snap_p4c6w2yzr7mq3b5d",
       "sandbox_id": "sbx_k3v7q2mzj5xw4n6a",
       "image": "python:3.12",
-      "created_at": "2026-12-05T10:18:44.907115Z"
+      "created_at": "2026-12-05T10:18:44.907115Z",
+      "isolation": "gvisor"
     }
   ]
 }
