@@ -37,6 +37,15 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   a create or fork. A failed reset keeps the sandbox as it was; a failed wake
   leaves it suspended with its files. `run_steps` gives the error to its caller
   instead of treating the sandbox as ended (pull request [#165](https://github.com/mvplab-ai/boxfork/pull/165)).
+- Under Bun, or Node with `NODE_USE_ENV_PROXY=1`, the TypeScript SDK still sends nothing to a local daemon when a proxy is set.
+  Its error now gives the line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1` ([#64](https://github.com/mvplab-ai/boxfork/issues/64)).
+
+### Fixed
+
+- Under Bun, the TypeScript SDK sent a command, a write or another request that changes something two times or more, with no error.
+  This occurred when the daemon closed the kept connection of the request before the answer ([#168](https://github.com/mvplab-ai/boxfork/issues/168)).
+  Now the SDK sends each such request one time, under Bun and under Node. A `GET` keeps the kept connection.
+  If the connection closes before the answer, `DaemonUnreachable` says that the daemon can have done the request.
 
 ## 0.4.1 - 11 December 2026
 

@@ -6,7 +6,11 @@ export class BoxforkError extends Error {
   }
 }
 
-/** No answer came from the daemon: it is not running, or the address is wrong. */
+/**
+ * No answer came from the daemon: it is not running, the address is wrong, or
+ * the connection was lost before the answer. For a request that changes
+ * something, the message then says that the daemon can have done it.
+ */
 export class DaemonUnreachable extends BoxforkError {}
 
 /** The daemon answered with an error. */

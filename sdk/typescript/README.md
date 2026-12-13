@@ -22,10 +22,19 @@ the key does not show when a sandbox or toolkit is logged.
 **Proxies.** Bun sends requests through a proxy named in `http_proxy`, and so
 does Node when started with `NODE_USE_ENV_PROXY=1`; neither can be told to go
 around it for one request. So that the key of a daemon on this machine is not
-handed to that proxy, the SDK then sends nothing and says so, until the
-program is started with the daemon's host exempt:
-`NO_PROXY=localhost,127.0.0.1,[::1]`. Node without that setting ignores such
-proxies and needs nothing.
+handed to that proxy, the SDK then sends nothing, and its error gives the line
+to start the program with, the daemon's host in it: for example
+`NO_PROXY=127.0.0.1`. A `NO_PROXY` or `no_proxy` already set keeps what it
+lists and gets the host added. Node without that setting ignores such proxies
+and needs nothing. [Decision 30](../../docs/decisions.md#30-the-typescript-sdk-refuses-a-proxy-for-a-local-daemon-and-names-the-line-that-goes-around-it)
+gives the reason.
+
+**Requests that change something.** A command, a write, a create, a kill and
+every other request that is not a `GET` is sent one time. Bun's `fetch` sends
+a request again when a connection it kept closes before the answer, so under
+Bun each such request gets a connection of its own. If the connection is lost
+before the answer, the SDK cannot know whether the daemon did it: it throws
+`DaemonUnreachable` and says so, and does not send it again.
 
 ## Sandboxes
 

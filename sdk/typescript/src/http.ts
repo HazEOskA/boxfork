@@ -59,15 +59,44 @@ function proxyFor(url: URL, env: Record<string, string | undefined>): string {
   if (!known) names.push("all_proxy", "ALL_PROXY");
   const set = names.find((name) => env[name]);
   if (!set) return "";
-  const host = url.hostname.toLowerCase();
-  const port = url.port || (scheme === "https" ? "443" : "80");
-  const lists = [env.no_proxy, env.NO_PROXY].filter((list): list is string => Boolean(list));
-  const exempt = lists.length > 0 && lists.every((list) =>
-    list.split(",").map((entry) => entry.trim().toLowerCase()).some((entry) => entry === "*" || entry === host || entry === `${host}:${port}`));
+  const lists = NO_PROXY_NAMES.map((name) => env[name]).filter((list): list is string => Boolean(list));
+  const exempt = lists.length > 0 && lists.every((list) => exempts(list, url));
   return exempt ? "" : set;
 }
 
+const NO_PROXY_NAMES = ["NO_PROXY", "no_proxy"];
+
+function entries(list: string): string[] {
+  return list.split(",").map((entry) => entry.trim()).filter(Boolean);
+}
+
+/** Says if a NO_PROXY list leaves the host of `url` alone. */
+function exempts(list: string, url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  return entries(list).some((entry) => ["*", host, `${host}:${port}`].includes(entry.toLowerCase()));
+}
+
+/**
+ * The variables to start a program with, so that the runtime goes to the host
+ * of `url` directly: each of NO_PROXY and no_proxy that is set and does not
+ * list the host gets it at its end, or NO_PROXY gets it if neither is set.
+ */
+function exemptions(url: URL, env: Record<string, string | undefined>): string {
+  const set = NO_PROXY_NAMES.filter((name) => env[name]);
+  if (set.length === 0) return `NO_PROXY=${url.hostname}`;
+  return set.filter((name) => !exempts(env[name]!, url)).map((name) => `${name}=${[...entries(env[name]!), url.hostname].join(",")}`).join(" ");
+}
+
 export type Body = { json: unknown } | { bytes: Uint8Array | ReadableStream<Uint8Array>; length?: number };
+
+/** The methods that change nothing at the daemon. A runtime can send such a request a second time with no harm. */
+const SAFE = ["GET", "HEAD"];
+
+// The codes with which fetch fails before a request leaves this machine: no
+// connection, no such host, or a TLS handshake that failed. Measured on Bun
+// 1.3.11 (the code of the error) and Node 26 (the code of its cause).
+const NOT_SENT = /^(ConnectionRefused|FailedToOpenSocket|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$|CERT|SSL|TLS/;
 
 export class Connection {
   readonly url: string;
@@ -121,12 +150,12 @@ export class Connection {
     if (this.#local) {
       // A proxy named in the environment is for the world outside. It has no
       // business with the key of a daemon on this machine.
-      const proxy = proxyFor(this.#address, atStart) || proxyFor(this.#address, proxySettings());
-      if (proxy) {
+      const env = [atStart, proxySettings()].find((settings) => proxyFor(this.#address, settings));
+      if (env) {
         throw new BoxforkError(
-          `${proxy} is set, and this runtime would send requests for the daemon at ${this.url}, with its API key, ` +
-            `through that proxy. Nothing was sent. Start the program with the daemon's host in NO_PROXY, ` +
-            `for example NO_PROXY=localhost,127.0.0.1,[::1]`,
+          `${proxyFor(this.#address, env)} is set, and this runtime would send requests for the daemon at ${this.url}, ` +
+            `with its API key, through that proxy. Nothing was sent. Start the program again with ` +
+            `${exemptions(this.#address, env)} in its environment, so that the runtime goes to the daemon directly.`,
         );
       }
     }
@@ -134,6 +163,12 @@ export class Connection {
     // The daemon never redirects. Whatever does is not the daemon, and
     // following it would hand the key to wherever it points.
     const init: RequestInit & { duplex?: "half" } = { method, headers, redirect: "manual" };
+    const once = !SAFE.includes(method);
+    // Bun sends a request again when the kept connection that it took for it
+    // closes before the answer: on each kept connection that it takes, then on
+    // a new one. With keepalive false it takes none for this request and keeps
+    // none after it. Node never sends a request again, and false is its default.
+    if (once) init.keepalive = false;
     if (body && "json" in body) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body.json);
@@ -148,7 +183,14 @@ export class Connection {
       res = await fetch(url, init);
     } catch (e) {
       const cause = (e as { cause?: { code?: string; message?: string } }).cause;
-      const reason = cause?.code || cause?.message || (e as Error).message;
+      const code = cause?.code || (e as { code?: string }).code || "";
+      const reason = code || cause?.message || (e as Error).message;
+      if (once && !NOT_SENT.test(code)) {
+        throw new DaemonUnreachable(
+          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ` +
+            "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
+        );
+      }
       throw new DaemonUnreachable(
         `the boxfork daemon at ${this.url} could not be reached (${reason}); is "boxfork serve" running?`,
       );

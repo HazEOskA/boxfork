@@ -739,6 +739,8 @@ class FakeDaemon:
     def __init__(self, test, answer):
         #: ``(method, path, body)`` of each request, in the sequence of arrival.
         self.heard = []
+        #: The port of the client of each request, in the same sequence: one port is one connection.
+        self.ports = []
         self._answer = answer
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.url = "http://127.0.0.1:%d" % self._server.server_address[1]
@@ -766,6 +768,7 @@ class FakeDaemon:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 body = json.loads(raw) if raw else None
                 daemon.heard.append((self.command, self.path, body))
+                daemon.ports.append(self.client_address[1])
                 out = daemon._answer(self.command, self.path, body)
                 if out is None:
                     self.close_connection = True
