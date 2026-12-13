@@ -900,11 +900,55 @@ func TestAPauseBetweenTheTwoAttemptsOfAHangUpWaitsForTheResume(t *testing.T) {
 	}
 }
 
-// A daemon that starts sends no hangup, and neither does the resume of a
-// sandbox that no hangup waits for. A job that a session left in the
-// background carries the mark of that session for as long as it runs, so a
-// hangup at the start would end work that a user meant to leave running.
+// A daemon that starts sends no hangup for a session that ended, and
+// neither does the resume of a sandbox that no hangup waits for. A job that
+// a session left in the background carries the mark of that session for as
+// long as it runs, so such a hangup would end work that a user meant to
+// leave running.
 func TestADaemonThatStartsSendsNoHangUp(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	runs := mustCreate(t, e.m, CreateRequest{})
+	paused := mustCreate(t, e.m, CreateRequest{})
+	endSession := func(id string) {
+		sh, out := session(t, e.m, id, ShellRequest{Terminal: true})
+		sh.Write([]byte("exit 0\n"))
+		io.Copy(io.Discard, out)
+		if code, err := sh.Wait(ctx); err != nil || code != 0 {
+			t.Fatalf("the session ended with %d, %v", code, err)
+		}
+		sh.Close()
+	}
+	endSession(paused.ID)
+	if _, err := e.m.Pause(ctx, paused.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The last change of the state before the kill is the end of this
+	// session: nothing else saves the state after it.
+	endSession(runs.ID)
+
+	// The daemon is killed, and another starts on the same state file.
+	m2, err := New(ctx, e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// And a resume sends none: no session of these sandboxes lost its
+	// client while the sandbox was paused.
+	for _, id := range []string{paused.ID, runs.ID} {
+		if _, err := m2.Resume(ctx, id); err != nil {
+			t.Fatalf("resuming %s: %v", id, err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("a daemon that started sent %+v, want none", calls)
+	}
+}
+
+// A daemon that was killed left its sessions open: their clients went with
+// it, and nothing ended their programs. The daemon that starts next sends
+// their hangups, once a paused sandbox resumes, so nothing of them stays.
+func TestADaemonThatStartsEndsTheSessionsLeftOpen(t *testing.T) {
 	e := setup(t, 0, nil)
 	ctx := context.Background()
 	runs := mustCreate(t, e.m, CreateRequest{})
@@ -918,31 +962,31 @@ func TestADaemonThatStartsSendsNoHangUp(t *testing.T) {
 		t.Fatalf("%d terminals are open, want 2", open)
 	}
 
-	// The daemon stops and another starts on the same state file.
+	// The daemon is killed: it closes nothing, and another starts on the
+	// same state file.
 	m2, err := New(ctx, e.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls := e.eng.HangUps(); len(calls) != 0 {
-		t.Fatalf("a daemon that started sent %+v, want none", calls)
+	if !holdsWithin(5*time.Second, func() bool { return e.eng.TTYsOpen() == 1 }) {
+		t.Fatalf("%d terminals are open after the daemon started, want 1: the session of the paused sandbox waits", e.eng.TTYsOpen())
 	}
-	if open := e.eng.TTYsOpen(); open != 2 {
-		t.Fatalf("%d terminals are open after the daemon started, want 2", open)
+	if _, err := m2.Resume(ctx, paused.ID); err != nil {
+		t.Fatal(err)
 	}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the resume, want 0", open)
+	}
+}
 
-	// And a resume sends none: no session of these sandboxes lost its
-	// client while the sandbox was paused.
-	for _, id := range []string{paused.ID, runs.ID} {
-		if _, err := m2.Resume(ctx, id); err != nil {
-			t.Fatalf("resuming %s: %v", id, err)
+// holdsWithin tells whether ok holds within limit.
+func holdsWithin(limit time.Duration, ok func() bool) bool {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return true
 		}
 	}
-	if calls := e.eng.HangUps(); len(calls) != 0 {
-		t.Fatalf("a resume sent %+v, want none", calls)
-	}
-	if open := e.eng.TTYsOpen(); open != 2 {
-		t.Fatalf("%d terminals are open after the resumes, want 2", open)
-	}
+	return ok()
 }
 
 // A daemon that starts makes no call to the engine for each sandbox it

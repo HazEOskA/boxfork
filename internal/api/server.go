@@ -297,6 +297,9 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &inv):
 		WriteError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
 	case errors.As(err, &limit):
+		if limit.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(limit.RetryAfter.Round(time.Second)/time.Second)))
+		}
 		WriteError(w, http.StatusTooManyRequests, "limit_reached", limit.Msg)
 	case errors.As(err, &noGPU):
 		WriteError(w, http.StatusConflict, "gpu_unavailable", noGPU.Reason)

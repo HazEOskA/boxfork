@@ -761,8 +761,10 @@ func namesPort(message string, port int) bool {
 // One sandbox has at most MaxSessions terminal sessions and port bridges
 // open: each is a process of the helper in it, and a sandbox at its limit
 // of processes can start nothing at all. The next one gets a refusal of a
-// limit, and the sandbox is not touched; a session that ends gives its
-// place to the next one. Another sandbox has places of its own.
+// limit, which says when to try again, and the sandbox is not touched. A
+// session gives its place to the next one once its processes are gone: a
+// bridge that is closed while its program runs keeps its place until the
+// hangup. Another sandbox has places of its own.
 func TestASandboxHasAtMostMaxSessionsOpen(t *testing.T) {
 	e := setup(t, 0, func(c *Config) { c.MaxSessions = 2 })
 	sb := mustCreate(t, e.m, CreateRequest{})
@@ -773,8 +775,8 @@ func TestASandboxHasAtMostMaxSessionsOpen(t *testing.T) {
 	started := e.eng.Bridges() + e.eng.TTYs()
 	_, err := e.m.Bridge(context.Background(), sb.ID, port)
 	var limit *LimitError
-	if !errors.As(err, &limit) || !strings.Contains(limit.Msg, "2 terminal sessions and port bridges") {
-		t.Fatalf("a third session gave %v, want the limit of 2", err)
+	if !errors.As(err, &limit) || !strings.Contains(limit.Msg, "2 terminal sessions and port bridges") || limit.RetryAfter <= 0 || !strings.Contains(limit.Msg, "gives its place back") {
+		t.Fatalf("a third session gave %v, want the limit of 2 with a time to try again", err)
 	}
 	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); !errors.As(err, &limit) {
 		t.Fatalf("a third terminal session gave %v, want the limit", err)
@@ -787,6 +789,12 @@ func TestASandboxHasAtMostMaxSessionsOpen(t *testing.T) {
 	openBridge(t, e.m, other.ID, port)
 
 	first.Close()
+	if _, err := e.m.Bridge(context.Background(), sb.ID, port); !errors.As(err, &limit) {
+		t.Fatalf("a session while a closed bridge still runs in the sandbox gave %v, want the limit", err)
+	}
+	if err := first.HangUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	openBridge(t, e.m, sb.ID, port)
 }
 

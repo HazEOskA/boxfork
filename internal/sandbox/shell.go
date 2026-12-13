@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"boxfork/internal/engine"
@@ -49,7 +50,7 @@ const (
 // closes its connection to it, so nothing in the sandbox sees a hangup. The
 // daemon thus sends the hangup itself, to the processes that carry this
 // variable. HangUp does that.
-const SessionEnv = "BOXFORK_SESSION"
+const SessionEnv = guest.SessionMark
 
 // hangUpShell ends what a session left running in a sandbox whose helper
 // does not have the hangup command: one of an earlier build.
@@ -122,6 +123,12 @@ type Shell struct {
 
 	closeOnce sync.Once
 	closeErr  error
+	// ended is set once the program's end was read: the end of its output,
+	// or its exit status. hungUp is set once a hangup for it was sent.
+	// The session keeps its place in the limit of the sandbox until it is
+	// closed and one of the two holds: see release.
+	ended, hungUp, closed atomic.Bool
+	forgetOnce, placeOnce sync.Once
 }
 
 // Shell opens a session in a sandbox and starts a program in it. The caller
@@ -267,6 +274,12 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 		m.shells = map[*Shell]struct{}{}
 	}
 	m.shells[sh] = struct{}{}
+	if rec, ok := m.boxes[id]; ok {
+		rec.Sessions = append(rec.Sessions, mark)
+		if err := m.save(); err != nil {
+			m.cfg.Log.Warn("the mark of a session could not be saved; a daemon that is killed leaves this session", "sandbox", id, "error", err)
+		}
+	}
 	m.mu.Unlock()
 	return sh, nil
 }
@@ -278,6 +291,11 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 // limit of processes over this by default.
 const SessionCost = 32
 
+// sessionRetry is how long a client at the limit of sessions waits before
+// it tries again: a session that closed gives its place back once its
+// processes are gone, which the hangup takes a few seconds for.
+const sessionRetry = 5 * time.Second
+
 // takeSession counts a session that starts in a sandbox, or refuses it at
 // MaxSessions: a sandbox at its limit of processes can start nothing, and
 // on Kubernetes such a sandbox ends.
@@ -285,7 +303,8 @@ func (m *Manager) takeSession(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if n := m.sessionsIn[id]; n >= m.cfg.MaxSessions {
-		return &LimitError{fmt.Sprintf("the sandbox has %d terminal sessions and port bridges open, the most that one sandbox may have, as each is a process in it (--max-sessions); close one first", n)}
+		return &LimitError{Msg: fmt.Sprintf("the sandbox has %d terminal sessions and port bridges open, the most that one sandbox may have, as each is a process in it (--max-sessions); close one first. A session that just closed gives its place back within a few seconds, once its processes in the sandbox are gone", n),
+			RetryAfter: sessionRetry}
 	}
 	if m.sessionsIn == nil {
 		m.sessionsIn = map[string]int{}
@@ -350,7 +369,10 @@ func (m *Manager) EndSessions(ctx context.Context) {
 // a real terminal that is closed, and the timeout of the sandbox is what
 // ends it then.
 func (s *Shell) HangUp(ctx context.Context) error {
-	return s.m.HangUp(ctx, s.id, SessionEnv+"="+s.mark)
+	err := s.m.HangUp(ctx, s.id, SessionEnv+"="+s.mark)
+	s.hungUp.Store(true)
+	s.release()
+	return err
 }
 
 // HangUp ends the processes that carry mark in a sandbox. mark names one
@@ -540,9 +562,14 @@ func (m *Manager) hangUpWithShell(ctx context.Context, id, mark string) error {
 func (s *Shell) Next(p []byte) (n int, stderr bool, err error) {
 	if s.stream.Next == nil {
 		n, err = s.stream.Stdout.Read(p)
-		return n, false, err
+	} else {
+		n, stderr, err = s.stream.Next(p)
 	}
-	return s.stream.Next(p)
+	if errors.Is(err, io.EOF) {
+		s.ended.Store(true)
+		s.release()
+	}
+	return n, stderr, err
 }
 
 // EndInput says that the program gets no more input, so that one that reads
@@ -626,7 +653,12 @@ func (s *Shell) Wait(ctx context.Context) (int, error) {
 	if s.stream.Wait == nil {
 		return 0, invalid("this engine keeps no exit status for a terminal")
 	}
-	return s.stream.Wait(ctx)
+	code, err := s.stream.Wait(ctx)
+	if err == nil {
+		s.ended.Store(true)
+		s.release()
+	}
+	return code, err
 }
 
 // Close ends the daemon's end of the session, and with it the lease on the
@@ -639,9 +671,50 @@ func (s *Shell) Close() error {
 		s.m.mu.Lock()
 		delete(s.m.shells, s)
 		s.m.mu.Unlock()
-		s.m.freeSession(s.id)
+		s.closed.Store(true)
+		s.release()
+		// A session whose program did not end and which no hangup ends,
+		// where a caller forgets it, gives its place back all the same. Its
+		// mark stays in the state: its program can still run, and a daemon
+		// that starts sends it the hangup.
+		time.AfterFunc(hangUpWait, s.givePlace)
 	})
 	return s.closeErr
+}
+
+// release gives the session's place in the limit of its sandbox back, and
+// takes its mark out of the state, once the session is closed and its
+// processes are gone: the program ended, or the hangup was sent. The limit
+// guards the processes of a sandbox, so a session that is closed while its
+// program runs keeps its place until the hangup.
+func (s *Shell) release() {
+	if !s.closed.Load() || !(s.ended.Load() || s.hungUp.Load()) {
+		return
+	}
+	s.forgetOnce.Do(func() {
+		s.m.mu.Lock()
+		// Saved now: a daemon that is killed later and starts again sends a
+		// hangup to each mark in the state, and that hangup would end the
+		// jobs that this session left running on purpose. A daemon that
+		// stops saves nothing more, as its state is done.
+		if rec, ok := s.m.boxes[s.id]; ok {
+			if i := slices.Index(rec.Sessions, s.mark); i >= 0 {
+				rec.Sessions = slices.Delete(rec.Sessions, i, i+1)
+				if !s.m.stopping {
+					if err := s.m.save(); err != nil {
+						s.m.cfg.Log.Warn("the end of a session could not be saved; a daemon that starts after a kill sends it a hangup", "sandbox", s.id, "error", err)
+					}
+				}
+			}
+		}
+		s.m.mu.Unlock()
+	})
+	s.givePlace()
+}
+
+// givePlace gives the session's place in the limit of its sandbox back.
+func (s *Shell) givePlace() {
+	s.placeOnce.Do(func() { s.m.freeSession(s.id) })
 }
 
 var _ io.WriteCloser = (*Shell)(nil)

@@ -198,6 +198,11 @@ type record struct {
 	// resetDone is set while the sandbox is being reset, and closed when
 	// that is over. A command that arrives meanwhile waits for it.
 	resetDone chan struct{}
+	// Sessions are the marks of the sessions that are open in this
+	// sandbox. They are in the state file: a daemon that ended without
+	// ending its sessions, as one that was killed, sends their hangups at
+	// its next start, and nothing of them stays in the sandbox.
+	Sessions []string `json:"sessions,omitempty"`
 	// hangUps are the marks of terminal sessions whose processes are still
 	// to be ended in this sandbox. No command runs in a paused sandbox, so
 	// a hangup for a session that lost its client waits here until the
@@ -274,8 +279,12 @@ func (e *InvalidError) Error() string { return e.Msg }
 
 func invalid(format string, a ...any) error { return &InvalidError{fmt.Sprintf(format, a...)} }
 
-// LimitError means the host is at a configured limit.
-type LimitError struct{ Msg string }
+// LimitError means the host is at a configured limit. RetryAfter, where it
+// is set, is how long a client waits before it tries again.
+type LimitError struct {
+	Msg        string
+	RetryAfter time.Duration
+}
 
 func (e *LimitError) Error() string { return e.Msg }
 
@@ -828,8 +837,24 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			m.orphans[id] = owner
 		}
 	}
+	// The sessions that the daemon before this one left open: nothing ended
+	// them, and their clients are gone with that daemon.
+	var orphanSessions []string
+	for id, rec := range m.boxes {
+		if len(rec.Sessions) > 0 {
+			for _, mark := range rec.Sessions {
+				rec.addHangUp(SessionEnv + "=" + mark)
+			}
+			rec.Sessions = nil
+			orphanSessions = append(orphanSessions, id)
+		}
+	}
 	if err := m.save(); err != nil {
 		return nil, err
+	}
+	for _, id := range orphanSessions {
+		cfg.Log.Info("ending what the sessions of the daemon before left in a sandbox", "sandbox", id)
+		go m.sendPendingHangUps(context.WithoutCancel(ctx), id)
 	}
 	if why := m.trustedRefused(); why != nil {
 		// They stay: a sandbox holds work that a removal would delete. Each
@@ -1159,7 +1184,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	// counted against the limit nor held to it.
 	atLimit := func() error {
 		if max := m.cfg.MaxSandboxes; max > 0 && req.pool == "" && m.owned()+m.pending >= max {
-			return &LimitError{fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
+			return &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
 		}
 		return nil
 	}
