@@ -60,8 +60,15 @@ The command reads MCP messages on its standard input and writes the answers on i
 It writes its log on the standard error output. The standard output has only protocol messages.
 The command calls the daemon through the HTTP API. It does not start a daemon.
 
-`boxfork mcp` is a command of the program `boxfork`. A release has that program for Linux only.
-On macOS, build it from the source with `make build`, which needs Go 1.26 or later.
+`boxfork mcp` is a command of the program `boxfork`. From release 0.4.2, a release has that program for Linux and for macOS.
+On a Mac, this command puts it in `~/.local/bin`, without `sudo`:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
+```
+
+[Install the client on a Mac](../install.md#install-the-client-on-a-mac) gives the steps of the script.
+Release 0.4.1 and the releases before it have the program for Linux only. With them, build it on macOS from the source with `make build`, which needs Go 1.26 or later.
 [Which machine needs what](../self-hosting.md#which-machine-needs-what) gives each part for a host and for your own computer.
 
 | Flag | Default | Meaning |
@@ -144,6 +151,35 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | boxfork mcp
 ```
 
 The command writes one line with the list of tools. Then its input ends, and the command stops.
+
+#### An agent on a Mac, with the daemon on a Linux machine
+
+This is the usual setup: the coding agent runs on your Mac, and the daemon runs on a Linux machine.
+The agent starts `boxfork mcp` on the Mac. `boxfork mcp` sends each tool call to the daemon, through an SSH tunnel, a private network or HTTPS.
+
+1. Install the client on the Mac, as [Command](#command) tells.
+2. Open the way to the API, for example an SSH tunnel: `ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &`.
+3. Put the address and the key in the `env` of the configuration, or in the environment of the agent.
+4. Give the full path of the program in `command`, for example `/Users/<you>/.local/bin/boxfork`.
+   An app that starts from the Dock or the Finder does not read the `PATH` of your shell. Then the name `boxfork` alone is not found.
+
+```json
+{
+  "mcpServers": {
+    "boxfork": {
+      "command": "/Users/<you>/.local/bin/boxfork",
+      "args": ["mcp"],
+      "env": {
+        "BOXFORK_URL": "http://127.0.0.1:7070",
+        "BOXFORK_API_KEY": "abx_<48 hexadecimal characters>"
+      }
+    }
+  }
+}
+```
+
+Claude Code in a terminal reads the `PATH` of that terminal. Thus `claude mcp add boxfork -- boxfork mcp` works when `~/.local/bin` is on that `PATH`.
+The key file of the daemon is on the Linux machine, not on the Mac. Thus `boxfork mcp` on the Mac needs the key in `BOXFORK_API_KEY` or `--key`.
 
 ## Protocol
 
@@ -995,5 +1031,6 @@ stdout:
 - No test in the repository starts a real agent program. The tests of the MCP server use a stand-in agent, written in Go.
 - The unit tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine.
   In CI, [mcp_e2e.py](../../scripts/proof/mcp_e2e.py) and [toolkit_e2e.py](../../scripts/proof/toolkit_e2e.py) run `boxfork mcp` and the tool kit against Docker with gVisor on x86_64, with a scripted client and a scripted model.
+- On macOS, the release workflow sends `boxfork mcp` an `initialize` request and a `tools/list` request only ([macos_client_check.sh](../../scripts/macos_client_check.sh)). No tool call from a Mac to a daemon runs in CI.
 - The GPU fields of the tools ran only against stand-ins, not against a real GPU.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.

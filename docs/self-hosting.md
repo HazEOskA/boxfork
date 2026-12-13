@@ -78,7 +78,7 @@ The CLI, the SDKs and the MCP server work in the same way with each way below.
   [In a container that you rent](install.md#in-a-container-that-you-rent) gives the steps.
 - **Docker from a snap package, or a different engine that answers to `docker`.** The installer tells you and changes nothing. Install Docker Engine from docker.com first.
 - **macOS, for sandboxes that run code that you do not trust.** gVisor does not run on macOS.
-  A daemon that you build from the source runs there, but each sandbox is a plain container. Use it for development and for code that you trust.
+  The daemon of the program for macOS, or of a build from the source, runs there, but each sandbox is a plain container. Use it for development and for code that you trust.
 
 [install.md](install.md#what-cannot-host-it) gives the details.
 
@@ -114,13 +114,14 @@ How many sandboxes one machine holds is not measured yet ([#58](https://github.c
 ## Which machine needs what
 
 The daemon needs a Linux machine. Your own computer needs only a client.
-A release has the program `boxfork` for Linux only, on x86_64 and arm64. No release has it for macOS.
+From release 0.4.2, a release has the program `boxfork` for Linux and for macOS, each on x86_64 and arm64.
+Release 0.4.1 and the releases before it have the program for Linux only. With them, build the client for macOS from the source with `make build`, which needs Go 1.26 or later.
 
 | Part | On the Linux host | On your own computer |
 |---|---|---|
-| The daemon, `boxfork serve` | Necessary. The installer puts it in `/usr/local/bin/boxfork`, with Docker and gVisor. | Not necessary. On macOS, a daemon from the source runs each sandbox as a plain container, for development only. |
-| The CLI, `boxfork` | The same program as the daemon. The installer puts it on the `PATH`. | On Linux, the program in the archive of a release. On macOS, build it from the source with `make build`, which needs Go 1.26 or later. |
-| The MCP server, `boxfork mcp` | A command of the same program. | The same as the CLI. |
+| The daemon, `boxfork serve` | Necessary. The installer puts it in `/usr/local/bin/boxfork`, with Docker and gVisor. | Not necessary. On macOS, the same program runs a daemon that runs each sandbox as a plain container, for development only. |
+| The CLI, `boxfork` | The same program as the daemon. The installer puts it on the `PATH`. | On a Mac, `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh \| sh` puts it in `~/.local/bin`, without `sudo`. See [Install the client on a Mac](install.md#install-the-client-on-a-mac). On Linux, the program in the archive of a release. |
+| The MCP server, `boxfork mcp` | A command of the same program. | A command of the same program as the CLI. |
 | The Python SDK | `pip install boxfork`, with Python 3.9 or later. | The same. |
 | The TypeScript SDK | The source in [sdk/typescript](../sdk/typescript), for Node 20 or later or Bun. A release does not publish it to a package registry. | The same. |
 | The way to the API | Nothing more. The clients use `http://127.0.0.1:7070`. | An SSH tunnel, a private network or HTTPS. |
@@ -247,7 +248,12 @@ export BOXFORK_API_KEY=<the key>
 The machine needs no open port other than SSH.
 
 Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`.
-[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On macOS, the CLI and `boxfork mcp` need a build from the source with Go.
+[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On a Mac, this command installs the CLI and `boxfork mcp`, from release 0.4.2:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
+```
+
 In Claude Code, add the MCP server with `claude mcp add boxfork -- boxfork mcp`.
 
 Then run a first command from your own computer:

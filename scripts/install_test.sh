@@ -306,6 +306,15 @@ t "only Linux"
 usual
 STUB_OS=Darwin install --from "$M/boxfork"
 refused; says "runs sandboxes on Linux"; absent /usr/local/bin/boxfork
+says "install-client.sh of a release installs the client"
+done_t
+
+t "on a Mac, the installer of a release names the installer of the client"
+usual
+STUB_OS=Darwin EXTRA_ENV="BOXFORK_RELEASE_URL=https://releases.example.com/v1/" install
+refused; says "runs sandboxes on Linux"; absent /usr/local/bin/boxfork
+says "run without sudo: curl -fsSL https://releases.example.com/v1/install-client.sh | sh"
+not_called "curl"
 done_t
 
 t "an unknown chip type"

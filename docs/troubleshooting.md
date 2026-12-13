@@ -31,6 +31,10 @@ Each error text on this page is a copy of the text in the code, so a search find
 | `boxfork rmsnapshot` fails with `in use` in the message | Sandboxes or a pool use the snapshot. | [A snapshot cannot be deleted](#a-snapshot-cannot-be-deleted) |
 | **A client is refused** | | |
 | A client gets `send the API key as "Authorization: Bearer <key>"` (HTTP 401) | The client sends a key that is not the key of the daemon. | [The API answers 401](#the-api-answers-401) |
+| **The client on a Mac** | | |
+| macOS does not open `boxfork`, because Apple cannot examine it | The program has the quarantine mark of a browser download, and it has no signature of Apple. | [A file that a browser downloaded](install.md#a-file-that-a-browser-downloaded) |
+| `command not found: boxfork` after `install-client.sh` | `~/.local/bin` is not on the `PATH` of the shell. | [Install the client on a Mac](install.md#install-the-client-on-a-mac) |
+| An agent app does not start `boxfork mcp` | An app that starts from the Dock or the Finder does not read the `PATH` of your shell. | [An agent on a Mac](reference/mcp-and-tools.md#an-agent-on-a-mac-with-the-daemon-on-a-linux-machine) |
 
 ## Where to find the log and the data
 
