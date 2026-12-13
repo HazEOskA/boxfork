@@ -260,7 +260,6 @@ Each item below gives one risk and, where one exists, the way to limit it:
 - The GPUs of a cluster are as the daemon reported them when its last connection opened. The daemon of the cluster makes the last decision.
 - The API service of a Kubernetes cluster reports no GPUs, because it cannot make a sandbox with a GPU yet. A sandbox with a GPU thus goes only to a daemon.
 - The tool kit and the MCP server cannot give a placement, so their `sandbox_create` goes to a cluster by the GPUs only.
-- The TypeScript SDK has `placement` only for `Sandbox.create`.
 
 ## Not proven
 

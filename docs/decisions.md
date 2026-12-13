@@ -36,8 +36,9 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
-| 29 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
-| 30 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
+| 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
+| 30 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
+| 31 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -181,8 +182,11 @@ The project has no account, no licence key and no telemetry, and it works on a n
 ## 11. Python gets new features first, and TypeScript follows
 
 **Decision.** New features go into the Python SDK first.
-The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level, in the stage "Version 2: reach".
+The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) keeps the list of the calls that it does not have yet.
 On 5 December 2026 it had all calls except the pool calls.
+
+The work of issue #55 then added the pool calls, the port bridge and `runSteps`.
+[The reference page of the TypeScript SDK](reference/typescript-sdk.md#what-the-python-sdk-has-and-this-sdk-does-not) gives what it does not have, with the reason for each.
 
 The first form of this decision was "Python is the only SDK that gets new work". The owner changed it on 5 December 2026 ([#31](https://github.com/mvplab-ai/boxfork/issues/31)).
 
@@ -564,6 +568,7 @@ A checksum from the address of the file does not prove this. A person who can ch
 - A tag `vMAJOR.MINOR.PATCH` on `main` starts [.github/workflows/release.yml](../.github/workflows/release.yml). [releasing.md](releasing.md) gives the steps.
 - The files go to a GitHub Release of the tag: the two archives and `install.sh`, each with a `.sha256` file. Also `cloud-startup.sh`, `SHA256SUMS` and the attestation bundle.
   `cloud-startup.sh` has no `.sha256` file, because a user often changes it before use. `SHA256SUMS` has its checksum.
+  From release 0.4.2, the release also has the client for macOS: see [decision 29](#29-the-client-for-macos-is-an-archive-in-the-release-with-an-installer-that-holds-the-checksums).
 - The images go to GHCR as `ghcr.io/mvplab-ai/<name>:<version>`, for amd64 and arm64: `boxfork`, `boxfork-operator`, `boxfork-helper` and `boxfork-control`.
 - Each file and each image gets a provenance attestation from [actions/attest-build-provenance](https://github.com/actions/attest-build-provenance).
   The attestation is signed keyless with Sigstore: the certificate names the workflow, the commit and the tag. It goes to the public transparency log.
@@ -1199,7 +1204,47 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   On the kernel of this build the daemon measures that Landlock governs them.
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
 
-## 29. A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit
+## 29. The client for macOS is an archive in the release, with an installer that holds the checksums
+
+**Context.** A usual setup is a coding agent on a Mac, with the daemon on a Linux machine. The agent starts `boxfork mcp` on the Mac.
+Until release 0.4.1, a release had the program for Linux only. On a Mac, the CLI and `boxfork mcp` needed a build from the source with Go (issue [#150](https://github.com/mvplab-ai/boxfork/issues/150)).
+
+**Decision.**
+
+- `make dist` builds the same program for `darwin/arm64` and `darwin/amd64`, as `boxfork-darwin-<chip>.tar.gz`, in the form of the Linux archives. The program holds the helpers, as on Linux.
+- `boxfork serve` on a Mac stays as it was: the daemon runs each sandbox as a plain container, for development. No check of the system stops it.
+- The release has `install-client.sh`. `make dist` writes the address of the release and the checksums of the two archives for macOS into it.
+  The script installs an archive only if its SHA-256 is one of those checksums, or the value of `--sha256`.
+- The script puts the program in `~/.local/bin` by default, without `sudo`. It writes the steps before it does them. It changes no file of the shell. If the folder is not on the `PATH`, it gives the command that adds it.
+- The release workflow installs each archive with that script on a GitHub runner with macOS of its chip type. `boxfork version` and `boxfork mcp` must answer before a publication.
+  After the publication, the workflow installs the client from the release on the same two runners.
+
+**Reason.**
+
+- The checksums in the script work as `cloud-startup.sh` does. A person who can change the archives at the address of the release cannot make the script install them.
+  The download of the script itself over HTTPS is the one place of trust, as for `install.sh`.
+- `~/.local/bin` needs no `sudo`, and the native installer of Claude Code also uses it. On a Mac with Claude Code, it is often on the `PATH` already.
+  `/usr/local/bin` needs `sudo` on a Mac with an Apple chip. `/opt/homebrew/bin` is the folder of Homebrew, and a file there that Homebrew did not install is a surprise for its user.
+- A script that edits the files of the shell changes the machine of the person in a place that they do not expect. One printed command does the same work, and the person sees it.
+- The issue said that `boxfork serve` must refuse on macOS. Not selected: a daemon on a Mac is a documented path for development, and the same program from the source runs it today.
+- The check on a Mac sends `initialize` and `tools/list` to `boxfork mcp`. A run of `--help` does not show that the program serves MCP.
+
+**Other choices.**
+
+- Plain commands in the documentation: `curl`, `shasum`, `tar` and `mv`. Not selected: more steps, and a person can skip the check of the checksum.
+- A formula for Homebrew. Not selected for now: it is a second step of issue #150.
+- A signature of Apple and notarization. Not selected: they need a paid account of the Apple Developer Program and a secret in the workflow.
+- A universal program for both chip types. Not selected: twice the size for each person, and the Linux archives have one program for one chip type.
+- A client without `serve`. Not selected: it needs a second build of the program, and it takes the daemon for development away from the Mac.
+
+**Cost.**
+
+- The program has no signature of Apple. A browser puts the quarantine mark on a downloaded archive, and macOS can refuse to open a program from it.
+  [Install the client on a Mac](install.md#install-the-client-on-a-mac) gives the steps for this case.
+- The archive for an Intel chip is proven on a Mac only while GitHub has macOS runners with an Intel chip.
+- A release has two more archives, and the release workflow needs two macOS runners before and two after the publication.
+
+## 30. A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit
 
 **Context.** Some programs do not run under gVisor, or run too slowly there.
 A simulator that draws with the GPU is an example, and so is a program that needs a system call that gVisor does not have.
@@ -1263,7 +1308,7 @@ Issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) asks for such a leve
 
 Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `DetectTrusted` in the same file. [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.
 
-## 30. A sandbox keeps its isolation: the daemon gives it no container of another isolation
+## 31. A sandbox keeps its isolation: the daemon gives it no container of another isolation
 
 **Context.** The daemon can start again in another mode, by its administrator or because `--isolation auto` falls back to plain containers.
 Before this decision, `boot` made each new container under the runtime that the daemon had at that time.
@@ -1291,7 +1336,7 @@ A review found this on 13 December 2026, as issue [#169](https://github.com/mvpl
 **Other choices.**
 
 - Give a sandbox of the isolation `container` a container under gVisor, and report `gvisor` from then on. Not selected: the isolation of a sandbox then changes without a request, and its code can stop to work.
-- Remove the sandboxes of another mode at the start. Not selected: a removal deletes work (decision 29).
+- Remove the sandboxes of another mode at the start. Not selected: a removal deletes work (decision 30).
 
 **Cost.**
 

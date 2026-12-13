@@ -10,6 +10,23 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- The client for macOS in each release: `boxfork-darwin-arm64.tar.gz` for an Apple chip and `boxfork-darwin-amd64.tar.gz` for an Intel chip ([#150](https://github.com/mvplab-ai/boxfork/issues/150)).
+  The program is the CLI and the MCP server `boxfork mcp`. A coding agent on a Mac can now use a daemon on a Linux machine with no build from the source.
+  This command puts it in `~/.local/bin`, without `sudo`, and installs no daemon:
+
+  ```sh
+  curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
+  ```
+
+  `install-client.sh` contains the checksums of the two archives of its release, and installs no archive with a different checksum.
+  The release workflow installs each archive on a Mac of its chip type, and `boxfork version` and `boxfork mcp` must answer before it publishes.
+  The program has no signature of Apple. [Install the client on a Mac](docs/install.md#install-the-client-on-a-mac) tells what to do with a file that a browser downloaded.
+- The TypeScript SDK has the calls of the Python SDK ([#55](https://github.com/mvplab-ai/boxfork/issues/55)).
+  New are the pool calls, `Volume.create` with a placement, and the port bridge: `Sandbox.forward`, `Sandbox.openPort` and `BridgeCut`.
+  Under Bun over HTTPS, a port bridge has no end of an input.
+- The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
+  Its tool kit refuses a negative `gpu` at the start.
+- [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
 - A trusted isolation level for one sandbox: a plain container without gVisor and without Linux capabilities, for your own code only ([#16](https://github.com/mvplab-ai/boxfork/issues/16)).
   A create, a fork and a pool ask for it with the field `isolation`, the CLI flag `--isolation trusted` and the SDK parameter `isolation="trusted"`.
   The daemon refuses it with 403 and the new code `not_permitted` unless the administrator starts it with `--allow-trusted`. The flag is off by default.
@@ -21,6 +38,7 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Changed
 
+- On a Mac, `install.sh` of a release gives the command of `install-client.sh` of the same release. As before, it installs nothing on a Mac.
 - A fork keeps the model and minimum memory of the original GPU request. A count
   without a model or memory requirement for `gpu` asks for any free GPU.
 - A failed GPU check answers with 502 `gpu_check_failed`. No sandbox remains after

@@ -16,6 +16,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | Run it on a few Linux machines with Kubernetes | [k3s.md](k3s.md) |
 | Put many hosts behind one address | [clusters.md](clusters.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
+| Use it from TypeScript or JavaScript | [reference/typescript-sdk.md](reference/typescript-sdk.md) |
 | Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
 | Call the HTTP API from a different language | [reference/http-api.md](reference/http-api.md) |
 | Understand how it works | [architecture.md](architecture.md), then [decisions.md](decisions.md) |
@@ -53,6 +54,7 @@ A reference page lists each item of an interface. It does not explain the design
 | [reference/cli.md](reference/cli.md) | Each command and each flag of `boxfork` |
 | [reference/configuration.md](reference/configuration.md) | The flags of `boxfork serve`, the data directory, the service |
 | [reference/python-sdk.md](reference/python-sdk.md) | Each class and each method of the Python SDK, and the tool kit |
+| [reference/typescript-sdk.md](reference/typescript-sdk.md) | Each class and each method of the TypeScript SDK, and what it does not have of the Python SDK |
 | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) | The MCP server and the tools that a model gets |
 
 ## For contributors

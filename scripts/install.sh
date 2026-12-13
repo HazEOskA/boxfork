@@ -170,7 +170,14 @@ fi
 
 # ---------------------------------------------------------------- the machine
 
-[ "$(uname -s)" = "Linux" ] || die "boxfork runs sandboxes on Linux; this machine is $(uname -s). On a Mac, build from source and use a local container engine."
+if [ "$(uname -s)" != "Linux" ]; then
+	# On a Mac, a person most likely wants the client: the release has an
+	# installer of its own for it, which needs no root.
+	if [ "$(uname -s)" = Darwin ] && [ -n "$RELEASE_URL" ]; then
+		die "boxfork runs sandboxes on Linux; this machine is Darwin. To install the client on this Mac (the CLI and \"boxfork mcp\"), run without sudo: curl -fsSL ${RELEASE_URL%/}/install-client.sh | sh"
+	fi
+	die "boxfork runs sandboxes on Linux; this machine is $(uname -s). On a Mac, install-client.sh of a release installs the client (the CLI and \"boxfork mcp\")."
+fi
 if [ -z "$ROOT" ] && [ "$(id -u)" != "0" ]; then
 	die "run this as root, for example: sudo sh install.sh"
 fi

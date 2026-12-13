@@ -5,6 +5,7 @@ At the end, the daemon runs as a service that starts at boot, a test sandbox pas
 It takes about 10 minutes. If you build the release yourself, it takes some minutes more.
 The page also tells you how to change the settings, serve the API to other machines, and remove boxfork.
 
+For the client on a Mac, the CLI and `boxfork mcp`, read [Install the client on a Mac](#install-the-client-on-a-mac).
 For a container that you rent, and not a machine, read [In a container that you rent](#in-a-container-that-you-rent).
 For a Kubernetes cluster, read [On Kubernetes](#on-kubernetes).
 For a few Linux machines without Kubernetes, read [k3s.md](k3s.md).
@@ -36,12 +37,16 @@ A release contains these files:
 
 | File | What it is |
 |---|---|
-| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the daemon, for each chip type |
-| `install.sh` | the installer. It contains the address of its release. |
+| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the program `boxfork` for Linux, for each chip type: the daemon, the CLI and the MCP server |
+| `boxfork-darwin-amd64.tar.gz`, `boxfork-darwin-arm64.tar.gz` | the program `boxfork` for macOS, for an Intel chip and for an Apple chip: the client. From release 0.4.2. |
+| `install.sh` | the installer of the daemon on Linux. It contains the address of its release. |
+| `install-client.sh` | the installer of the client on a Mac, with the address of its release and the checksums of the two archives for macOS in it. From release 0.4.2. |
 | `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with the address and the checksums of this release in it |
-| `*.sha256` | the checksum of each archive and of `install.sh`, one file for each |
-| `SHA256SUMS` | the checksums of the two archives, `install.sh` and `cloud-startup.sh` |
+| `*.sha256` | the checksum of each archive, of `install.sh` and of `install-client.sh`, one file for each |
+| `SHA256SUMS` | the checksums of the archives, `install.sh`, `install-client.sh` and `cloud-startup.sh` |
 | `boxfork-<version>.sigstore.json` | the attestation of the files, signed with Sigstore |
+
+Release 0.4.1 and the releases before it have no program for macOS and no `install-client.sh`.
 
 ### Install the latest release with one command
 
@@ -99,6 +104,13 @@ To make sure that the files are the files that the project built, download them 
    sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
    ```
 
+To verify the client for a Mac, do the same steps on the Mac, with these changes:
+
+- In step 1, download `install-client.sh`, `SHA256SUMS` and the archive for the chip of the Mac: `boxfork-darwin-arm64.tar.gz` for an Apple chip, `boxfork-darwin-amd64.tar.gz` for an Intel chip.
+- In step 2, use `shasum -a 256 -c SHA256SUMS --ignore-missing`.
+- In step 3, verify `install-client.sh` and the archive.
+- In step 4, install without `sudo`: `sh install-client.sh --from ./boxfork-darwin-arm64.tar.gz`. The script compares the checksum again, and it downloads nothing.
+
 Step 3 reads the attestations from GitHub. To use the attestation file of the release, download `boxfork-<version>.sigstore.json` and add `--bundle boxfork-<version>.sigstore.json` to the command.
 The images on GHCR have attestations too:
 
@@ -117,9 +129,10 @@ make dist VERSION=0.1.0
 ```
 
 Then `dist/` contains all that a machine needs: the same files as a release, without `SHA256SUMS` and the attestation.
+The two archives for macOS and `install-client.sh` are in it too. Any computer with Go builds all of them.
 
 If you plan to serve the release from an address, give the address.
-The build then writes it into `install.sh` and `cloud-startup.sh`:
+The build then writes it into `install.sh`, `install-client.sh` and `cloud-startup.sh`:
 `make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0`.
 
 ## 2. Install
@@ -166,6 +179,78 @@ export BOXFORK_URL=http://127.0.0.1:7070
 export BOXFORK_API_KEY=<the key>
 boxfork info
 ```
+
+On a Mac, install the client first, as the next section tells.
+
+### Install the client on a Mac
+
+From release 0.4.2, a release has the program `boxfork` for macOS, for an Apple chip and for an Intel chip.
+On a Mac, the program is the client: the CLI, and the MCP server `boxfork mcp` that a coding agent starts.
+The daemon stays on the Linux machine. Release 0.4.1 and the releases before it have no program for macOS. With them, build it from the source with `make build`.
+
+Run this command on the Mac, without `sudo`:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
+```
+
+The script does these steps:
+
+1. It writes the steps that it will do: the address of the archive, the checksum and the folder.
+2. It downloads the archive for the chip of the Mac from its own release.
+   A shell under Rosetta on an Apple chip also gets the program for the Apple chip.
+3. It compares the SHA-256 of the archive with the checksum that the script contains. The release workflow wrote that checksum into the script.
+   If the two are different, the script stops and installs nothing.
+4. It puts the program in `~/.local/bin/boxfork`. It replaces a `boxfork` that is there already.
+
+The script installs no daemon and starts nothing. It does not use `sudo`, and it changes no file other than the program: also no file of your shell.
+Run it again to upgrade the client.
+To see the steps and change nothing, add `--dry-run` after `sh -s --`, for example `| sh -s -- --dry-run`.
+To put the program in a different folder, add `--bin-dir <folder>`. `sh install-client.sh --help` gives all options, and [scripts/install-client.sh](../scripts/install-client.sh) has the code.
+
+If `~/.local/bin` is not on your `PATH`, the script tells you, and it gives this command for `zsh`, the shell of macOS:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+Open a new terminal, and make sure that the client runs:
+
+```sh
+boxfork version
+```
+
+If a different `boxfork` comes first on your `PATH`, for example a build from the source, the script gives a warning with its path.
+Then set `BOXFORK_URL` and `BOXFORK_API_KEY`, as [3. Use it](#3-use-it) tells, and run `boxfork info`.
+[Connect an agent](reference/mcp-and-tools.md#connect-an-agent) tells how a coding agent on the Mac starts `boxfork mcp`.
+To remove the client, delete `~/.local/bin/boxfork`.
+
+#### A file that a browser downloaded
+
+The program for macOS has no signature of Apple, and Apple did not notarize it. This is a limit of the release.
+A browser puts the quarantine mark of macOS on a file that it downloads. The system can refuse to open a program with that mark.
+`curl` puts no mark on a file, so the command above needs no more steps.
+
+If a browser downloaded the archive, use one of these ways:
+
+- Install the archive with `install-client.sh` of the same release. The script compares the checksum, and it downloads nothing:
+
+  ```sh
+  sh install-client.sh --from ~/Downloads/boxfork-darwin-arm64.tar.gz
+  ```
+
+- Unpack the archive with `tar` in a terminal: `tar -xzf boxfork-darwin-arm64.tar.gz`.
+  On macOS 26.5, `tar` did not copy the quarantine mark of the archive to the program.
+- If you opened the archive in the Finder, the program has the mark. Make sure that the checksum matches, as [Verify a release](#verify-a-release) tells.
+  Then remove the mark: `xattr -d com.apple.quarantine boxfork`.
+
+**Caution:** Remove the quarantine mark only from a file whose checksum you compared with the release. The mark tells macOS to examine a downloaded program before the first start.
+
+#### The daemon on a Mac
+
+The program for macOS also has `boxfork serve`, as a build from the source has. On a Mac, the daemon runs each sandbox as a plain container in Docker or Podman, because gVisor does not run on macOS.
+A plain container shares the kernel of the Linux VM of Docker or Podman. Use that daemon for development and for code that you trust only.
+On a Mac, `--isolation process` stops with `the process isolation mode needs Linux on amd64 or arm64`.
 
 ## Serving the API to other machines
 
@@ -908,3 +993,19 @@ The workflow `release` installs each release with its install command, and verif
 The other parts of this page did not run on x86_64 or on a real cloud account.
 On a system without `apt` (Fedora, RHEL and related systems), the steps of the installer ran only against stand-ins.
 We wrote the cloud guides ([AWS](aws.md), [Google Cloud](gcp.md)) from the documentation of the providers, and the guides say this.
+
+For the client on a Mac, these items ran on 13 December 2026, on a Mac with an Apple chip and macOS 26.5:
+
+- `make dist` built the two archives for macOS, and a second build gave the same bytes.
+- `install-client.sh` of that folder installed the arm64 program, through `curl`, after it compared the checksum.
+  `boxfork version` gave the version of the build, and `boxfork mcp` answered `initialize` and listed its ten tools.
+- The amd64 program, unpacked from its archive, gave the same answers under Rosetta.
+- [scripts/install_client_test.sh](../scripts/install_client_test.sh) runs the script against a stand-in Mac with `sh` and `dash`.
+
+From release 0.4.2, the workflow `release` does the same checks before it publishes. It uses a GitHub runner with an Apple chip and a runner with an Intel chip.
+After it publishes, it installs the client with the command of the release notes on the two runners.
+These items did not run:
+
+- the client for macOS against a daemon
+- a program with the quarantine mark
+- `boxfork serve` of the program for macOS with a container engine

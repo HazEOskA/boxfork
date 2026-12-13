@@ -2,7 +2,17 @@
 
 The TypeScript SDK for [boxfork](../../README.md): isolated CPU and GPU
 sandboxes on your own machines. It has no dependencies and runs on Node 20 or
-later and on Bun.
+later and on Bun. It has the calls of the Python SDK;
+[docs/reference/typescript-sdk.md](../../docs/reference/typescript-sdk.md)
+gives each call, and the few that it does not have, with the reason.
+
+No release publishes it to npm. Build it from a clone and install it from
+that directory:
+
+```sh
+cd sdk/typescript && npm install && npm run build
+cd /your/project && npm install /path/to/boxfork/sdk/typescript
+```
 
 It finds the daemon at `BOXFORK_URL` (default `http://127.0.0.1:7070`) and
 takes the key from `BOXFORK_API_KEY`. On the daemon's own machine it reads the
@@ -72,6 +82,28 @@ has `readBytes`, `upload`, `download`, `list`, `stat`, `exists`, `remove`,
 `makeDir` and `rename`; `upload` and `download` keep a file's permissions.
 With `await using sbx = await Sandbox.create()` the sandbox is removed at the
 end of the block.
+
+## Pools, ports and long tasks
+
+The reference page has a runnable example of each; the tests run them.
+
+`await (await Pool.create({ image: "python:3.12", size: 8 })).wait()` keeps
+eight sandboxes running, and a `Sandbox.create` of the same kind gets one of
+them at once. `pool.resize(n)`, `pool.refresh()` and `pool.delete()` do what
+they say.
+
+`await sbx.forward(8000)` gives a local address (`url`) for port 8000 of the
+sandbox, and `await sbx.openPort(8000)` one connection with no listener. A
+bridge that the sandbox ended throws `BridgeCut` from `stream.recv()`, and a
+forward passes it on to its local client as a reset, so that a part of an
+answer never reads as the whole. Under Bun over HTTPS, `stream.endInput()`
+throws: Bun cannot end the write side of a TLS socket and keep reading.
+
+`await runSteps(["python3 prepare.py", "python3 train.py"], { image: "python:3.12" })`
+saves the files after each step and continues in a new sandbox
+from the last snapshot when its sandbox ends; it removes what it made at the
+end, and takes an `AbortSignal` as `signal` to stop. It throws `StepFailed`,
+`TooManyRestarts` or `LeftBehind`, as `run_steps` of the Python SDK raises.
 
 ## Tools for a model
 

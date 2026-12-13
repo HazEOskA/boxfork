@@ -8,9 +8,10 @@ It also tells you how the site boxfork.dev is deployed.
 ## In short
 
 - A tag `vMAJOR.MINOR.PATCH` on `main` makes a release. Push the tag, and [.github/workflows/release.yml](../.github/workflows/release.yml) does all the work.
-- The workflow tests first. Then it pushes four images to GHCR, and two Python packages to PyPI: the SDK `boxfork`, and the provider of OpenEnv `boxfork-openenv`.
+- The workflow tests first. It also runs the client for macOS on a Mac of each chip type.
+  Then it pushes four images to GHCR, and two Python packages to PyPI: the SDK `boxfork`, and the provider of OpenEnv `boxfork-openenv`.
   It attests the files and the images with Sigstore, and makes the GitHub Release.
-  Then it installs the release as a user does, and it verifies an archive and an image.
+  Then it installs the release as a user does, on Linux and on two Macs, and it verifies archives and an image.
 - The jobs that publish need the GitHub environments of [Set up the repository](#set-up-the-repository), and the two projects on PyPI of [Set up PyPI](#set-up-pypi).
 - A dry run builds and tests the same files and images, and publishes nothing.
 - Do not move or delete a tag that made a release. To correct a release, make a new patch release.
@@ -105,6 +106,9 @@ The name of the project on PyPI is `boxfork-openenv`, and the module that a user
 7. Make sure that the job `install and verify the release as a user does` passed.
    It runs the install command of the release notes on a new runner, and it runs one sandbox.
    It also runs `gh attestation verify` of [Verify a release](install.md#verify-a-release) on the archive for amd64 and on the image `boxfork`.
+8. Make sure that the two jobs `install and verify the client on macOS <chip> as a user does` passed.
+   On a Mac of each chip type, they install the client with the command of the release notes.
+   Then they verify the archive for macOS of that chip type.
 
 ## What the workflow does
 
@@ -114,8 +118,9 @@ The jobs before the publication run for each tag and for each dry run:
 |---|---|
 | `version and release notes` | It reads the version from the tag and does the checks of the tag. It writes the release notes: the install command, the verify commands, the images and the commits since the last tag. |
 | `fast`, `e2e` | The workflows [fast.yml](../.github/workflows/fast.yml) and [e2e.yml](../.github/workflows/e2e.yml), called as they are. [testing.md](testing.md#what-ci-runs) tells what they prove. |
-| `archives and checksums` | `make dist` with the version, and with the address of the release in `RELEASE`. Then `SHA256SUMS`, the checksums of the archives, `install.sh` and `cloud-startup.sh`. It runs `make dist` two times, and makes sure that the two builds give the same files. |
+| `archives and checksums` | `make dist` with the version, and with the address of the release in `RELEASE`. Then `SHA256SUMS`, the checksums of the four archives, `install.sh`, `install-client.sh` and `cloud-startup.sh`. It runs `make dist` two times, and makes sure that the two builds give the same files. |
 | `install on amd64`, `install on arm64` | On a runner of that chip type: it checks the checksums, and it runs `install.sh` from standard input, as `curl ... \| sudo sh` does, with `--isolation gvisor`. Then it runs one sandbox with the CLI and makes sure that the sandbox runs under gVisor. |
+| `client on macOS arm64`, `client on macOS amd64` | On a GitHub runner with macOS: `macos-26` with an Apple chip, `macos-26-intel` with an Intel chip. It makes sure that `install-client.sh` has the address of this release. Then [scripts/macos_client_check.sh](../scripts/macos_client_check.sh) checks the checksums and installs the archive of the chip type with `install-client.sh`, which downloads it with `curl` from the folder of files. It makes sure that `boxfork version` gives the version, and that `boxfork mcp` answers an MCP `initialize` request and lists its tools. The script also runs the archive of the other chip type, if the Mac can run it. |
 | `image boxfork`, `image boxfork-operator`, `image boxfork-helper`, `image boxfork-control` | It builds the image for amd64 and arm64 into a file, with the time of the commit on the files in the image. It records the digest of the image in the file. It pushes the file to a registry on the runner with the same digest, makes sure that the image has the two chip types, and runs the amd64 image. |
 | `Python package` | [scripts/python_package.sh](../scripts/python_package.sh) builds the wheel and the source archive of the Python SDK. It installs the wheel alone in a new environment, with no other package, and checks the version, the license and the files. |
 | `OpenEnv package` | [scripts/openenv_package.sh](../scripts/openenv_package.sh) builds the wheel and the source archive of `boxfork-openenv`. It checks the version, the license, the links of the README that PyPI shows, and that the wheel holds the package and nothing else. Then it installs the wheel in a new environment, with `boxfork` from the wheel of the job `Python package` and the other dependencies from PyPI, and it imports `BoxforkProvider`. The wheel of this commit is thus the SDK that the check runs against, and the check does not wait for that version to reach PyPI. |
@@ -128,13 +133,16 @@ The jobs of the publication run only for a tag, and only when all jobs above pas
 | `publish <image>` | In the environment `release`. It pushes the image file that the job `image <image>` wrote to `ghcr.io/mvplab-ai/<image>:<version>`. It does not build again. The push keeps the digest, and the job stops if GHCR has a different digest from the digest that the job `image <image>` recorded. Then it attests the image and pushes the attestation to GHCR. |
 | `publish to PyPI` | In the environment `release`. It uploads the two files of the job `Python package` to PyPI, with an attestation. It has no token: PyPI trusts this workflow. A second run for the same version leaves the files that PyPI has. |
 | `publish boxfork-openenv to PyPI` | In the environment `release`, after `publish to PyPI`. It uploads the two files of the job `OpenEnv package` to PyPI, the same way and with an attestation. The order is the order of the dependency: the package asks for `boxfork`, so the SDK reaches PyPI first. |
-| `publish the release` | In the environment `release`. It attests each file. Then it makes the GitHub Release of the tag with the files, the attestation bundle `boxfork-<version>.sigstore.json` and the release notes. The release becomes the latest release only if its version is the highest version of all tags. |
+| `publish the release` | In the environment `release`. It attests each file: the four archives, `install.sh`, `install-client.sh`, `cloud-startup.sh`, the `.sha256` files and `SHA256SUMS`. Then it makes the GitHub Release of the tag with the files, the attestation bundle `boxfork-<version>.sigstore.json` and the release notes. The release becomes the latest release only if its version is the highest version of all tags. |
 
-After the publication, one more job runs:
+Each job of the publication also waits for the two jobs `client on macOS`.
+
+After the publication, these jobs run:
 
 | Job | What it does |
 |---|---|
 | `install and verify the release as a user does` | On a new runner, it runs `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/download/<tag>/install.sh \| sudo sh`, and runs one sandbox under gVisor. It installs the Python SDK with `pip install boxfork==<version>` from PyPI, and runs one sandbox with it. In an environment of its own, it installs `pip install boxfork-openenv==<version>` from PyPI and imports `BoxforkProvider`. Then it runs `gh attestation verify` with `--repo`, `--signer-workflow` and `--source-ref` on the archive for amd64 and on the image `boxfork`. It also makes sure that the archive does not verify with `--source-ref refs/heads/main`. |
+| `install and verify the client on macOS arm64 as a user does`, and the same for amd64 | On a new Mac of that chip type, it runs `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/download/<tag>/install-client.sh \| sh`. Then `scripts/macos_client_check.sh --program` checks the program that the script put in `~/.local/bin`. It downloads the archive of the chip type, `install-client.sh` and `SHA256SUMS`, runs `shasum -a 256 -c SHA256SUMS --ignore-missing`, and runs `gh attestation verify` with the same options on the archive and on `install-client.sh`. |
 
 Each `pip install` of that job waits for the index: PyPI can need some seconds to list a new version.
 The check of `boxfork-openenv` imports the package and starts no environment.
@@ -144,8 +152,9 @@ Only the jobs of the publication have the permissions to write: `contents: write
 All other jobs can only read the repository.
 
 The address of the release is `https://github.com/mvplab-ai/boxfork/releases/download/<tag>`.
-`make dist` writes it into the copies of `install.sh` and `cloud-startup.sh` in the release.
+`make dist` writes it into the copies of `install.sh`, `install-client.sh` and `cloud-startup.sh` in the release.
 Thus the installer of a release installs the archive of the same release.
+`make dist` also writes the checksums of the two archives for macOS into `install-client.sh`. Thus that script installs the archives of its own release, or nothing.
 
 ## A dry run
 
@@ -179,6 +188,7 @@ A run by hand with `dry_run` off on a branch stops at once. Only a tag makes a r
   A version that reached PyPI with a bad file needs a new patch release, and a yank of the bad version.
 - If `publish the release` fails after it made the release, delete the release with `gh release delete v0.1.0`, and run the job again.
 - If `install and verify the release as a user does` fails, the release is public already. Read the log of the job. If a user cannot install the release or verify its files, take the release back as [Take a release back](#take-a-release-back) tells.
+  The same applies to the two jobs `install and verify the client on macOS <chip> as a user does`.
   For the first release, the job can fail because the packages on GHCR are private. Make the packages public, and run the job again.
 
 ## Take a release back
@@ -251,4 +261,10 @@ The workflow `deploy-site` deploys the site from `main`. These items are still n
 - The job `install and verify the release as a user does` runs `gh attestation verify` on the archive for x86_64 and on the image `boxfork`.
   It does not run `sha256sum -c SHA256SUMS` of [Verify a release](install.md#verify-a-release), and it does not verify the archive for arm64 or the other three images.
 - The same job imports `boxfork-openenv` from PyPI. No job runs an environment with the package from PyPI: the job `a provider of OpenEnv` of `e2e.yml` uses the source tree.
+- The jobs `client on macOS` and `install and verify the client on macOS <chip> as a user does` are new for release 0.4.2. Until a run of the workflow passed them, they are not proven.
+  On 13 December 2026, `macos_client_check.sh` ran on a Mac with an Apple chip, against a folder of `make dist` from that Mac and not from Linux. The amd64 program ran under Rosetta there.
+- The program for macOS has no signature of Apple, and Apple did not notarize it. No job opens it with the quarantine mark of a browser download.
+- No job sends a tool call from the client for macOS to a daemon. The check of `boxfork mcp` sends `initialize` and `tools/list` only.
+- The archive for amd64 is proven on a Mac with an Intel chip only while GitHub has such a runner. GitHub announced the end of its Intel runners for macOS.
+  When `macos-26-intel` goes, remove it from the two jobs. Then the build and the checksum prove that archive, and a run under Rosetta if the runner with an Apple chip has Rosetta.
 - A deploy that stops because a newer commit of `main` changed the site ran only in a local test, on seven states of `main`.

@@ -94,7 +94,7 @@ export class Connection {
     if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) {
       throw new BoxforkError(`${JSON.stringify(url)} is not a daemon address; it should look like ${DEFAULT_URL}`);
     }
-    this.url = url.replace(/\/+$/, "");
+    this.url = trimSlashes(url);
     let key = options.apiKey || process.env.BOXFORK_API_KEY || "";
     this.#address = parsed;
     this.#local = LOCAL.includes(parsed.hostname);
@@ -180,6 +180,17 @@ export class Connection {
     const text = await res.text();
     return (text.trim() ? JSON.parse(text) : undefined) as T;
   }
+}
+
+/**
+ * The text without the slashes at its end. It reads the text one time from
+ * the end. A pattern such as /\/+$/ takes a time that grows with the square
+ * of a long run of slashes that is not at the end.
+ */
+export function trimSlashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 47) end--;
+  return text.slice(0, end);
 }
 
 export function sandboxPath(id: string, rest = ""): string {

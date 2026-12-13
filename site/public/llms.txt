@@ -26,7 +26,9 @@ Find the first setup that applies to you, and stop there:
 If `boxfork info` says `could not be reached`, no daemon answers. Stop, and tell the person. Do not install or start a daemon without a yes.
 The installation needs `sudo` on a Linux machine. Give the person the command of <https://boxfork.dev/self-hosting/>, and let the person run it.
 
-On macOS, `pip install boxfork` gives the Python SDK. The CLI and `boxfork mcp` need a build from the source with Go, because no release has them for macOS.
+On a Mac, `pip install boxfork` gives the Python SDK. From release 0.4.2, this command gives the CLI and `boxfork mcp` in `~/.local/bin`, without `sudo`, and installs no daemon:
+`curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh`. It installs software, so ask the person first and wait for a yes.
+An app that does not read the `PATH` of the shell needs the full path of the program in its MCP configuration, for example `/Users/<name>/.local/bin/boxfork`.
 
 ## The loop
 
@@ -57,6 +59,7 @@ With the MCP tools: `sandbox_exec` with `command`, `sandbox_write_file` and `san
 - [MCP server and tools](https://boxfork.dev/reference/mcp-and-tools/)
 - [CLI](https://boxfork.dev/reference/cli/)
 - [Python SDK](https://boxfork.dev/reference/python-sdk/)
+- [TypeScript SDK](https://boxfork.dev/reference/typescript-sdk/)
 - [HTTP API](https://boxfork.dev/reference/http-api/)
 - [Security model](https://boxfork.dev/security/): what a sandbox can reach, and what boxfork does not protect
 - [Host boxfork yourself](https://boxfork.dev/self-hosting/): which machine needs what, the install, the safety rules

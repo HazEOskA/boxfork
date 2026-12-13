@@ -16,7 +16,7 @@ Source:
 - [sdk/python/src/boxfork/aio.py](../../sdk/python/src/boxfork/aio.py) has the async client, and [sdk/python/src/boxfork/_ahttp.py](../../sdk/python/src/boxfork/_ahttp.py) has its connection to the daemon.
 - [sdk/python/src/boxfork/_api.py](../../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers, for the two clients. It also holds the rules of `run_steps`, which the two clients share.
 
-The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
+The repository also has a TypeScript SDK in `sdk/typescript`, with the calls of this SDK. [typescript-sdk.md](typescript-sdk.md) describes it.
 
 ## Installation
 
