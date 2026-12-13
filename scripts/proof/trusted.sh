@@ -208,7 +208,7 @@ mcp() { $PY "$T/mcp.py" "$BOXFORK" >"$T/mcp" 2>"$T/mcp.err" || echo "MCP=failed 
 mcpline() { sed -n "s/^$1=//p" "$T/mcp" | head -n 1; }
 
 echo "== start"
-check "docker answers" dk version
+check "docker answers" docker version
 check "no container of boxfork runs" [ "$(boxes)" = 0 ]
 restart "$DENY" false
 same "the daemon reports gvisor isolation" "$(api GET /v1/info | j 'd["isolation"]')" gvisor
