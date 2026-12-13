@@ -54,9 +54,11 @@ func TestASessionKeepsToItsOwnSandboxes(t *testing.T) {
 	a.ok("sandbox_fork", obj{"sandbox_id": theirs, "gpu": 0})
 	before := len(d.Manager.List())
 
-	// What b is told of a sandbox and a snapshot that do not exist.
-	missing, _ := b.tool("sandbox_exec", obj{"sandbox_id": "sbx_aaaaaaaaaaaaaaaa", "command": "true"})
-	noSnap, _ := b.tool("sandbox_create", obj{"snapshot": "snap_aaaaaaaaaaaaaaaa"})
+	// What the daemon itself says of a sandbox and a snapshot that do not
+	// exist: a session set to all sandboxes hands the ids on as they are.
+	daemon := join(t, d, dir, func(s *mcp.Session) { s.AllSandboxes = true })
+	missing, _ := daemon.tool("sandbox_exec", obj{"sandbox_id": "sbx_aaaaaaaaaaaaaaaa", "command": "true"})
+	noSnap, _ := daemon.tool("sandbox_create", obj{"snapshot": "snap_aaaaaaaaaaaaaaaa"})
 	if !strings.Contains(missing, "No sandbox has that id") || !strings.Contains(noSnap, "No snapshot has that id") {
 		t.Fatalf("for ids that do not exist: %q, %q", missing, noSnap)
 	}
