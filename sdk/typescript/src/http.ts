@@ -69,6 +69,14 @@ function proxyFor(url: URL, env: Record<string, string | undefined>): string {
 
 export type Body = { json: unknown } | { bytes: Uint8Array | ReadableStream<Uint8Array>; length?: number };
 
+/** The methods that change nothing at the daemon. A runtime can send such a request a second time with no harm. */
+const SAFE = ["GET", "HEAD"];
+
+// The codes with which fetch fails before a request leaves this machine: no
+// connection, no such host, or a TLS handshake that failed. Measured on Bun
+// 1.3.11 (the code of the error) and Node 26 (the code of its cause).
+const NOT_SENT = /^(ConnectionRefused|FailedToOpenSocket|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$|CERT|SSL|TLS/;
+
 export class Connection {
   readonly url: string;
   // Private, so that a connection, or a sandbox or toolkit that holds one,
@@ -134,6 +142,14 @@ export class Connection {
     // The daemon never redirects. Whatever does is not the daemon, and
     // following it would hand the key to wherever it points.
     const init: RequestInit & { duplex?: "half" } = { method, headers, redirect: "manual" };
+    const once = !SAFE.includes(method);
+    // Bun sends a request again when a kept connection that it took for it
+    // closes before the answer, one time for each kept connection that it
+    // takes, and then on a new one. So a command can run two times or more.
+    // With keepalive false Bun takes no kept connection for the request and
+    // keeps none after it, and on a new connection it sends nothing again.
+    // Node never sends a request again, and false is its default.
+    if (once) init.keepalive = false;
     if (body && "json" in body) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body.json);
@@ -148,7 +164,14 @@ export class Connection {
       res = await fetch(url, init);
     } catch (e) {
       const cause = (e as { cause?: { code?: string; message?: string } }).cause;
-      const reason = cause?.code || cause?.message || (e as Error).message;
+      const code = cause?.code || (e as { code?: string }).code || "";
+      const reason = code || cause?.message || (e as Error).message;
+      if (once && !NOT_SENT.test(code)) {
+        throw new DaemonUnreachable(
+          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ` +
+            "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
+        );
+      }
       throw new DaemonUnreachable(
         `the boxfork daemon at ${this.url} could not be reached (${reason}); is "boxfork serve" running?`,
       );
