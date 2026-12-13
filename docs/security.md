@@ -262,6 +262,10 @@ These rules follow from it:
   The engine finds an image by its ID, a part of its ID, a digest or a tag, so the name does not tell.
   Thus `fromSnapshot` in [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go) reads the image that the engine found.
   It refuses an image with the ID of a snapshot. It also refuses an image with the label `boxfork.managed`, which each image saved from a sandbox has.
+  - An image that a person built `FROM` the image of a snapshot gets the labels of that image, thus also `boxfork.managed`. The daemon refuses it, because it holds the files of the snapshot, and code in a sandbox wrote them.
+  - An image of your own with the label `boxfork.managed` gets the same refusal. The daemon cannot tell it from an image made from a snapshot. Remove the label from the image.
+  - A pool of such an image gets the same refusal when you ask for the pool.
+  - The check does not see an image that a person built from the files of a snapshot with a different value of the label. Only a person with access to the container engine of the host can build such an image, and that person chose those files. Do not start a trusted sandbox from such an image.
 - A sandbox under gVisor can start from a trusted snapshot. That direction gives the code more walls, not fewer.
 - A copy of a fork has the level of its original, unless the request names a level. A fork with `"isolation": "gvisor"` gives copies under gVisor, also of a trusted original.
 - On a daemon that permits the level, a fork of a sandbox under gVisor that asks for `trusted` gets 400. The daemon refuses it before it saves a file.

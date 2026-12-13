@@ -329,6 +329,7 @@ More limits and rules:
 - A volume in the request at the path of a default volume replaces the default volume in this sandbox.
 - If `--max-timeout` is set, a `timeout_seconds` of 0 or a larger value than the maximum is an error.
 - An image that holds the files of a snapshot (`boxfork-snapshot:...`) is not permitted in `image`. Use `snapshot`.
+  The daemon also refuses an image with the label `boxfork.managed`, for example an image that a person built `FROM` the image of a snapshot. See [The trusted level of one sandbox](../security.md#the-trusted-level-of-one-sandbox).
 - The daemon refuses `suspend_after_seconds` larger than 0 if the image keeps a directory in its own volume.
 - The daemon does not write `env` to the state file.
 
