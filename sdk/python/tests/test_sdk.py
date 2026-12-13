@@ -2206,7 +2206,7 @@ class TestToolkitKeepsToItsOwn(Base):
     def test_a_toolkit_with_a_name_finds_its_own_again(self):
         f = path("named.txt")
         first = Toolkit(session="agent-1")
-        self.assertTrue(first.keep)
+        self.assertIsNone(first.keep)  # as given: with a name, the daemon decides
         first.run_tool("sandbox_write_file", {"path": f, "content": "from before"})
         (own,) = first.sandboxes
         other = first.run_tool("sandbox_create", {}).data["id"]
@@ -2259,6 +2259,77 @@ class TestToolkitKeepsToItsOwn(Base):
             with self.assertRaises(BoxforkError) as caught:
                 Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000", **options)
             self.assertIn(say, str(caught.exception))
+
+
+class TestToolkitOnADaemonOf041(unittest.TestCase):
+    """A daemon of 0.4.1, whose tools refuse metadata: the test server with
+    --like-0.4.1 answers as that release did."""
+
+    @classmethod
+    def setUpClass(cls):
+        binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
+        cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        hello = json.loads(cls.server.stdout.readline())
+        cls.url, cls.key, cls.dir = hello["url"], hello["key"], hello["dir"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stdin.close()
+        cls.server.wait(timeout=10)
+        cls.server.stdout.close()
+
+    def kit(self, **options):
+        kit = Toolkit(url=self.url, api_key=self.key, **options)
+        self.addCleanup(kit.close)
+        return kit
+
+    def test_a_toolkit_works_there_and_keeps_to_its_own(self):
+        with self.assertLogs("boxfork", level="WARNING") as logs:
+            a = Toolkit(url=self.url, api_key=self.key, session="agent-1", max_gpus=1)
+            f = os.path.join(self.dir, "old.txt")
+            self.assertFalse(a.run_tool("sandbox_write_file", {"path": f, "content": "x"}).is_error)
+            theirs = a.run_tool("sandbox_create", {"gpu": 1}).data["id"]
+            snap = a.run_tool("sandbox_snapshot", {"sandbox_id": theirs}).data["snapshot_id"]
+            self.assertFalse(a.run_tool("sandbox_create", {"snapshot": snap}).is_error)
+            self.assertFalse(a.run_tool("sandbox_fork", {"sandbox_id": theirs, "gpu": 0}).is_error)
+            r = a.run_tool("sandbox_create", {"gpu": 1})
+            self.assertEqual((r.code, "at most 1 GPU at once" in r.text), ("limit_reached", True), r.text)
+            self.assertEqual(len(a.run_tool("sandbox_list").data["sandboxes"]), 4)
+            infos = Sandbox.list(url=self.url, api_key=self.key)
+            self.assertEqual([i.metadata for i in infos], [{}] * 4)
+
+            b = self.kit()
+            self.assertEqual(b.run_tool("sandbox_list").text, "This session has no sandboxes.")
+            self.assertEqual(b.run_tool("sandbox_kill", {"sandbox_id": theirs}).code, "sandbox_not_found")
+            self.assertEqual(b.run_tool("sandbox_create", {"snapshot": snap}).code, "snapshot_not_found")
+            self.assertFalse(a.run_tool("sandbox_kill", {"sandbox_id": theirs}).is_error)
+            # A later toolkit could not find them, so they go with this one.
+            a.close()
+        warnings_ = [r for r in logs.records if r.levelno == logging.WARNING]
+        self.assertEqual(len(warnings_), 1, logs.output)
+        for say in ("agent-1", "0.4.2 or later"):
+            self.assertIn(say, logs.output[0])
+        self.assertEqual(Sandbox.list(url=self.url, api_key=self.key), [])
+        for s in Snapshot.list(url=self.url, api_key=self.key):
+            s.delete()
+
+
+class TestToolkitOnADaemonOfThisBuild(Base):
+    def test_the_mark_is_put_and_nothing_is_said(self):
+        seen = []
+        handler = logging.Handler()
+        handler.emit = seen.append
+        logging.getLogger("boxfork").addHandler(handler)
+        self.addCleanup(logging.getLogger("boxfork").removeHandler, handler)
+        kit = Toolkit(session="agent-3", keep=False)
+        self.addCleanup(kit.close)
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        made = kit.run_tool("sandbox_create", {}).data["id"]
+        own = next(s for s in kit.sandboxes if s != made)
+        self.assertEqual(Sandbox.connect(own).info.metadata, {"boxfork.session": "agent-3", "boxfork.session_sandbox": "true"})
+        self.assertEqual(Sandbox.connect(made).info.metadata, {"boxfork.session": "agent-3"})
+        self.assertEqual(seen, [])
 
 
 class InTheSandbox:

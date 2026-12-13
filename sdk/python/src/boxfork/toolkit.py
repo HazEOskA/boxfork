@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 import secrets
 import threading
@@ -70,6 +71,10 @@ def _get(obj: Any, key: str) -> Any:
 #: their meaning. They are the same as those of ``boxfork mcp``.
 MARK_KEY = "boxfork.session"
 OWN_KEY = "boxfork.session_sandbox"
+# The first release of the daemon whose tools keep the marks. The tools of
+# an earlier daemon refuse metadata, and their definitions say nothing of it.
+_MARK_SINCE = "0.4.2"
+_log = logging.getLogger(__name__)
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # What the daemon says of a sandbox or a snapshot that does not exist. The
 # toolkit says the same of one that is not its own.
@@ -115,7 +120,8 @@ class Toolkit:
     command still running in one counts as use. ``max_gpus`` caps the GPUs
     its sandboxes hold at once (0: no cap). ``session`` names the toolkit: a
     later toolkit of the same name takes back what this one left, and
-    ``keep`` is then on unless set. ``all_sandboxes`` lets the model see and
+    unless ``keep`` is set the toolkit then leaves its sandboxes, where the
+    daemon keeps the name on them (0.4.2 or later). ``all_sandboxes`` lets the model see and
     use every sandbox of the daemon, not only the toolkit's. A toolkit may be
     used from several threads at once. Once closed it carries out no more
     calls.
@@ -138,10 +144,12 @@ class Toolkit:
         self._conn = Connection(url, api_key)
         self.image, self.gpu = image, gpu
         self.idle_timeout, self.max_sandboxes, self.max_gpus = idle_timeout, max_sandboxes, max_gpus
-        # A toolkit with a name is one that a later one carries on: what it
-        # leaves must still be there. Its sandboxes expire when unused.
-        self.keep = keep if keep is not None else session is not None
+        # None: a toolkit with a name leaves its sandboxes for a later one,
+        # where the daemon keeps the name on them. See _keeps.
+        self.keep = keep
         self.session, self.all_sandboxes = session, all_sandboxes
+        # Whether the daemon keeps the marks; None until the toolkit knows.
+        self._marks: Optional[bool] = None
         #: The name put on what the toolkit makes: ``session``, or one made up.
         self.name = session or secrets.token_hex(8)
         self._raw: Optional[List[Dict[str, Any]]] = None
@@ -273,7 +281,7 @@ class Toolkit:
         with self._lock:
             self._reserved -= reserved[0]
             self._reserved_gpus -= reserved[1]
-            late = list(created) if self._closed and not self.keep else []
+            late = list(created) if self._closed and not self._keeps() else []
             if not late:
                 for sid in created:
                     self._started[sid] = _Held(looked_after, gpus.get(sid, 0))
@@ -346,6 +354,29 @@ class Toolkit:
             if key in props and isinstance(snap, str) and snap and not self._owns_snapshot(snap):
                 return ToolResult(text=_NO_SNAPSHOT, is_error=True, code="snapshot_not_found")
         return None
+
+    def _can_mark(self) -> bool:
+        """Whether the daemon keeps the metadata of a tool call, as its tool
+        definitions say. A daemon of 0.4.1 and earlier says nothing of it and
+        refuses it: the toolkit then knows its own only from what it made."""
+        with self._lock:
+            if self._marks is not None:
+                return self._marks
+        create = next((d for d in self._definitions() if d["name"] == "sandbox_create"), {})
+        marks = bool(create.get("takes_metadata"))
+        with self._lock:
+            first, self._marks = self._marks is None, marks
+        if first and not marks and self.session is not None:
+            _log.warning("the daemon does not keep the name of a session on what the session makes, so a later toolkit "
+                         "named %s cannot take back its sandboxes; that needs a daemon of %s or later",
+                         self.session, _MARK_SINCE)
+        return marks
+
+    def _keeps(self) -> bool:
+        """Whether the toolkit leaves its sandboxes when it is closed."""
+        if self.keep is not None:
+            return self.keep
+        return self.session is not None and self._marks is not False
 
     def _marked(self, args: Dict[str, Any], own: bool = False) -> None:
         """Put the toolkit's name in the metadata of a call that makes a
@@ -481,7 +512,8 @@ class Toolkit:
                     args["image"] = self.image
                 if self.gpu:
                     args["gpu"] = self.gpu
-                self._marked(args, own=True)
+                if self._can_mark():
+                    self._marked(args, own=True)
                 res = self._call("sandbox_create", args)
                 created = res.get("created") or []
                 ok = not res.get("is_error") and len(created) == 1
@@ -572,8 +604,9 @@ class Toolkit:
                 args["timeout_seconds"], looked_after = self.idle_timeout, True
             # A copy of the toolkit's own sandbox is not its own sandbox: the
             # copies get the toolkit's marks and no others.
-            self._marked(args)
-        elif name == "sandbox_snapshot":
+            if self._can_mark():
+                self._marked(args)
+        elif name == "sandbox_snapshot" and self._can_mark():
             self._marked(args)
 
         try:
@@ -699,7 +732,7 @@ class Toolkit:
         """
         with self._lock:
             self._closed = True
-        if self.keep:
+        if self._keeps():
             return
         left: List[str] = []
         for sid in self.sandboxes:
