@@ -2829,7 +2829,14 @@ class TestPorts(Base):
         with self.Sandbox.create(url=self.over_https()) as sbx:
             stream = sbx.open_port(port)
             stream.sendall(b"x" * size)
-            stream.close()
+            if self.client == "sync":
+                stream.close()
+            else:
+                # asyncio has no end of an input over HTTPS, so its close
+                # cannot learn that the program has the bytes, and says so.
+                with self.assertRaises(BoxforkError) as raised:
+                    stream.close()
+                self.assertIn("cannot know", str(raised.exception))
             for _ in range(1500):
                 if got:
                     break
@@ -3303,6 +3310,9 @@ class TestPortsOfTheAsyncClient(Base):
             with sbx.open_port(echo.port) as stream:
                 stream.sendall(b"hello")
                 self.assertEqual(stream.recv(), b"hello")
+                # Over HTTPS close() cannot learn that the program has the bytes, and says so.
+                with self.assertRaises(BoxforkError):
+                    stream.close()
         self.assertEqual([r.getMessage() for r in said], [])
 
     def test_closing_a_bridge_over_https_does_not_wait_for_the_program(self):
@@ -3320,7 +3330,9 @@ class TestPortsOfTheAsyncClient(Base):
             stream = sbx.open_port(quiet.port)
             stream.sendall(b"hello")
             start = time.monotonic()
-            stream.close()
+            # Over HTTPS close() cannot learn that the program has the bytes, and says so.
+            with self.assertRaises(BoxforkError):
+                stream.close()
             spent = time.monotonic() - start
             self.assertLess(spent, 5.0, "close() waited %.1f s for the program in the sandbox" % spent)
 

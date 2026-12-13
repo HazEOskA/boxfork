@@ -33,7 +33,7 @@ from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
-from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, LeftBehind, NotFound, StepFailed
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
            "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
@@ -255,6 +255,11 @@ class AsyncPortStream:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader, self._writer = reader, writer
         self._ended = False
+        # Whether sendall gave the bridge a byte: only then can a close lose one.
+        self._sent = False
+        # Whether recv already raised the BridgeCut of this bridge.
+        self._cut_said = False
+        self._closed = False
 
     @property
     def raw(self) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -271,12 +276,15 @@ class AsyncPortStream:
         try:
             return await self._reader.read(size)
         except _api.BRIDGE_CUT_ERRORS as e:
+            self._cut_said = True
             raise _api.bridge_cut(e) from None
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
         if self._ended:
             raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
+        if data:
+            self._sent = True
         self._writer.write(data)
         await self._writer.drain()
 
@@ -292,17 +300,41 @@ class AsyncPortStream:
             self._ended = True
 
     async def close(self) -> None:
-        """End the connection.
+        """End the connection. It comes back when every byte that
+        :meth:`sendall` took is with the daemon, or it raises.
 
-        What the caller already sent leaves first: the close of a stream
-        of asyncio sends what asyncio still holds and closes the
-        connection after it. This waits a maximum of
-        :data:`._api.CLOSE_LINGER` seconds for that to be done, and
-        asyncio finishes the rest of it in the background.
+        It does what close() of the sync client does: the end of the input
+        after the last byte, and a wait for the program in the sandbox to
+        close its side, a maximum of :data:`._api.CLOSE_LINGER` seconds,
+        while it reads and drops what the port sends. Over HTTPS asyncio
+        has no end of an input to give, and its close drops the bytes on
+        their way when the program sends while it reads. So over HTTPS
+        close() raises :class:`~boxfork.BoxforkError` unless the program
+        closed its side before close() began.
         """
+        if self._closed:
+            return
+        self._closed = True
+        writer = self._writer
+        end: Any = None
+        known = True
+        if self._sent:
+            known = writer.can_write_eof() or self._reader.at_eof()
+            if not self._ended and writer.can_write_eof():
+                self._ended = True
+                with contextlib.suppress(OSError, RuntimeError):
+                    writer.write_eof()
+            if known:
+                end = await _drop_until_end(self._reader)
         with contextlib.suppress(OSError, RuntimeError):
-            self._writer.close()
-        await _wait_closed(self._writer, _api.CLOSE_LINGER)
+            writer.close()
+        await _wait_closed(writer, _api.CLOSE_LINGER)
+        if end is _STILL_OPEN:
+            raise BoxforkError(_api.CLOSE_NOT_KNOWN)
+        if end is not None and not self._cut_said:
+            raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
+        if not known:
+            raise BoxforkError(_api.CLOSE_NOT_KNOWN_ASYNC_TLS)
 
     async def __aenter__(self) -> "AsyncPortStream":
         return self
@@ -489,6 +521,28 @@ def _end_input(writer: asyncio.StreamWriter) -> None:
             "of a connection under TLS. Use the sync client, which does, or a protocol with a length or a "
             "terminator of its own, or an http:// daemon")
     writer.write_eof()
+
+
+#: What _drop_until_end gives for a connection that the daemon did not end in time.
+_STILL_OPEN = object()
+
+
+async def _drop_until_end(reader: asyncio.StreamReader) -> Any:
+    """Read and drop what the port sends until the daemon ends the
+    connection, a maximum of :data:`._api.CLOSE_LINGER` seconds: None for
+    an ordinary end, the error for a cut, and :data:`_STILL_OPEN` when it
+    did not end in time. See ``_drop_until_end`` of the sync client."""
+    async def drop() -> None:
+        while await reader.read(_api.PORT_PIECE):
+            pass
+
+    try:
+        await asyncio.wait_for(drop(), _api.CLOSE_LINGER)
+    except asyncio.TimeoutError:
+        return _STILL_OPEN
+    except OSError as e:
+        return e
+    return None
 
 
 async def _wait_closed(writer: asyncio.StreamWriter, seconds: float) -> None:

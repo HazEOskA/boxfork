@@ -482,7 +482,7 @@ The rules of a forward:
   A local client that reads to the end of a stream thus reads the end of its stream and not a cut.
   You asked for the close, and a reset drops the bytes that the local client did not read yet.
   What a local client sent, and the program in the sandbox did not read yet, can go with the close as well.
-  `close()` of one bridge, which is `AsyncPortStream.close()`, waits for those bytes; a forward that is closing does not wait for each of its connections.
+  `close()` of one bridge waits for those bytes, as [What `close()` of a bridge does](#what-close-of-a-bridge-does) says. A forward that is closing does not wait for each of its connections.
 - A local port that is taken makes `forward` raise `OSError`.
 
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
@@ -522,7 +522,7 @@ with sbx.open_port(8000) as stream:
 | `recv(size=65536)` | `bytes` | Up to `size` bytes of what the port sent. `b""` at its end. |
 | `sendall(data)` | `None` | Send every byte of `data` to the port. |
 | `end_input()` | `None` | Say that nothing more follows. The program can still answer. |
-| `close()` | `None` | End the connection. |
+| `close()` | `None` | End the connection. It comes back when the program in the sandbox has every byte that `sendall` took, or it raises. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). |
 | `raw` | `socket.socket` | The socket under the stream, for code that takes one. |
 
 `end_input()` of the sync client works over an HTTPS daemon as well.
@@ -559,6 +559,33 @@ with sbx.open_port(8000) as stream:
     except BridgeCut as cut:
         print("the answer is not whole:", cut)
 ```
+
+#### What `close()` of a bridge does
+
+`close()` comes back when every byte that `sendall` took is with the program in the sandbox, or it raises an error.
+
+1. It ends the input after the last byte, as `end_input()` does.
+2. It reads what the port sends and drops it.
+3. It waits a maximum of 2 seconds for the program in the sandbox to close its side. Then it closes the connection.
+
+| What occurs | What `close()` does |
+|---|---|
+| The program closes its side. | It comes back. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It raises `BridgeCut`, because bytes on their way can be lost. If `recv` raised that `BridgeCut` before, `close()` does not raise it again. |
+| The program does not close its side in 2 seconds. | It raises `BoxforkError`, because it is not known that the bytes arrived. |
+| `sendall` sent no byte. | It closes the connection at once. No byte can be lost. |
+
+The reason is Linux.
+On Linux, a close of a socket with unread bytes of the port is a reset.
+A reset drops the bytes that the system did not send yet.
+After `sendall` comes back, the system of the client can hold 4 MiB or more.
+
+The daemon reads the reset as a client that went away.
+The program in the sandbox then reads an ordinary end of an input that is not whole.
+A kill of the sandbox right after a `close()` that did not wait also cuts those bytes.
+Issue [#176](https://github.com/mvplab-ai/boxfork/issues/176) gives the measurements.
+
+To know that the program has every byte, with no limit of time, call `end_input()` and read the answer to its end with `recv`.
 
 A port that nothing listens on raises `APIError` with the code `port_closed`.
 The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
@@ -622,24 +649,21 @@ The transport under it holds records that the TLS layer did not give it yet, so 
 The program in the sandbox then reads a clean end of an input that is short of its last bytes, and nothing says so.
 The async client writes no such end, so it cuts no input short.
 
-#### What `close()` of a bridge waits for
+#### `close()` of a bridge in the async client
 
-`asyncio` holds bytes after `sendall` comes back, and `close()` sends them before it closes the connection.
-So the bytes of a client that sends and then closes, without a read, reach the program in the sandbox.
+Over an `http://` daemon, `close()` does what [`close()` of the sync client](#what-close-of-a-bridge-does) does.
 
-`close()` waits a maximum of 2 seconds for the close to be done, and `asyncio` finishes it in the background after that.
+Over HTTPS, `asyncio` has no end of an input to give.
+Its close of the connection drops the bytes on their way when the program in the sandbox sends while it reads.
+And nothing tells that close from the program's own.
+So over HTTPS `close()` raises `BoxforkError` unless the program closed its side before `close()` began.
+Read the answer of the port to its end before `close()`, so that the program closes its side first, or use the sync client.
+
+`close()` closes the connection in all cases: `asyncio` sends what it still holds, and then the goodbye of TLS.
+`close()` waits a maximum of 2 seconds for that, and `asyncio` finishes it in the background after that.
 On Python 3.11 and later, `asyncio` gives up the goodbye of TLS after 30 seconds and closes the socket.
 On Python 3.9 and 3.10, the socket stays open until the program in the sandbox closes its side.
 Until then, the bridge, the helper and the lease of the sandbox stay too, and the timeout of the sandbox is the last bound.
-
-The goodbye of TLS is what can take longer.
-It waits for the daemon's own, and the daemon sends that when the program in the sandbox closes its side.
-A program that holds its side open, as a server of a WebSocket does, is thus what makes `close()` wait the 2 seconds.
-`close()` of the sync client is one system call and waits for nothing.
-
-A close while bytes of the port are unread is a reset of the connection, as it is for any client of TCP.
-A reset drops what was still to send.
-Read the answer of the port to its end, or `close()` while nothing of it is unread.
 
 ### Limits of the two calls
 

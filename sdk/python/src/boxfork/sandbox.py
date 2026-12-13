@@ -17,7 +17,7 @@ from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, LeftBehind, NotFound, StepFailed
 
 
 class Commands:
@@ -160,6 +160,11 @@ class PortStream:
     def __init__(self, sock: socket.socket):
         self._sock = sock
         self._ended = False
+        # Whether sendall gave the bridge a byte: only then can a close lose one.
+        self._sent = False
+        # Whether recv already raised the BridgeCut of this bridge.
+        self._cut_said = False
+        self._closed = False
 
     @property
     def raw(self) -> socket.socket:
@@ -178,12 +183,15 @@ class PortStream:
         try:
             return self._sock.recv(size)
         except _api.BRIDGE_CUT_ERRORS as e:
+            self._cut_said = True
             raise _api.bridge_cut(e) from None
 
     def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
         if self._ended:
             raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
+        if data:
+            self._sent = True
         self._sock.sendall(data)
 
     def end_input(self) -> None:
@@ -197,8 +205,41 @@ class PortStream:
             end_write(self._sock)
 
     def close(self) -> None:
-        """End the connection."""
-        self._sock.close()
+        """End the connection. It comes back when every byte that
+        :meth:`sendall` took is with the daemon, or it raises.
+
+        The end of the input follows the last byte, as :meth:`end_input`
+        gives it, and close() then waits for the program in the sandbox to
+        close its side, a maximum of :data:`._api.CLOSE_LINGER` seconds. It
+        reads and drops what the port sends meanwhile: on Linux a close
+        while input is unread is a reset, and a reset drops the bytes that
+        the system did not send yet. The program would then read an
+        ordinary end of an input that is not whole.
+
+        A cut while it waits raises :class:`~boxfork.BridgeCut`, unless
+        :meth:`recv` raised it already. A program that does not close its
+        side in time raises :class:`~boxfork.BoxforkError`. The connection
+        is closed either way. A bridge that sendall gave no byte has
+        nothing to lose, so its close comes back at once.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        if not self._sent:
+            self._sock.close()
+            return
+        try:
+            if not self._ended:
+                self._ended = True
+                with contextlib.suppress(OSError):
+                    end_write(self._sock)
+            end = _drop_until_end(self._sock)
+        finally:
+            self._sock.close()
+        if end is _STILL_OPEN:
+            raise BoxforkError(_api.CLOSE_NOT_KNOWN)
+        if end is not None and not self._cut_said:
+            raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
 
     def __enter__(self) -> "PortStream":
         return self
@@ -417,6 +458,33 @@ class PortForward(PortForwardFields):
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
+
+
+#: What _drop_until_end gives for a connection that the daemon did not end in time.
+_STILL_OPEN = object()
+
+
+def _drop_until_end(sock: socket.socket) -> Any:
+    """Read and drop what the port sends until the daemon ends the
+    connection, a maximum of :data:`._api.CLOSE_LINGER` seconds.
+
+    It gives None for an ordinary end, which the daemon gives when the
+    program in the sandbox closed its side; the error for a cut; and
+    :data:`_STILL_OPEN` when the connection did not end in time.
+    """
+    deadline = time.monotonic() + _api.CLOSE_LINGER
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return _STILL_OPEN
+            sock.settimeout(left)
+            if not sock.recv(_api.PORT_PIECE):
+                return None
+    except socket.timeout:
+        return _STILL_OPEN
+    except OSError as e:
+        return e
 
 
 def _join(worker: threading.Thread, seconds: float) -> None:

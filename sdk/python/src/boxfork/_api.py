@@ -950,13 +950,31 @@ MAX_HEAD = 16 << 10
 #: a reset on the other side, and a reset drops the last of the answer.
 FORWARD_LINGER = 10.0
 
-#: How long close() of a bridge of the async client waits for the close to be
-#: done. The close sends what asyncio still holds and then says the goodbye
-#: of TLS, which waits for the daemon's own; the daemon sends that when the
-#: program in the sandbox closes its side. So a program that holds its side
-#: open is what reaches this bound, and asyncio finishes the close in the
-#: background after it.
+#: How long close() of a bridge waits for the program in the sandbox to close
+#: its side after the end of its input. The close of the async client also
+#: waits this long for asyncio to send what it still holds and the goodbye of
+#: TLS, which waits for the daemon's own.
 CLOSE_LINGER = 2.0
+
+#: What close() raises as BridgeCut for a bridge that was cut while it waited.
+CLOSE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
+             "so bytes that sendall took can be lost: the sandbox was killed or reset, it reached its timeout, "
+             "the daemon stopped, or the program reset its connection")
+
+#: What close() raises when the program did not close its side in time.
+CLOSE_NOT_KNOWN = (f"the program in the sandbox did not close its side of the connection in {CLOSE_LINGER:g} seconds "
+                   "after the end of its input, so it is not known that every byte that sendall took reached it, and "
+                   "bytes that were still on their way can be lost. The connection is closed. To know that the program "
+                   "has every byte, call end_input() and read the answer to its end with recv()")
+
+#: What close() of the async client raises over HTTPS, where asyncio has no
+#: end of an input to give.
+CLOSE_NOT_KNOWN_ASYNC_TLS = (
+    "over HTTPS close() of the async client cannot know that every byte that sendall took reached the program in "
+    "the sandbox: asyncio cannot end the write side of a connection under TLS and go on reading it, and its close "
+    "of such a connection drops the bytes still on their way when the program sends while it reads. The connection "
+    "is closed. Read the answer to its end before close(), so that the program closes its side first, or use the "
+    "sync client or an http:// daemon")
 
 
 #: What a client knows of a bridge that did not end on its own. The daemon
