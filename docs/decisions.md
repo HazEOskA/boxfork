@@ -1346,7 +1346,9 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
 - The exec runs the helper's command `guest session`, which version 7 of the helper adds.
   The command writes a first line, `BOXFORK-SESSION-READY`.
   Then it reads the program, its environment and its folder as one frame of its input.
-  It writes a second line, `BOXFORK-SESSION-START`, and replaces its own process with the program.
+  It writes a second line, `BOXFORK-SESSION-START`, and starts the program.
+- With a terminal the program replaces the helper. Without one the helper stays as its parent.
+  Thus the session ends with the program, and not with a job that the program left in the background.
 - With a terminal, the command turns off the echo of the terminal before the first line, and turns it on again before the second line.
   It also waits a maximum of 1 second for the size of the terminal before the second line.
 - The engine gives the stream to the manager after the second line.

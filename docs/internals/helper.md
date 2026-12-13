@@ -174,8 +174,14 @@ The copy stops when one of the two sides ends.
 
 `runSession` in [session.go](../../internal/guest/session.go) starts the program of a session on Kubernetes, where an exec has no environment and no folder of its own.
 It writes the line `BOXFORK-SESSION-READY`, and reads one frame `FrameSpec` with a `SessionSpec`: argv, the environment and the folder.
-It writes the line `BOXFORK-SESSION-START`, and replaces its own process with the program, with `execve`.
-From there the exec is the program's own: its terminal, its signals and its exit status.
+It writes the line `BOXFORK-SESSION-START` and starts the program.
+
+- With a terminal, the helper replaces its own process with the program, with `execve`.
+  From there the exec is the program's own: its terminal, its signals and its exit status.
+- Without a terminal, the helper stays as the parent of the program and copies its two outputs.
+  When the program ends, the outputs get 300 ms more, as in `run`, and the helper ends with the status of the program.
+  The reason is that the exec of Kubernetes ends only when the last process that holds its output closes it.
+  A job that the program left in the background holds it, but the session ends with the program.
 
 When its input is a terminal, the helper turns off the echo and the line editing before the first line.
 Thus the frame is not on the screen.

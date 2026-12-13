@@ -262,7 +262,7 @@ sequenceDiagram
     H-->>E: BOXFORK-SESSION-READY
     E->>H: one frame: argv, environment, folder
     H-->>E: BOXFORK-SESSION-START
-    Note over H: the helper replaces its process with the program
+    Note over H: the helper starts the program
     E-->>E: the stream goes to the manager
 ```
 
