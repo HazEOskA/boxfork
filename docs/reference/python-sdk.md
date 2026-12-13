@@ -1172,7 +1172,7 @@ Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
 | `idle_timeout` | `float` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `max_sandboxes` | `int` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
 | `max_gpus` | `int` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `max_gpus` that is not 0, is an error. |
-| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. `None` gives `True` with a `session` name, and `False` without one. |
+| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. With `None`, a tool kit with a `session` name on a daemon of 0.4.2 or later keeps them, and each other tool kit kills them. |
 | `session` | `Optional[str]` | `None` | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. `None` gives a new name. |
 | `all_sandboxes` | `bool` | `False` | `True` lets the model see and use all sandboxes and snapshots of the daemon. |
 
@@ -1189,6 +1189,7 @@ A `Toolkit` is one session. It applies these rules:
 - While a `sandbox_exec` call runs, the tool kit adds the longest time of a call, 1800 seconds, to that timeout.
 - The tool kit shows and accepts only its own sandboxes and snapshots, unless `all_sandboxes` is `True`. A call that names a different one gets the result for one that does not exist.
 - A tool kit with a `session` name takes back the sandboxes and snapshots of an earlier tool kit or `boxfork mcp` with that name.
+- On a daemon of 0.4.1 or earlier, the tool kit puts no name on what it makes and writes one warning to the logger `boxfork.toolkit`. The other rules still apply.
 - A call that goes above `max_sandboxes` or `max_gpus` gets an error result with the code `limit_reached`.
 - `close()` kills all sandboxes of the tool kit, unless `keep` is `True`.
 

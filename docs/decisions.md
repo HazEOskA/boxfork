@@ -1352,6 +1352,9 @@ A coding agent starts `boxfork mcp` when its session starts, and again when it r
 - Without a name, the session makes a random name. It kills its sandboxes at its end, as before.
 - `--all-sandboxes` gives the agent all sandboxes of the daemon. A person who gives the agent one sandbox creates it with the metadata `boxfork.session` set to the session name.
 - The tool kits of the Python SDK and of the TypeScript SDK apply the same rules, with the same keys and texts.
+- A daemon of 0.4.1 or earlier refuses `metadata`. `GET /v1/tools` of a newer daemon gives `takes_metadata`, and the session reads it one time before its first create, fork or snapshot.
+  Without it, the session sends no mark and knows its own from the identifiers that its calls gave back. The rule and the limit of GPUs still apply.
+  A session with a name then writes one warning, and kills its sandboxes at its end unless `--keep` is given.
 
 **Reason.**
 
@@ -1364,10 +1367,15 @@ A coding agent starts `boxfork mcp` when its session starts, and again when it r
 - A model has no use for `metadata`. An argument in the schema is one more thing for the model to get wrong.
 - The mark on a sandbox is also the way to hand one sandbox to an agent. It needs no new flag.
 - `llms.txt` and the skill told an agent not to touch a sandbox that it did not create. The session now holds that rule itself.
+- A client of a new release must work with a daemon of an earlier release (`AGENTS.md`). The client for macOS is installed apart from the daemon, so the two are often of different releases.
+  The daemon says what its tools take, so the session reads no text of an error. The version in `GET /v1/info` is not enough: a build from the source gives `dev`.
+- With a daemon of 0.4.1, a session with a name that left its sandboxes left them for nobody, because no later session can find them.
+  Thus it kills them, as a session without a name does.
 
 **Other choices.**
 
 - The sandboxes of a session end with the session, with no name. Not selected: an agent that restarts loses its work.
+- On a daemon of 0.4.1, read the refusal `invalid_request` with the field `metadata`, and send the call again without it. Not selected: the session must then read the text of an error, and each first call is sent two times.
 - A list of sandboxes in a file on the machine of the agent. Not selected: an agent on a different machine does not find it, and the file can go out of step with the daemon.
 - A rule in the daemon, with a session field in each request. Not selected: the maintainer put the change in the session, and keys of their own are issue #39.
 - A flag that names single sandboxes for the agent. Not selected: the metadata does the same, and a person with the SDK or the HTTP API can set it.
@@ -1375,7 +1383,8 @@ A coding agent starts `boxfork mcp` when its session starts, and again when it r
 **Cost.**
 
 - The rule is not a wall. A program with the key, or an agent that reads the key, reaches each sandbox through the HTTP API. The metadata is not signed: a client with the key can put any name on a sandbox.
-- `boxfork mcp` of this release needs a daemon of this release or later. An earlier daemon refuses `metadata` as an unknown field, and each create of the session fails.
+- On a daemon of 0.4.1 or earlier, a session with a name cannot find its sandboxes after a restart. A client for macOS can be newer than the daemon that it uses.
+- A session of 0.4.1 or earlier applies no rule on a newer daemon. Its agent sees and uses all sandboxes.
 - A session with a name leaves its sandboxes until they expire. A person who wants them gone at the end gives `--keep=false`.
 - Each call that names a sandbox or a snapshot that the session does not know costs one more request to the daemon.
 - `boxfork create` and `boxfork snapshot` of the CLI have no metadata flag. A person who hands a sandbox to an agent uses an SDK or the HTTP API.

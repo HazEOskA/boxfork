@@ -257,7 +257,7 @@ claude mcp add boxfork -- boxfork mcp
 The agent gets a sandbox of its own on its first call.
 It sees and uses only the sandboxes of its session, so two agents on one daemon do not touch the work of each other.
 When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
-With `--session <name>`, the sandboxes stay, and the agent finds them again after a restart. `--max-gpus` limits the GPUs of one agent.
+With `--session <name>` and a daemon of 0.4.2 or later, the sandboxes stay, and the agent finds them again after a restart. `--max-gpus` limits the GPUs of one agent.
 
 A model that calls tools gets the same tools as plain JSON Schema:
 

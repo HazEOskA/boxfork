@@ -85,7 +85,7 @@ Release 0.4.1 and the releases before it have the program for Linux only. With t
 | `--max-gpus <n>` | `0` | The maximum number of GPUs that the sandboxes of the session hold at one time. `0` means no limit. See [Limit on GPUs](#limit-on-gpus). |
 | `--session <name>` | `BOXFORK_SESSION`, then a new name | The session name. A later session with the same name takes back the sandboxes and snapshots of this session. See [The sandboxes of a session](#the-sandboxes-of-a-session). |
 | `--all-sandboxes` | off | Let the agent see and use all sandboxes and snapshots of the daemon, not only those of the session. |
-| `--keep` | off, on with a session name | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
+| `--keep` | See [End of the session](#end-of-the-session) | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
 
 Rules:
 
@@ -179,8 +179,10 @@ Give the agent a session name if it must find them again:
 ```
 
 Two agents with the same session name share their sandboxes. Give each agent that runs at the same time its own name.
-A session with a name does not kill its sandboxes at its end. They expire when the idle time passes with no use.
 `--max-gpus 1` keeps one agent from the other GPUs of the host. See [Limit on GPUs](#limit-on-gpus).
+
+On a daemon of 0.4.2 or later, a session with a name does not kill its sandboxes at its end. They expire when the idle time passes with no use.
+A daemon of 0.4.1 or earlier does not keep the name. See [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
 
 #### An agent on a Mac, with the daemon on a Linux machine
 
@@ -284,7 +286,8 @@ The flags change three sentences of the text. The function `instructions` in [se
 |---|---|
 | `--all-sandboxes` | `This session can see and use every sandbox of the host, also those of other agents and people: change or remove only the ones it started.` in the place of the sentence about the sandboxes it started. |
 | `--max-gpus <n>` | `Its sandboxes can hold at most <n> GPUs at once.` before the last sentence. |
-| `--keep`, or a session name | `Sandboxes started in this session stay when it ends, and are removed after they go unused for a while, so save what matters outside them.` as the last sentence. |
+| `--keep` | `Sandboxes started in this session stay when it ends, and are removed after they go unused for a while, so save what matters outside them.` as the last sentence. |
+| A session name, without `--keep` | `Sandboxes started in this session are removed after they go unused for a while, so save what matters outside them.` as the last sentence. The server does not know the daemon yet when it gives the text. |
 
 An example of a first `tools/call` in the protocol without handshake:
 
@@ -376,6 +379,7 @@ A session with a name continues an earlier session with the same name:
 - `sandbox_list` lists them.
 - It does not kill its sandboxes at its end, unless you give `--keep=false`. See [End of the session](#end-of-the-session).
 
+This needs a daemon of 0.4.2 or later. A daemon of 0.4.1 or earlier does not keep the name; see [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
 A sandbox that the session takes back is a managed sandbox if it has a timeout. A sandbox without a timeout keeps no timeout.
 
 To give the agent one sandbox that a person made, create it with the metadata `boxfork.session` set to the session name.
@@ -389,6 +393,34 @@ sbx = Sandbox.create("python:3.12", metadata={"boxfork.session": "my-project"})
 
 To give the agent all sandboxes of the daemon, start the session with `--all-sandboxes`. The session then applies none of the rules of this section.
 It still puts its name on what it makes, and its limits count only the sandboxes of the session.
+
+### A daemon of 0.4.1 or earlier
+
+The tools of a daemon of 0.4.1 or earlier refuse `metadata`. Thus that daemon cannot keep the session name on what the session makes.
+The session learns this from the daemon before its first create, fork or snapshot. It reads the field `takes_metadata` of `sandbox_create` in `GET /v1/tools`, one time.
+A daemon of 0.4.2 or later gives `true`. A daemon of 0.4.1 or earlier does not give the field.
+
+With such a daemon, the session does these things:
+
+- It sends no `metadata`. Each create, fork and snapshot works.
+- It knows its sandboxes and snapshots from the identifiers that its calls gave back. It keeps them in the memory of its process.
+- It still shows and accepts only its own sandboxes and snapshots, and `--max-gpus` still applies.
+- A session with a name writes one warning to its log, the standard error output. The warning says that a later session of that name cannot take back the sandboxes, and that this needs a daemon of 0.4.2 or later.
+- A session with a name kills its sandboxes at its end, unless you give `--keep`. A later session cannot find them, so they only wait for their timeout.
+
+This is an example of the warning:
+
+```text
+level=WARN msg="the daemon does not keep the name of a session on what the session makes, so a later session of this name cannot take back its sandboxes; that needs a daemon of 0.4.2 or later" session=my-project removed_at_the_end=true
+```
+
+The tool kits do the same. The Python tool kit writes the warning to the logger `boxfork.toolkit`, and the TypeScript tool kit writes it with `console.warn`.
+
+The other direction also works. `boxfork mcp` of 0.4.1 or earlier, or a tool kit of that release, sends no `metadata` to a daemon of 0.4.2 or later.
+Such a session applies none of the rules of this section. Its agent sees and uses each sandbox of the daemon, also those of new sessions.
+
+A new session does not see the sandboxes of the old one.
+A tool kit of 0.4.1 gets the tool descriptions from the daemon. Thus its model reads the new rule of a session, but that tool kit does not apply it.
 
 ### The session sandbox
 
@@ -557,8 +589,15 @@ Then `boxfork mcp` does these steps:
 In the two other cases, step 2 has no wait. With `--keep`, step 4 kills no sandbox.
 The command ignores the signal `SIGPIPE`. Thus a closed standard output does not stop the process before step 4.
 
-A session with a name has `--keep` on unless you give `--keep=false`. Its sandboxes stay for a later session with the same name, and expire when the idle time passes with no use.
-With `--keep=false`, step 4 also kills the sandboxes that the session took back from an earlier session.
+Without `--keep`, the session decides in step 4:
+
+| Session | Daemon | Step 4 |
+|---|---|---|
+| Without a name | Each | Kills the sandboxes of the session. |
+| With a name | 0.4.2 or later | Kills no sandbox. The sandboxes stay for a later session with the same name, and expire when the idle time passes with no use. |
+| With a name | 0.4.1 or earlier | Kills the sandboxes of the session, because a later session cannot find them. |
+
+`--keep` kills no sandbox, and `--keep=false` kills them all. With `--keep=false`, step 4 also kills the sandboxes that the session took back from an earlier session.
 
 The session does not kill these:
 
@@ -569,21 +608,21 @@ The session does not kill these:
 
 ### List of the tools
 
-| Tool | Title | `read_only` | `destructive` | `session_sandbox` | `longest_seconds` |
-|---|---|---|---|---|---|
-| `sandbox_create` | Create a sandbox | no | no | no | absent |
-| `sandbox_exec` | Run a command | no | yes | yes | `1800` |
-| `sandbox_read_file` | Read a file | yes | no | yes | absent |
-| `sandbox_write_file` | Write a file | no | yes | yes | absent |
-| `sandbox_snapshot` | Snapshot a sandbox | no | no | yes | absent |
-| `sandbox_fork` | Fork a sandbox | no | no | yes | absent |
-| `sandbox_reset` | Reset a sandbox to a snapshot | no | yes | yes | absent |
-| `sandbox_list` | List sandboxes | yes | no | no | absent |
-| `sandbox_kill` | Remove a sandbox | no | yes | no | absent |
-| `gpu_list` | List GPUs | yes | no | no | absent |
+| Tool | Title | `read_only` | `destructive` | `session_sandbox` | `longest_seconds` | `takes_metadata` |
+|---|---|---|---|---|---|---|
+| `sandbox_create` | Create a sandbox | no | no | no | absent | yes |
+| `sandbox_exec` | Run a command | no | yes | yes | `1800` | no |
+| `sandbox_read_file` | Read a file | yes | no | yes | absent | no |
+| `sandbox_write_file` | Write a file | no | yes | yes | absent | no |
+| `sandbox_snapshot` | Snapshot a sandbox | no | no | yes | absent | yes |
+| `sandbox_fork` | Fork a sandbox | no | no | yes | absent | yes |
+| `sandbox_reset` | Reset a sandbox to a snapshot | no | yes | yes | absent | no |
+| `sandbox_list` | List sandboxes | yes | no | no | absent | no |
+| `sandbox_kill` | Remove a sandbox | no | yes | no | absent | no |
+| `gpu_list` | List GPUs | yes | no | no | absent | no |
 
 The list always has this sequence.
-`GET /v1/tools` gives each tool with the fields `name`, `title`, `description` and `input_schema`, and the four fields of this table.
+`GET /v1/tools` gives each tool with the fields `name`, `title`, `description` and `input_schema`, and the five fields of this table. A daemon of 0.4.1 or earlier does not give `takes_metadata`.
 `tools/list` gives each tool in the form of the protocol:
 
 | Field of `tools/list` | Value |
@@ -613,7 +652,7 @@ A tool with required fields also has `required`. Each property has a `type` and 
 - In a session, `sandbox_id` must name a sandbox of the session, and `snapshot` and `snapshot_id` a snapshot of the session. See [The sandboxes of a session](#the-sandboxes-of-a-session).
 - `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` also accept `metadata`, an object with text keys and text values. The daemon keeps it on the new sandbox, the snapshot or the copies.
   On copies, it replaces the metadata of the original. No input schema has `metadata`: a session uses it, and a model has no use for it.
-  A daemon from before this field refuses it as an unknown field.
+  A daemon of 0.4.1 or earlier refuses it as an unknown field. `takes_metadata` in `GET /v1/tools` says which tools take it.
 
 ### The result
 
@@ -1093,7 +1132,7 @@ A `Toolkit` is one session with the rules of this page. [python-sdk.md](python-s
 | `max_gpus` | `--max-gpus` | `0` |
 | `session` | `--session` | A new name. The tool kit does not read `BOXFORK_SESSION`. |
 | `all_sandboxes` | `--all-sandboxes` | `False` |
-| `keep` | `--keep` | `False`, and `True` with a `session` name |
+| `keep` | `--keep` | `None`: as [End of the session](#end-of-the-session) gives for a session without `--keep` |
 
 The tool kit of the TypeScript SDK has the same options, with the names `maxGPUs`, `session`, `allSandboxes` and `keep`. See [typescript-sdk.md](typescript-sdk.md#toolkit).
 A tool kit and a `boxfork mcp` with the same session name are one session: they put the same metadata on what they make.
@@ -1163,7 +1202,9 @@ stdout:
 - The metadata of a sandbox is not secret and not signed. A client with the key can put a session name on a sandbox, and the session then takes it as its own.
 - Two sessions with the same name share their sandboxes. A session finds a sandbox of the other session at its next use of that identifier, or at its next `sandbox_list`.
 - A session with a name finds the sandboxes of an earlier session only while they exist. A sandbox expires when the idle time passes with no use.
-- `boxfork mcp` of this release needs a daemon of this release or later. An earlier daemon refuses the field `metadata`, and each create of the session fails.
+- With a daemon of 0.4.1 or earlier, a session with a name cannot find its sandboxes after a restart. The rule and the limits still apply. See [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
+- A session of 0.4.1 or earlier applies no rule of a session, also on a daemon of 0.4.2 or later.
+- The version 0.4.2 on this page is the first release that is planned to have this change.
 - A session counts 0 GPUs for a suspended sandbox that it takes back from an earlier session, until the sandbox holds GPUs again. A suspended sandbox shows no GPUs.
 - The tools cannot create or mount a volume, pause or resume a sandbox, create or change a pool, or delete a snapshot. No tool lists snapshots.
 - The snapshots that an agent makes stay after the session. A person must delete them, for example with `boxfork rmsnapshot`.

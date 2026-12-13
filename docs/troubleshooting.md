@@ -528,6 +528,10 @@ An MCP session or a tool kit gives the answer `No sandbox has that id` also for 
 `boxfork ls --json` shows the session of each sandbox in the key `boxfork.session` of `metadata`.
 To give a sandbox to the agent, see [The sandboxes of a session](reference/mcp-and-tools.md#the-sandboxes-of-a-session).
 
+A session with a name that does not find its sandboxes after a restart can run on a daemon of 0.4.1 or earlier.
+Its log then has the line `the daemon does not keep the name of a session on what the session makes`, and the session killed its sandboxes at its end.
+Upgrade the daemon. See [A daemon of 0.4.1 or earlier](reference/mcp-and-tools.md#a-daemon-of-041-or-earlier).
+
 ### A sandbox is suspended
 
 `boxfork ls` shows the state `suspended` because the sandbox was idle for its idle time.
