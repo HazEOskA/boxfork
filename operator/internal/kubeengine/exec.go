@@ -194,13 +194,16 @@ func (e *Engine) watchMove(ctx context.Context, sb *v1alpha1.Sandbox, p *corev1.
 // it, for a maximum of ExecPolicyLag: the policy sees the pod of a new
 // sandbox some time after the operator lists it. A refused exec moved no
 // byte, so the next try starts from the same input. Any other end of the
-// exec is its answer.
-func (e *Engine) admitted(ctx context.Context, run func() error) error {
+// exec is its answer. A refusal that lasts says why: see refusedPod.
+func (e *Engine) admitted(ctx context.Context, pod string, run func() error) error {
 	deadline := time.Now().Add(e.cfg.ExecPolicyLag)
 	for {
 		err := run()
-		if !deniedByPolicy(err) || time.Now().After(deadline) {
+		if !deniedByPolicy(err) {
 			return err
+		}
+		if time.Now().After(deadline) {
+			return e.refusedPod(ctx, pod, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -208,6 +211,23 @@ func (e *Engine) admitted(ctx context.Context, run func() error) error {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+// refusedPod says why the policy still refuses an exec into pod after
+// ExecPolicyLag. The list that the operator writes, which the policy
+// reads, holds a bounded number of pods: a pod that the list left out gets
+// a refusal of a limit. Any other pod is one that the operator has not put
+// on the list: it does not run, or it cannot write the list.
+func (e *Engine) refusedPod(ctx context.Context, pod string, denied error) error {
+	if e.cfg.ExecList != "" {
+		var set v1alpha1.SandboxPodSet
+		err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: e.cfg.Namespace, Name: e.cfg.ExecList}, &set)
+		_, listed := set.Spec.Pods[pod]
+		if err == nil && !listed && set.Annotations[v1alpha1.PodsLeftOut] != "" {
+			return fmt.Errorf("%w: the list of the pods that the API service may run a process in is full: it holds at most %d pods, and the operator left out %s pods, among them the pod %s of this sandbox. Remove sandboxes of this release, and the pod gets on the list", engine.ErrNoRoom, v1alpha1.MaxSandboxPods, set.Annotations[v1alpha1.PodsLeftOut], pod)
+		}
+	}
+	return fmt.Errorf("the cluster's admission policy still refuses a process in the pod %s after %s: the operator puts the pod of each sandbox on the list that the policy reads, and it has not put this one there. Check that the operator runs (%v)", pod, e.cfg.ExecPolicyLag, denied)
 }
 
 // deniedByPolicy says whether the API server refused an exec by an
@@ -251,7 +271,7 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 		cancel()
 	})
 	go func() {
-		err := e.admitted(sctx, func() error {
+		err := e.admitted(sctx, pod, func() error {
 			return e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
 		})
 		var exited utilexec.ExitError

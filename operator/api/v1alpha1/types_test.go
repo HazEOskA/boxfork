@@ -2,9 +2,11 @@ package v1alpha1
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +174,17 @@ func TestOnlyAMoveUnderWayIsMoving(t *testing.T) {
 		if sb.Moving() != want {
 			t.Errorf("step %s: moving %v, want %v", step, sb.Moving(), want)
 		}
+	}
+}
+
+// The operator's bound of a SandboxPodSet is the bound of its CRD: a list
+// of more keys than the CRD takes is refused, removals and all.
+func TestTheBoundOfASandboxPodSetIsTheBoundOfItsCRD(t *testing.T) {
+	crd, err := os.ReadFile(filepath.Join("..", "..", "chart", "crds", "boxfork.dev_sandboxpodsets.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("maxProperties: %d\n", MaxSandboxPods); !strings.Contains(string(crd), want) {
+		t.Fatalf("the CRD has no %q", want)
 	}
 }

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -104,5 +105,71 @@ func TestTheExecListHoldsTheSandboxPodsAndNothingElse(t *testing.T) {
 	want = []string{"boxfork-sbx-aaaa-1234abcd", "moved-m1", "new"}
 	if got := listed(t, c); !slices.Equal(got, want) {
 		t.Fatalf("the list holds %q, want %q", got, want)
+	}
+}
+
+// The list holds no more pods than a SandboxPodSet can: the API server
+// refuses one of more keys than its bound, and etcd one of more bytes.
+// A pod that is gone leaves a full list all the same, and only then does a
+// new pod take its place. The list says how many pods it left out.
+func TestTheExecListStaysInItsBoundsAndAlwaysLosesItsOldNames(t *testing.T) {
+	now := map[string]string{}
+	want := map[string]string{}
+	for i := range v1alpha1.MaxSandboxPods {
+		name := fmt.Sprintf("boxfork-sbx-%06d", i)
+		now[name] = ""
+		want[name] = ""
+	}
+	delete(want, "boxfork-sbx-000007")
+	want["boxfork-sbx-new-a"] = ""
+	want["boxfork-sbx-new-b"] = ""
+	pods, left := bounded(now, want)
+	if _, ok := pods["boxfork-sbx-000007"]; ok {
+		t.Fatal("a pod that is gone stayed on a full list")
+	}
+	if len(pods) != v1alpha1.MaxSandboxPods || left != 1 {
+		t.Fatalf("the list holds %d pods and left %d out, want %d and 1", len(pods), left, v1alpha1.MaxSandboxPods)
+	}
+	if _, ok := pods["boxfork-sbx-new-a"]; !ok {
+		t.Fatal("the place of the pod that is gone went to no new pod")
+	}
+
+	// Long names reach the bound of bytes first.
+	long := map[string]string{}
+	for i := range 6000 {
+		long[fmt.Sprintf("%0200d", i)] = ""
+	}
+	pods, left = bounded(nil, long)
+	size := 0
+	for name := range pods {
+		size += podBytes(name)
+	}
+	if size > v1alpha1.MaxSandboxPodBytes || left == 0 || len(pods)+left != len(long) {
+		t.Fatalf("%d long names take %d bytes with %d left out, want at most %d bytes", len(pods), size, left, v1alpha1.MaxSandboxPodBytes)
+	}
+}
+
+// The list says on itself how many pods it left out, so that the API
+// service gives a refusal of a limit for their sandboxes, and it takes the
+// mark away once it leaves none out.
+func TestTheExecListSaysHowManyPodsItLeftOut(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(
+		sandboxWith("a", "uid-1", nil),
+		podOf("a", "Sandbox", "a", "uid-1"),
+		&v1alpha1.SandboxPodSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: execList,
+			Annotations: map[string]string{v1alpha1.PodsLeftOut: "3"}}},
+	).Build()
+	l := &ExecList{Client: c, Reader: c, Namespace: ns, Name: execList, Release: "bf"}
+	if _, err := l.Reconcile(context.Background(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var set v1alpha1.SandboxPodSet
+	c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &set)
+	if _, ok := set.Annotations[v1alpha1.PodsLeftOut]; ok || !slices.Equal(listed(t, c), []string{"a"}) {
+		t.Fatalf("the list is %q with the annotations %v, want the pod and no mark", listed(t, c), set.Annotations)
+	}
+	setLeftOut(&set, 2)
+	if set.Annotations[v1alpha1.PodsLeftOut] != "2" {
+		t.Fatalf("the mark is %v, want 2", set.Annotations)
 	}
 }

@@ -63,10 +63,16 @@ func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 					t.Errorf("the operator's rights %v lack %s", got, want)
 				}
 			}
+			// The API service reads the list to say why the policy refuses
+			// it, and it can change nothing of it: an API service that is
+			// taken over must not put a pod on it.
 			for _, rule := range rules(t, objs, release+"-api") {
-				if strings.Contains(rule, "sandboxpodsets") {
+				if strings.Contains(rule, "sandboxpodsets") && rule != "boxfork.dev/sandboxpodsets:get"+release+"-sandbox-pods" {
 					t.Errorf("the API service can write the list: %s", rule)
 				}
+			}
+			if a := args(objs, release+"-api"); !slices.Contains(a, "--exec-allow-list="+release+"-sandbox-pods") {
+				t.Errorf("the API service does not know the list: %v", a)
 			}
 		})
 	}

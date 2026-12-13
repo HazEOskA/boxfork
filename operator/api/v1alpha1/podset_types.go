@@ -24,6 +24,17 @@ type SandboxPodSet struct {
 	Spec SandboxPodSetSpec `json:"spec"`
 }
 
+// The bounds of a SandboxPodSet. The API server refuses an object of more
+// than MaxSandboxPods keys, the bound of the CRD, and etcd one of more than
+// 1.5 MiB; MaxSandboxPodBytes keeps the names under the second with room to
+// spare. The operator puts no more pods on the list than both allow, and
+// says how many it left out in the annotation PodsLeftOut.
+const (
+	MaxSandboxPods     = 20000
+	MaxSandboxPodBytes = 1 << 20
+	PodsLeftOut        = "boxfork.dev/pods-left-out"
+)
+
 // SandboxPodSetSpec holds the names of the pods.
 type SandboxPodSetSpec struct {
 	// Pods has one key for each pod of a sandbox, with an empty value: the

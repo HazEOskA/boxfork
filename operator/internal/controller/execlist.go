@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"maps"
+	"slices"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -74,16 +76,73 @@ func (l *ExecList) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 			ObjectMeta: metav1.ObjectMeta{Namespace: l.Namespace, Name: l.Name, Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "boxfork-operator",
 			}},
-			Spec: v1alpha1.SandboxPodSetSpec{Pods: want},
 		}
+		pods, left := bounded(nil, want)
+		set.Spec.Pods = pods
+		setLeftOut(&set, left)
 		return ctrl.Result{}, client.IgnoreAlreadyExists(l.Client.Create(ctx, &set))
 	case err != nil:
 		return ctrl.Result{}, err
-	case maps.Equal(set.Spec.Pods, want):
+	}
+	pods, left := bounded(set.Spec.Pods, want)
+	before := set.Annotations[v1alpha1.PodsLeftOut]
+	setLeftOut(&set, left)
+	if maps.Equal(set.Spec.Pods, pods) && set.Annotations[v1alpha1.PodsLeftOut] == before {
 		return ctrl.Result{}, nil
 	}
-	set.Spec.Pods = want
+	set.Spec.Pods = pods
 	return ctrl.Result{}, l.Client.Update(ctx, &set)
+}
+
+// bounded is the list to write: each pod of want that is on the list now,
+// and the other pods of want, in the order of their names, for as long as
+// the bounds of a SandboxPodSet allow. It gives how many pods of want it
+// left out. A pod that is gone leaves the list whatever the size of it: a
+// list at its bound must still lose its old names, or the policy would let
+// the API service into a pod of that name that is not a sandbox.
+func bounded(now, want map[string]string) (map[string]string, int) {
+	pods := map[string]string{}
+	size := 0
+	for name := range want {
+		if _, ok := now[name]; ok {
+			pods[name] = ""
+			size += podBytes(name)
+		}
+	}
+	var added []string
+	for name := range want {
+		if _, ok := pods[name]; !ok {
+			added = append(added, name)
+		}
+	}
+	slices.Sort(added)
+	left := 0
+	for _, name := range added {
+		if len(pods) >= v1alpha1.MaxSandboxPods || size+podBytes(name) > v1alpha1.MaxSandboxPodBytes {
+			left++
+			continue
+		}
+		pods[name] = ""
+		size += podBytes(name)
+	}
+	return pods, left
+}
+
+// podBytes is what one name takes in the object: the name, its quotes, its
+// colon and comma, and its empty value.
+func podBytes(name string) int { return len(name) + 6 }
+
+// setLeftOut writes how many pods the list left out, or takes the
+// annotation away where it left none out.
+func setLeftOut(set *v1alpha1.SandboxPodSet, left int) {
+	if left == 0 {
+		delete(set.Annotations, v1alpha1.PodsLeftOut)
+		return
+	}
+	if set.Annotations == nil {
+		set.Annotations = map[string]string{}
+	}
+	set.Annotations[v1alpha1.PodsLeftOut] = strconv.Itoa(left)
 }
 
 // sandboxPods gives the name of each pod that a Sandbox of this release

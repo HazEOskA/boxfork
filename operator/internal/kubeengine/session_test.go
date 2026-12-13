@@ -573,3 +573,32 @@ func (f sessionFunc) Stream(context.Context, string, string, string, []string, i
 func (f sessionFunc) Session(ctx context.Context, _, pod, _ string, _ []string, s SessionIO) error {
 	return f(ctx, pod, s)
 }
+
+// A refusal of the policy that lasts says why. A pod that the operator
+// left off its full list is at a limit, and the client gets that limit; a
+// pod that the operator did not list is one that the operator does not
+// run for.
+func TestALastingRefusalOfThePolicySaysWhy(t *testing.T) {
+	_, b, id := onKubernetes(t, &theHelper{})
+	b.e.cfg.ExecPolicyLag = 100 * time.Millisecond
+	b.e.cfg.ExecList = "bf-sandbox-pods"
+	b.e.cfg.Exec = sessionFunc(func(_ context.Context, pod string, _ SessionIO) error { return denial(pod) })
+	set := &v1alpha1.SandboxPodSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bf-sandbox-pods"},
+		Spec: v1alpha1.SandboxPodSetSpec{Pods: map[string]string{"another-pod": ""}}}
+	if err := b.c.Create(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	_, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+	if err == nil || errors.Is(err, engine.ErrNoRoom) || !strings.Contains(err.Error(), "Check that the operator runs") {
+		t.Fatalf("a pod that the operator did not list gave %v", err)
+	}
+
+	set.Annotations = map[string]string{v1alpha1.PodsLeftOut: "7"}
+	if err := b.c.Update(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+	if !errors.Is(err, engine.ErrNoRoom) || !strings.Contains(err.Error(), "is full") || !strings.Contains(err.Error(), "7 pods") {
+		t.Fatalf("a pod that the full list left out gave %v, want the limit", err)
+	}
+}

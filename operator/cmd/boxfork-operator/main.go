@@ -256,6 +256,7 @@ func runAPI(args []string) error {
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
 	maxSandboxes := fl.Int("max-sandboxes", 0, "most sandboxes at once (0 = no limit)")
+	apiExecList := fl.String("exec-allow-list", "", "the SandboxPodSet that the chart's admission policy reads, which the operator writes: a refusal of the policy reads it to say why (empty: no policy)")
 	maxSessions := fl.Int("max-sessions", 0, fmt.Sprintf("most terminal sessions and port bridges one sandbox may have open at once (0 = %d / %d, from the default limit of processes of a sandbox)", 4096, sandbox.SessionCost))
 	cpus := fl.Float64("default-cpus", 1, "CPUs of sandboxes that do not set them")
 	memory := fl.Int("default-memory-mb", 1024, "memory of sandboxes that do not set it, in MiB")
@@ -347,7 +348,7 @@ func runAPI(args []string) error {
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
-		Snapshots: *snapshots, SaveTimeout: *saveTimeout,
+		Snapshots: *snapshots, SaveTimeout: *saveTimeout, ExecList: *apiExecList,
 		Log: log,
 	})
 	if err != nil {

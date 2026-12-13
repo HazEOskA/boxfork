@@ -93,6 +93,10 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// ExecList is the name of the SandboxPodSet that the chart's admission
+	// policy reads, where the chart has the policy: a refusal of the policy
+	// reads it to say why.
+	ExecList string
 	// ExecPolicyLag is the longest an exec waits for the chart's admission
 	// policy to see the pod of a new sandbox. The operator puts the pod on
 	// the policy's list once it makes the pod, and the API server sees the
