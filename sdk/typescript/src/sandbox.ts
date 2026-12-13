@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 
 import { BoxforkError, fromResponse, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
+import { forward, openPort, type PortForward, type PortStream } from "./ports.js";
 
 /** A GPU of the host. */
 export interface GPU {
@@ -832,6 +833,26 @@ export class Sandbox {
       if (e instanceof NotFound) return false;
       throw e;
     }
+  }
+
+  /**
+   * Listens on a local port and gives each connection to `port` in the sandbox.
+   *
+   * It listens on 127.0.0.1, on `localPort` or on a free port when that is 0.
+   * `address` and `url` say where. Close it, or use it with `await using`, to
+   * stop listening and to end the connections that are open.
+   */
+  forward(port: number, options: { localPort?: number } = {}): Promise<PortForward> {
+    return forward(this.connection, this.id, port, options.localPort ?? 0);
+  }
+
+  /**
+   * One connection to `port` in the sandbox, for a caller that wants no local
+   * listener. A port that nothing listens on throws APIError with the code
+   * `port_closed`.
+   */
+  openPort(port: number): Promise<PortStream> {
+    return openPort(this.connection, this.id, port);
   }
 
   /** Lets `await using sbx = await Sandbox.create()` remove the sandbox at the end of the block. */

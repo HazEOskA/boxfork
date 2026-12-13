@@ -9,9 +9,10 @@
  *     await sbx.kill();
  */
 export {
-  BoxforkError, APIError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized,
+  BoxforkError, APIError, BridgeCut, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized,
 } from "./errors.js";
 export type { ConnectionOptions } from "./http.js";
+export { PortForward, PortStream } from "./ports.js";
 export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Pool, Sandbox, Snapshot, Volume } from "./sandbox.js";
 export type {
   CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, KernelInfo, Mount, PoolOptions, RunOptions, SandboxInfo, WriteOptions,
