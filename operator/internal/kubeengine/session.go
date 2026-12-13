@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -321,8 +322,9 @@ type sessionStream struct {
 	// piece of output, and sending when client-go began to send a piece of
 	// input that the exec has not taken, in nanoseconds of the clock; 0
 	// when it waits for neither. While client-go waits, its connection is
-	// not read, and its heartbeat does not move.
-	holding, sending atomic.Int64
+	// not read, and its heartbeat does not move. inFrame is when the
+	// engine began to read a frame that is not whole yet.
+	holding, sending, inFrame atomic.Int64
 
 	mu       sync.Mutex
 	cutErr   error
@@ -364,7 +366,7 @@ func (s *sessionStream) run(out io.Reader, in io.Writer, frame []byte, started c
 	}
 	started <- nil
 	for {
-		typ, p, err := guest.ReadFrame(br)
+		typ, p, err := s.readFrame(br)
 		if err != nil {
 			s.end(s.lost(err), 0)
 			return
@@ -392,6 +394,33 @@ func (s *sessionStream) run(out io.Reader, in io.Writer, frame []byte, started c
 			return
 		}
 	}
+}
+
+// readFrame reads one frame of the helper. What answers runs in the
+// sandbox, so the engine takes no frame larger than a helper sends: a
+// program in the sandbox can write to the output of its helper, and a frame
+// of megabytes held for each of many sessions would fill the memory of the
+// API service. A larger one is a cut at once, and watch cuts a frame that
+// stays unfinished.
+func (s *sessionStream) readFrame(r io.Reader) (byte, []byte, error) {
+	var hdr [5]byte
+	if _, err := io.ReadFull(r, hdr[:1]); err != nil {
+		return 0, nil, err
+	}
+	s.inFrame.Store(time.Now().UnixNano())
+	defer s.inFrame.Store(0)
+	if _, err := io.ReadFull(r, hdr[1:]); err != nil {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	n := binary.BigEndian.Uint32(hdr[1:])
+	if n > guest.MaxSessionFrame {
+		return 0, nil, fmt.Errorf("the sandbox's helper sent a frame of %d bytes, more than the %d of a frame of a session", n, guest.MaxSessionFrame)
+	}
+	p := make([]byte, n)
+	if _, err := io.ReadFull(r, p); err != nil {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	return hdr[0], p, nil
 }
 
 // beat sends FrameBeat each period, so that the helper knows that the
@@ -529,6 +558,10 @@ func (s *sessionStream) watch(ctx context.Context, limit time.Duration, cut func
 		}
 		if since := s.holding.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
 			cut(fmt.Errorf("the client of the session left its output waiting for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			return
+		}
+		if since := s.inFrame.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
+			cut(fmt.Errorf("the sandbox's helper left a frame unfinished for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
 			return
 		}
 		if since := s.sending.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {

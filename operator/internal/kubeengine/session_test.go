@@ -768,6 +768,57 @@ func TestALastingRefusalOfThePolicySaysWhy(t *testing.T) {
 	}
 }
 
+// forged is the exec of a session whose program writes a frame of its own
+// to the output of its helper, as a program in the sandbox can: a header
+// that says n bytes, and then only some of them.
+func forged(n uint32, some int) sessionFunc {
+	return func(ctx context.Context, _ string, s SessionIO) error {
+		if _, err := guest.SessionHandshake(s.Stdin, s.Stdout); err != nil {
+			return err
+		}
+		hdr := []byte{guest.FrameStdout, byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
+		go func() {
+			s.Stdout.Write(hdr)
+			s.Stdout.Write(make([]byte, some))
+		}()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+// The engine takes no frame from a helper larger than a helper sends: a
+// program that forges the header of a frame of 4 MiB gets a cut at once,
+// and not 4 MiB of the memory of the API service. A frame that stays
+// unfinished is a cut after the limit of the bytes of a session.
+func TestTheEngineTakesNoFrameLargerThanAHelperSends(t *testing.T) {
+	_, b, id := onKubernetes(t, &theHelper{})
+	b.e.cfg.SessionStall = 500 * time.Millisecond
+	for _, c := range []struct {
+		name string
+		n    uint32
+		some int
+		says string
+	}{
+		{"a header of 4 MiB", 4 << 20, 4194000, "more than the"},
+		{"a frame that stays unfinished", 1000, 10, "unfinished"},
+	} {
+		b.e.cfg.Exec = forged(c.n, c.some)
+		st, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, _, err = st.Next(make([]byte, 64))
+		st.Close()
+		if err == nil || errors.Is(err, io.EOF) || !strings.Contains(err.Error(), c.says) {
+			t.Fatalf("%s gave %v, want a cut that says %q", c.name, err, c.says)
+		}
+		if took := time.Since(start); took > 3*time.Second {
+			t.Fatalf("%s was cut after %v", c.name, took)
+		}
+	}
+}
+
 // The engine sends its beat to the helper, which ends a session whose
 // engine fell silent for four beats: a session that writes nothing for
 // longer than that stays open and ends with its program.
