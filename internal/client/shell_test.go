@@ -317,3 +317,43 @@ func TestAShellSessionSplitsAWriteThatIsLargerThanOneFrame(t *testing.T) {
 		t.Fatalf("the program echoed %d bytes of the %d that were written", got, len(big))
 	}
 }
+
+// A session that the daemon ended without the exit code of its program
+// says why, as the daemon said it in its last frame: a client that took no
+// bytes for so long that the session was cut learns that it was its own
+// pause, and not a kill of the sandbox.
+func TestAShellSessionCutShortSaysWhyTheDaemonCutIt(t *testing.T) {
+	const why = "the client of the session left its output waiting for 45s, the longest that the bytes of a session on Kubernetes may wait"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
+		api.WriteShellFrame(buf, api.ShellData, []byte("part"))
+		api.WriteShellFrame(buf, api.ShellCut, []byte(why))
+		buf.Flush()
+	}))
+	defer ts.Close()
+	c, err := client.New(ts.URL, "abx_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := c.Shell(ctx, "sbx_one", client.ShellOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	if p, _, err := sh.Next(); err != nil || string(p) != "part" {
+		t.Fatalf("the first piece is %q (%v)", p, err)
+	}
+	_, _, err = sh.Next()
+	if !errors.Is(err, client.ErrShellCutShort) || !strings.Contains(err.Error(), why) {
+		t.Fatalf("the session ended with %v, want a cut that says %q", err, why)
+	}
+	if _, ok := sh.ExitCode(); ok {
+		t.Fatal("a session that was cut short has an exit code")
+	}
+}

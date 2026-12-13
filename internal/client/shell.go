@@ -36,6 +36,15 @@ type ShellOptions struct {
 	Rows int `json:"rows,omitempty"`
 }
 
+// cutShort is ErrShellCutShort with what the daemon said of it.
+type cutShort struct{ why string }
+
+func (c cutShort) Error() string {
+	return "the terminal session ended before the program did: " + c.why
+}
+
+func (c cutShort) Is(target error) bool { return target == ErrShellCutShort }
+
 // ErrShellCutShort means a session ended before the daemon said how the
 // program ended. The sandbox was killed, reset or past its timeout, or the
 // connection broke.
@@ -60,6 +69,9 @@ type Shell struct {
 	// exit is the program's exit code once the exit frame arrived, which is
 	// the last frame of a session.
 	exit *int
+	// cutWhy is what the daemon said of a session that it ended without
+	// the exit code, in its last frame.
+	cutWhy string
 }
 
 // Shell opens a session in a sandbox and starts a program in it. The daemon
@@ -113,9 +125,15 @@ func (s *Shell) Next() (p []byte, stderr bool, err error) {
 	for {
 		typ, payload, err := api.ReadShellFrame(s.br)
 		if err != nil {
+			if s.cutWhy != "" {
+				return nil, false, cutShort{s.cutWhy}
+			}
 			return nil, false, ErrShellCutShort
 		}
 		switch typ {
+		case api.ShellCut:
+			// The last frame: the end of the stream follows it.
+			s.cutWhy = string(payload)
 		case api.ShellData:
 			return payload, false, nil
 		case api.ShellErr:

@@ -134,6 +134,22 @@ const refuseWait = 5 * time.Second
 const frameWait = 20 * time.Second
 
 // next reads one frame, with a deadline.
+// cutShort reads the end of a session that ended without the exit code of
+// its program, and gives what the daemon said of it: one frame that says
+// why, and then the end of the stream. An exit frame there is an exit code
+// that the daemon did not have.
+func (s *term) cutShort(what string) string {
+	s.t.Helper()
+	typ, p, err := s.next(what)
+	if err != nil || typ != ShellCut {
+		s.t.Fatalf("%s: the daemon sent a frame of type %d with %q (%v), want one that says why, and no exit frame", what, typ, p, err)
+	}
+	if typ, p, err := s.next(what); err == nil {
+		s.t.Fatalf("%s: after the reason the daemon sent a frame of type %d with %q, want the end of the stream", what, typ, p)
+	}
+	return string(p)
+}
+
 func (s *term) next(what string) (byte, []byte, error) {
 	s.t.Helper()
 	type frame struct {
@@ -1048,8 +1064,8 @@ func TestAShellSessionIsCutShortWhenTheDaemonStops(t *testing.T) {
 	s.awaitShown("alive")
 
 	c.srv.Manager.EndSessions(context.Background())
-	if typ, _, err := s.next("the end of the session"); err == nil {
-		t.Fatalf("the daemon sent a frame of type %d when it stopped; the session is cut short", typ)
+	if why := s.cutShort("the end of the session"); !strings.Contains(why, "daemon stopped") {
+		t.Fatalf("the session of a daemon that stops ended with %q, want that the daemon stopped", why)
 	}
 	if n := waits.Load(); n != 0 {
 		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
@@ -1209,18 +1225,12 @@ func TestAShellSessionEndsWhenNoExitStatusComes(t *testing.T) {
 
 	// The program ends, and the engine has no status for it.
 	p.endProgram()
-	ended := make(chan error, 1)
-	go func() {
-		_, _, err := ReadShellFrame(s.br)
-		ended <- err
-	}()
-	select {
-	case err := <-ended:
-		if err == nil {
-			t.Fatal("the daemon sent a frame although the engine gave no exit status")
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the session is still open 15s after the program ended with no exit status")
+	start := time.Now()
+	if why := s.cutShort("the end of a session whose engine gave no exit status"); !strings.Contains(why, "no exit status") {
+		t.Fatalf("a session without an exit status ended with %q, want that the engine gave none", why)
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("the session ended %s after the program ended with no exit status, want within 15s", took)
 	}
 	awaitHangUp(c, "the program ended and the engine gave no exit status")
 }
@@ -1247,8 +1257,8 @@ func TestAShellSessionOfAKilledSandboxAsksForNoExitStatus(t *testing.T) {
 
 	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
 	p.endProgram()
-	if _, _, err := s.next("the end of the session"); err == nil {
-		t.Fatal("the daemon sent a frame after the sandbox was killed")
+	if why := s.cutShort("the end of the session of a killed sandbox"); !strings.Contains(why, "sandbox was killed") {
+		t.Fatalf("the session of a killed sandbox ended with %q, want that the sandbox was killed", why)
 	}
 	if n := waits.Load(); n != 0 {
 		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
@@ -1369,8 +1379,8 @@ func TestAShellSessionOfAResetSandboxAsksForNoExitStatus(t *testing.T) {
 	}
 	c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/reset", map[string]any{"snapshot": made.ID})
 
-	if _, _, err := s.next("the end of the session"); err == nil {
-		t.Fatal("the daemon sent a frame after the sandbox was reset")
+	if why := s.cutShort("the end of the session of a reset sandbox"); !strings.Contains(why, "sandbox was reset") {
+		t.Fatalf("the session of a reset sandbox ended with %q, want that the sandbox was reset", why)
 	}
 	if n := waits.Load(); n != 0 {
 		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
@@ -1416,9 +1426,8 @@ func TestAShellSessionWhoseStreamIsCutSendsNoExitFrame(t *testing.T) {
 	if got := s.awaitShown("half a line"); !strings.Contains(got, "half a line") {
 		t.Fatalf("the session showed %q, want the piece that arrived", got)
 	}
-	typ, p, err := s.next("the end of a session whose stream was cut")
-	if err == nil {
-		t.Fatalf("the daemon sent a frame of type %d with %d bytes; want the end of the stream", typ, len(p))
+	if why := s.cutShort("the end of a session whose stream was cut"); !strings.Contains(why, "stopped in the middle") {
+		t.Fatalf("a session whose stream was cut ended with %q, want that its stream stopped in the middle", why)
 	}
 	awaitHangUp(c, "a session whose stream was cut")
 }
