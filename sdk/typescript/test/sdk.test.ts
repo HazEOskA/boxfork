@@ -671,6 +671,33 @@ describe("trusted", () => {
       old.close();
     }
   });
+
+  test("a sandbox says why the daemon cannot bring it back", async () => {
+    // What a daemon started again without --allow-trusted says of a trusted sandbox that it made
+    // before: the sentence of the daemon, as it is.
+    const stuck = "sandbox sbx_left is a trusted sandbox, and no new container is made for it: this daemon does not permit trusted sandboxes.";
+    const raw = {
+      id: "sbx_left", image: "ubuntu:24.04", state: "suspended", isolation: "trusted", cpus: 1, memory_mb: 512,
+      network: true, created_at: "2026-12-01T00:00:00Z", stuck,
+    };
+    const daemon = createHttpServer((req, res) => {
+      const text = JSON.stringify(req.url === "/v1/sandboxes" ? { sandboxes: [raw] } : raw);
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) });
+      res.end(text);
+    });
+    await new Promise<void>((ok) => daemon.listen(0, "127.0.0.1", ok));
+    try {
+      const there = { url: `http://127.0.0.1:${(daemon.address() as AddressInfo).port}` };
+      expect((await (await Sandbox.connect("sbx_left", there)).info()).stuck).toBe(stuck);
+      expect((await Sandbox.list(there)).map((s) => s.stuck)).toEqual([stuck]);
+    } finally {
+      daemon.closeAllConnections();
+      daemon.close();
+    }
+    // A sandbox that the daemon can bring back says nothing.
+    const sbx = await Sandbox.create({ ...at, isolation: "trusted" });
+    expect((await sbx.info()).stuck).toBe("");
+  });
 });
 
 describe("toolkit", () => {

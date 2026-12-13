@@ -79,6 +79,12 @@ export interface SandboxInfo {
    * not say.
    */
   workdir: string;
+  /**
+   * Why this daemon cannot bring the sandbox back: it gives it no new container, so a wake or a reset
+   * is refused. The sentence says what to do. "" when it can. The daemon works it out each time from
+   * how it runs now, for example a trusted sandbox after a start without --allow-trusted.
+   */
+  stuck: string;
 }
 
 /** How a command ended. */
@@ -128,6 +134,7 @@ interface RawSandbox {
   unsaved_paths?: string[];
   volumes?: { name: string; path: string; read_only?: boolean }[];
   workdir?: string;
+  stuck?: string;
 }
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
 interface RawPool {
@@ -152,7 +159,7 @@ function infoOf(d: RawSandbox): SandboxInfo {
     snapshot: d.snapshot ?? "", gpuVerified: d.gpu_verified ?? false, suspendAfter: d.suspend_after_seconds ?? 0,
     unsavedPaths: d.unsaved_paths ?? [],
     volumes: (d.volumes ?? []).map((v) => ({ name: v.name, path: v.path, readOnly: v.read_only ?? false })),
-    workdir: d.workdir ?? "",
+    workdir: d.workdir ?? "", stuck: d.stuck ?? "",
   };
 }
 

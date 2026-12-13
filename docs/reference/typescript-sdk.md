@@ -528,6 +528,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `unsavedPaths` | `string[]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Mount[]` | The mounted volumes: those of the request and the default volumes of the daemon. |
 | `workdir` | `string` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox. `""` from a daemon of an earlier build. |
+| `stuck` | `string` | Why this daemon cannot bring the sandbox back: it refuses a wake and a reset. The text tells what to do. `""` when the daemon can bring it back, and from a daemon of an earlier build. See the field `stuck` in [the HTTP API](http-api.md#the-sandbox-object). |
 
 ## `Snapshot`
 

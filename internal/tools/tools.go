@@ -426,7 +426,11 @@ func describe(sb sandbox.Sandbox) string {
 		fmt.Fprintf(&b, "  %d GPU (%s)", n, sb.GPUs[0].Name)
 	}
 	if sb.State == sandbox.StateSuspended {
-		b.WriteString(" while idle (its files are kept; the next command brings it back, without the processes it had)")
+		if sb.Stuck == "" {
+			b.WriteString(" while idle (its files are kept; the next command brings it back, without the processes it had)")
+		} else {
+			b.WriteString(" while idle (its files are kept)")
+		}
 	}
 	if sb.Isolation == sandbox.IsolationTrusted {
 		// The one level a model must not take for the usual one.
@@ -436,6 +440,10 @@ func describe(sb sandbox.Sandbox) string {
 	}
 	if sb.ExpiresAt != nil {
 		fmt.Fprintf(&b, "  expires %s", sb.ExpiresAt.Format(time.RFC3339))
+	}
+	if sb.Stuck != "" {
+		// Last, as it is a sentence: what a model is refused, and why.
+		fmt.Fprintf(&b, "  cannot come back on this daemon: %s", sb.Stuck)
 	}
 	return b.String()
 }

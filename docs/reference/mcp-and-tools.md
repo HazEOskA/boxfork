@@ -525,9 +525,10 @@ The tool kit adds the codes `unknown_tool` and `closed`. It also gives `invalid_
 2. `image` and the image.
 3. The state: `running`, `paused` or `suspended`.
 4. If the sandbox has GPUs: the number, `GPU` and the name of the first GPU in parentheses.
-5. If the state is `suspended`: one space and the text `while idle (its files are kept; the next command brings it back, without the processes it had)`.
+5. If the state is `suspended`: one space and the text `while idle (its files are kept; the next command brings it back, without the processes it had)`. If the daemon cannot bring the sandbox back, the text is `while idle (its files are kept)`.
 6. For a trusted sandbox: `trusted (no gVisor)`. For another sandbox: `isolation` and its isolation, for example `isolation gvisor`.
 7. If the sandbox has a timeout: `expires` and the time in RFC 3339 format, in UTC.
+8. If the daemon cannot bring the sandbox back: `cannot come back on this daemon:` and the reason, the field `stuck` of the sandbox.
 
 `describe` in [internal/tools/tools.go](../../internal/tools/tools.go) writes the line.
 A trusted sandbox gets its own words, so that a model does not take it for a sandbox under gVisor.

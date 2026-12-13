@@ -35,6 +35,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 - A trusted sandbox starts only from an image or from a snapshot of a trusted sandbox. Each snapshot and each pool reports its `isolation`.
   After a restart without the flag, the trusted sandboxes that exist stay, and the daemon makes no new container without gVisor for them.
 - `GET /v1/info` has `allow_trusted`. `boxfork info` has a line for it, and `boxfork ls`, `boxfork snapshots` and `boxfork pools` have a column `ISOLATION`.
+- A sandbox has the field `stuck` when the daemon cannot bring it back, with the reason and what to do. An example is a trusted sandbox after a start without `--allow-trusted`.
+  `boxfork ls` gives the reason under the table, and the SDKs give it as `stuck`. The line of the sandbox in the tool kit ends with it.
 
 ### Changed
 

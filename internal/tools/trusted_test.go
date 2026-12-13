@@ -62,3 +62,36 @@ func TestAModelGetsATrustedSandboxOnlyWhereTheHostPermitsIt(t *testing.T) {
 		}
 	}
 }
+
+// After the daemon starts again without --allow-trusted, the list a model
+// reads says that the trusted sandbox cannot come back on this daemon, and
+// why: not that the next command brings it back. The other one says
+// nothing of the kind.
+func TestTheListSaysWhichSandboxCannotComeBack(t *testing.T) {
+	dir := t.TempDir()
+	before, err := apitest.NewWith(dir, apitest.Options{AllowTrusted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &kit{t: t, Kit: &tools.Kit{Manager: before.Manager}, d: before}
+	trusted := k.ok("sandbox_create", obj{"isolation": "trusted"}).Created[0]
+	plain := k.create()
+
+	d, err := apitest.NewWith(dir, apitest.Options{Engine: before.Engine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k = &kit{t: t, Kit: &tools.Kit{Manager: d.Manager}, d: d}
+	list := k.ok("sandbox_list", obj{}).Text
+	for _, line := range strings.Split(list, "\n") {
+		switch {
+		case strings.HasPrefix(line, trusted) && !strings.Contains(line, "cannot come back on this daemon: sandbox "+trusted+" is a trusted sandbox"),
+			strings.HasPrefix(line, trusted) && !strings.Contains(line, "--allow-trusted"),
+			strings.HasPrefix(line, plain) && strings.Contains(line, "cannot come back"):
+			t.Fatalf("the list:\n%s", list)
+		}
+	}
+	if !strings.Contains(list, trusted) || !strings.Contains(list, plain) {
+		t.Fatalf("the list:\n%s", list)
+	}
+}

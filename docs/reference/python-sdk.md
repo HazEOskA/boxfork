@@ -704,6 +704,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `unsaved_paths` | `Tuple[str, ...]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Tuple[Mount, ...]` | The mounted volumes: those of the request and the default volumes of the daemon. |
 | `workdir` | `str` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox, the one place besides its writable volumes where a file can be written. It changes at a reset and at a wake. `""` from a daemon of an earlier build. |
+| `stuck` | `str` | Why this daemon cannot bring the sandbox back: it refuses a wake and a reset. The text tells what to do. `""` when the daemon can bring it back, and from a daemon of an earlier build. See the field `stuck` in [the HTTP API](http-api.md#the-sandbox-object). |
 
 ## `Snapshot`
 

@@ -216,6 +216,19 @@ The folder changes at a reset and at a wake from a suspension.
 
 The list does not show the waiting sandboxes of a pool.
 
+If the daemon cannot bring a sandbox back, a line follows the table on the error output: the ID, a colon and the reason.
+The table on the standard output stays the same, for a program that reads it.
+An example is a trusted sandbox after the daemon starts without `--allow-trusted`:
+
+```sh
+$ boxfork ls
+ID                    IMAGE         STATE      ISOLATION  GPUS  EXPIRES    WORKDIR
+sbx_t2x7c4mq6va5k3zn  ubuntu:24.04  suspended  trusted    -     in 4m10s   /
+sbx_t2x7c4mq6va5k3zn: sandbox sbx_t2x7c4mq6va5k3zn is a trusted sandbox, and no new container is made for it: this daemon does not permit trusted sandboxes. ...
+```
+
+`boxfork ls --json` gives the reason in the field `stuck`.
+
 ### `boxfork kill`
 
 ```

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,5 +48,47 @@ func TestCLITrustedSandboxes(t *testing.T) {
 	pool := c.ok("pool", "--isolation", "trusted", "--size", "1")
 	if out := c.ok("pools"); !regexp.MustCompile(`(?m)^` + pool + ` +ubuntu:24.04 +trusted `).MatchString(out) {
 		t.Fatalf("pools:\n%s", out)
+	}
+}
+
+// After the daemon starts again without --allow-trusted, ls shows the
+// trusted sandbox as before, and says under the table why this daemon
+// cannot bring it back: on the error output, so that the table stays as a
+// program reads it.
+func TestCLILsSaysWhyASandboxCannotComeBack(t *testing.T) {
+	c := newCLIWith(t, apitest.Options{AllowTrusted: true})
+	trusted := c.ok("create", "--isolation", "trusted")
+	plain := c.ok("create")
+	if o := c.run("ls"); o.status != 0 || o.stderr != "" {
+		t.Fatalf("ls with the flag: %+v", o)
+	}
+
+	d, err := apitest.NewWith(c.dir, apitest.Options{Engine: c.d.Engine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(d.Server.Handler())
+	t.Cleanup(ts.Close)
+	again := &cli{t: t, d: d, dir: c.dir, env: append(slices.Clone(c.env), "BOXFORK_URL="+ts.URL)}
+	o := again.run("ls")
+	rows := strings.Split(strings.TrimSpace(o.stdout), "\n")
+	if o.status != 0 || len(rows) != 3 {
+		t.Fatalf("ls without the flag: %+v", o)
+	}
+	notes := strings.Split(strings.TrimSpace(o.stderr), "\n")
+	if len(notes) != 1 || !strings.HasPrefix(notes[0], trusted+": sandbox "+trusted+" is a trusted sandbox") || !strings.Contains(notes[0], "--allow-trusted") {
+		t.Fatalf("the notes of ls: %q", o.stderr)
+	}
+	if strings.Contains(o.stderr, plain) {
+		t.Fatalf("ls says the plain sandbox cannot come back: %q", o.stderr)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(again.ok("ls", "--json")), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, sb := range list {
+		if stuck, _ := sb["stuck"].(string); (sb["id"] == trusted) != (stuck != "") {
+			t.Fatalf("ls --json: %v", sb)
+		}
 	}
 }

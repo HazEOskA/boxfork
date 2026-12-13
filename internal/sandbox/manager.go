@@ -134,6 +134,11 @@ type Sandbox struct {
 	// ExpiresAt is when the sandbox is killed. It is absent for a sandbox with
 	// no timeout, and while a sandbox is paused: the clock stops with it.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Stuck says why this daemon gives the sandbox no new container, so
+	// that it cannot wake it or reset it, and what to do; empty when it
+	// can. It follows from how the daemon runs now (containerRefused), so
+	// it is worked out each time the sandbox is read and never stored.
+	Stuck string `json:"stuck,omitempty"`
 }
 
 // record is a sandbox plus what only the daemon needs to know.
@@ -869,6 +874,17 @@ func (m *Manager) containerRefused(rec *record) error {
 	// another one than it reports: less than it had, or more than its code
 	// may run under. It keeps the container it has, or stays suspended.
 	return &StuckError{fmt.Sprintf("sandbox %s has the %s isolation, and this daemon runs its sandboxes with the %s isolation now. It gives a sandbox no container of another isolation than the sandbox has, so the sandbox keeps the container it has, or stays suspended with its files. To reset or wake it, start the daemon with --isolation %s again; or kill it", rec.ID, rec.Isolation, m.cfg.Isolation, rec.Isolation)}
+}
+
+// view is what a client reads of a sandbox: its record, and why this
+// daemon cannot bring it back, if it cannot. The caller holds m.mu.
+func (m *Manager) view(rec *record) Sandbox {
+	out := rec.Sandbox
+	out.Stuck = ""
+	if err := m.containerRefused(rec); err != nil {
+		out.Stuck = err.Error()
+	}
+	return out
 }
 
 // levelOf is the isolation that a sandbox or a pool of that level has
@@ -1745,7 +1761,7 @@ func (m *Manager) Get(id string) (Sandbox, error) {
 	if !ok || rec.unowned() {
 		return Sandbox{}, ErrNotFound
 	}
-	return rec.Sandbox, nil
+	return m.view(rec), nil
 }
 
 // List returns every sandbox, oldest first.
@@ -1755,7 +1771,7 @@ func (m *Manager) List() []Sandbox {
 	out := make([]Sandbox, 0, len(m.boxes))
 	for _, rec := range m.boxes {
 		if !rec.unowned() {
-			out = append(out, rec.Sandbox)
+			out = append(out, m.view(rec))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1951,7 +1967,7 @@ func (m *Manager) setPaused(ctx context.Context, id string, pause bool) (Sandbox
 	}
 	rec.lastUsed = m.cfg.Now()
 	if (rec.State == StatePaused) == pause {
-		out := rec.Sandbox
+		out := m.view(rec)
 		m.mu.Unlock()
 		return out, nil
 	}
@@ -1995,7 +2011,7 @@ func (m *Manager) setPaused(ctx context.Context, id string, pause bool) (Sandbox
 	if err := m.save(); err != nil {
 		m.cfg.Log.Error("could not save sandbox state", "error", err)
 	}
-	return rec.Sandbox, nil
+	return m.view(rec), nil
 }
 
 // mark records a sandbox as paused or running. Marking it what it already is
@@ -2034,7 +2050,7 @@ func (m *Manager) SetTimeout(id string, d time.Duration) (Sandbox, error) {
 	if err := m.save(); err != nil {
 		m.cfg.Log.Error("could not save sandbox state", "error", err)
 	}
-	return rec.Sandbox, nil
+	return m.view(rec), nil
 }
 
 // engineErr translates an engine error for a sandbox. A container that has

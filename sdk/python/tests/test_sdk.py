@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound,  # noqa: E402
-                      BridgeCut, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+                      BridgeCut, Mount, Pool, Sandbox, SandboxInfo, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
@@ -812,6 +812,20 @@ class TestTrusted(Base):
             self.Pool.create(size=1, isolation="trusted")
         self.assertEqual((raised.exception.status, raised.exception.code), (403, "not_permitted"))
         self.assertEqual(self.Pool.list(), [])
+
+    def test_a_sandbox_says_why_the_daemon_cannot_bring_it_back(self):
+        # What a daemon started again without --allow-trusted says of a
+        # trusted sandbox that it made before: the sentence of the daemon,
+        # as it is.
+        stuck = ("sandbox sbx_left is a trusted sandbox, and no new container is made for it: "
+                 "this daemon does not permit trusted sandboxes.")
+        said = {"id": "sbx_left", "image": "ubuntu:24.04", "state": "suspended", "isolation": "trusted", "stuck": stuck}
+        self.assertEqual(SandboxInfo._from(said).stuck, stuck)
+        # Nothing to say: "", also from a daemon of an earlier build.
+        self.assertEqual(SandboxInfo._from({"id": "sbx_old"}).stuck, "")
+        url = TRUSTED_URL
+        self.addCleanup(self.remove_everything, url)
+        self.assertEqual(self.sandbox(isolation="trusted", url=url).info.stuck, "")
 
     def test_a_trusted_sandbox_where_the_host_permits_it(self):
         url = TRUSTED_URL

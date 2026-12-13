@@ -89,6 +89,14 @@ func printSandboxes(list []sandbox.Sandbox) {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, orDash(sb.Isolation), gpuNames(sb), expires(sb), workDir)
 		}
 	})
+	// Why the daemon cannot bring a sandbox back is a sentence, too long
+	// for a column. It follows the table on the error output, so that the
+	// table stays as a program reads it.
+	for _, sb := range list {
+		if sb.Stuck != "" {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", sb.ID, sb.Stuck)
+		}
+	}
 }
 
 // orDash is a value of a column, or "-" where there is none: a daemon of a

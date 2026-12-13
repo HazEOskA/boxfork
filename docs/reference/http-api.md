@@ -284,6 +284,7 @@ Many routes answer with a sandbox object.
 | `snapshot` | string | The snapshot from which the daemon created the sandbox. Absent for a sandbox from an image. |
 | `expires_at` | time | The time when the daemon kills the sandbox. Absent for a sandbox without a timeout and for a paused sandbox. |
 | `workdir` | string | The directory where a command starts when it names none: the working directory of the image. With the isolation `process`, it is the folder of the sandbox, which changes at a reset and at a wake. Absent from a daemon of an earlier build. |
+| `stuck` | string | Present only when this daemon cannot bring the sandbox back. The daemon then makes no new container for it, so it refuses a wake and a reset. The text tells why and what to do. Examples: a trusted sandbox after a start without `--allow-trusted`, and a sandbox of another isolation than the daemon has now. The daemon finds this value each time that you read the sandbox, and does not keep it. |
 
 ### `POST /v1/sandboxes`
 

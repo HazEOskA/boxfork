@@ -99,6 +99,10 @@ type Options struct {
 	// AllowTrusted is --allow-trusted: a request can ask for a trusted
 	// sandbox.
 	AllowTrusted bool
+	// Engine is the engine of a daemon before this one on the same
+	// folder: with it, the daemon is that daemon started again, and finds
+	// its sandboxes. Nil gives a new engine.
+	Engine *enginetest.Fake
 }
 
 // NewWith builds a daemon with those settings, keeping its state and
@@ -116,9 +120,13 @@ func NewWith(dir string, o Options) (*Daemon, error) {
 			return nil, err
 		}
 	}
-	eng := enginetest.New(Image, "python:3.12")
-	// One that keeps its data in a volume of its own, as database images do.
-	eng.SetImage("postgres:17", engine.Image{Volumes: []string{"/var/lib/postgresql/data"}, Layers: 14})
+	eng := o.Engine
+	if eng == nil {
+		eng = enginetest.New(Image, "python:3.12")
+		// One that keeps its data in a volume of its own, as database
+		// images do.
+		eng.SetImage("postgres:17", engine.Image{Volumes: []string{"/var/lib/postgresql/data"}, Layers: 14})
+	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &Daemon{Engine: eng, GPUs: alloc, Driver: driver}
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{

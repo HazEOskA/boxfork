@@ -221,6 +221,12 @@ class SandboxInfo:
     #: a file can be written, and it changes when the sandbox is reset. ""
     #: from a daemon that does not say.
     workdir: str = ""
+    #: Why this daemon cannot bring the sandbox back: it gives it no new
+    #: container, so a wake or a reset is refused. The sentence says what to
+    #: do. "" when it can. The daemon works it out each time from how it
+    #: runs now, for example a trusted sandbox after a start without
+    #: --allow-trusted.
+    stuck: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any]) -> "SandboxInfo":
@@ -236,7 +242,7 @@ class SandboxInfo:
             unsaved_paths=tuple(d.get("unsaved_paths") or ()),
             volumes=tuple(Mount(name=v["name"], path=v["path"], read_only=bool(v.get("read_only", False)))
                           for v in d.get("volumes") or ()),
-            workdir=d.get("workdir", ""))
+            workdir=d.get("workdir", ""), stuck=d.get("stuck", ""))
 
 
 def sandbox_list(d: Mapping[str, Any]) -> List[SandboxInfo]:
