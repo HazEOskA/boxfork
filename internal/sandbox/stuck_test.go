@@ -26,8 +26,12 @@ func TestASandboxSaysWhyThisDaemonCannotBringItBack(t *testing.T) {
 		}
 		return got.Stuck
 	}
-	notStored := func(t *testing.T, e *env) {
+	notStored := func(t *testing.T, e *env, id string) {
 		t.Helper()
+		// A change that the daemon writes down, after the reason was read.
+		if _, err := e.m.SetTimeout(id, 2*time.Hour); err != nil {
+			t.Fatal(err)
+		}
 		b, err := os.ReadFile(e.cfg.StatePath)
 		if err != nil {
 			t.Fatal(err)
@@ -51,7 +55,7 @@ func TestASandboxSaysWhyThisDaemonCannotBringItBack(t *testing.T) {
 		if got := stuckOf(t, e, gv.ID); got != "" {
 			t.Fatalf("the sandbox under gVisor says %q", got)
 		}
-		notStored(t, e)
+		notStored(t, e, tr.ID)
 		e.restart(t, true, nil)
 		if got := stuckOf(t, e, tr.ID); got != "" {
 			t.Fatalf("with the flag again, the trusted sandbox says %q", got)
@@ -69,7 +73,7 @@ func TestASandboxSaysWhyThisDaemonCannotBringItBack(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), stuckOf(t, e, sb.ID)) {
 			t.Fatalf("a wake answers %v", err)
 		}
-		notStored(t, e)
+		notStored(t, e, sb.ID)
 		e.restartAs(t, IsolationGVisor)
 		if got := stuckOf(t, e, sb.ID); got != "" {
 			t.Fatalf("back in its mode, the sandbox says %q", got)

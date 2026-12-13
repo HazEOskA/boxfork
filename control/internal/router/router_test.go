@@ -983,6 +983,16 @@ func TestATrustedSandboxGoesToAClusterThatPermitsIt(t *testing.T) {
 	if _, err := daemons["b"].Manager.Get(created[0].(string)); err != nil {
 		t.Fatalf("the tool's trusted sandbox is not in b: %v", err)
 	}
+	// The daemon reads the name of a field in any case, and so does the
+	// control service: "Isolation" asks for trusted as "isolation" does.
+	status, body = ctl.do(t, "POST", "/v1/sandboxes", json.RawMessage(`{"Isolation": "trusted"}`))
+	id, _ = body["id"].(string)
+	if status != http.StatusCreated || body["isolation"] != "trusted" {
+		t.Fatalf("Isolation through the control service: %d %v", status, body)
+	}
+	if _, err := daemons["b"].Manager.Get(id); err != nil {
+		t.Fatalf("the trusted sandbox of Isolation is not in b: %v", err)
+	}
 }
 
 // The control service says that trusted sandboxes are permitted only where
