@@ -226,6 +226,37 @@ func TestAHangUpForASuspendedSandboxWakesNothing(t *testing.T) {
 	}
 }
 
+// The mark of a hangup goes on the input of the helper, and the command
+// line of the exec does not carry it: that command line is part of the
+// request to the API server of Kubernetes, which its audit log keeps.
+func TestTheHangUpSendsItsMarkOnTheInput(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	var mu sync.Mutex
+	var argvs [][]string
+	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
+		mu.Lock()
+		argvs = append(argvs, spec.Argv)
+		mu.Unlock()
+		return nil
+	}
+	if err := sh.HangUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || calls[0].OnCommandLine || calls[0].Mark != SessionEnv+"="+sh.mark {
+		t.Fatalf("the hangups were %+v, want one with the mark %q on the input", calls, SessionEnv+"="+sh.mark)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, argv := range argvs {
+		if strings.Contains(strings.Join(argv, " "), sh.mark) {
+			t.Fatalf("the command line %q carries the mark", argv)
+		}
+	}
+}
+
 // A sandbox that goes while its hangup is under way is not a failure. The
 // line of shell of an older helper then runs in a sandbox that is no longer
 // there, and what the session left went with the container.
@@ -236,7 +267,7 @@ func TestAHangUpForASandboxThatGoesUnderItIsNotAFailure(t *testing.T) {
 	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	killed := false
 	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" && !killed {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" && !killed {
 			killed = true
 			if err := e.m.Kill(ctx, sb.ID); err != nil {
 				t.Errorf("killing the sandbox under the hangup: %v", err)
@@ -279,7 +310,7 @@ func TestAQuestionTheSandboxDoesNotAnswerInTimeSaysSo(t *testing.T) {
 	sb := mustCreate(t, e.m, CreateRequest{})
 	// The command starts and the helper answers nothing at all.
 	e.eng.ExecIn = func(_ string, spec engine.ExecSpec) *engine.ExecStream {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" {
 			silent := newStandIn("")
 			t.Cleanup(func() { silent.toDaemon.Close() })
 			return silent.stream
@@ -306,7 +337,7 @@ func TestAHelperThatDoesNotAnswerInTimeIsNotTakenForAnOlderOne(t *testing.T) {
 		mu.Lock()
 		execs = append(execs, strings.Join(spec.Argv, " "))
 		mu.Unlock()
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" {
 			// The helper is asked and never answers, so the deadline of the
 			// caller is what ends the hangup.
 			<-ctx.Done()
@@ -676,8 +707,11 @@ func TestAHangUpInASandboxOfAnEarlierBuildUsesAShell(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if asked != 1 {
-				t.Fatalf("the daemon asked the helper's command %d times, want 1", asked)
+			// Once with the mark on the input, and once with it on the
+			// command line, which is all that a helper of a build before 7
+			// takes.
+			if asked != 2 {
+				t.Fatalf("the daemon asked the helper's command %d times, want 2", asked)
 			}
 			if len(ran) != 1 {
 				t.Fatalf("the daemon ran %d commands the old way, want 1: %+v", len(ran), ran)
@@ -845,7 +879,7 @@ func TestAPauseBetweenTheTwoAttemptsOfAHangUpWaitsForTheResume(t *testing.T) {
 	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	paused := false
 	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
-		if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" && !paused {
+		if len(spec.Argv) >= 2 && spec.Argv[1] == "hangup" && !paused {
 			paused = true
 			if _, err := e.m.Pause(ctx, sb.ID); err != nil {
 				t.Errorf("pausing the sandbox under the hangup: %v", err)

@@ -329,7 +329,15 @@ func (m *Manager) HangUp(ctx context.Context, id, mark string) error {
 	// The helper does the work; it needs nothing of the image.
 	hctx, cancel := context.WithTimeout(ctx, hangUpWait)
 	defer cancel()
-	line, err := m.askAs(hctx, containerID, "", hangUpWait, "hangup", mark)
+	// The mark goes on the input: the command line of an exec of
+	// Kubernetes is in the audit log of its API server.
+	line, err := m.askWith(hctx, containerID, "", hangUpWait, mark+"\n", "hangup")
+	if err != nil && hctx.Err() == nil && !errors.Is(err, errAskTimedOut) {
+		// No answer line: a helper of a build before 7 takes the mark on
+		// its command line only. Such a sandbox has no session on
+		// Kubernetes, so the command line goes to no API server here.
+		line, err = m.askAs(hctx, containerID, "", hangUpWait, "hangup", mark)
+	}
 	if err != nil {
 		if hctx.Err() != nil || errors.Is(err, errAskTimedOut) {
 			// The helper did not answer in time, or the caller gave up.

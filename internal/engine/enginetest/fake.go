@@ -5,6 +5,7 @@
 package enginetest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -612,6 +613,20 @@ func (f *Fake) Execs() int { return int(f.execs.Load()) }
 func errNotRunning(id string) error { return fmt.Errorf("container %s is not running", id) }
 func errPaused(id string) error     { return fmt.Errorf("container %s is paused", id) }
 
+// hangUpAnswer records a hangup and gives the helper's answer line.
+func (f *Fake) hangUpAnswer(id, mark string, onCommandLine bool) string {
+	f.mu.Lock()
+	f.hangUps = append(f.hangUps, HangUpCall{Container: id, Mark: mark, OnCommandLine: onCommandLine})
+	answer := f.HangUpAnswer
+	f.mu.Unlock()
+	if answer != nil {
+		if line := answer(id, mark); line != "" {
+			return line
+		}
+	}
+	return fmt.Sprintf("%s %d", guest.HangUpOK, f.HangUp(id, mark))
+}
+
 // Exec runs the sandbox helper in this process, wired to pipes the way the
 // real engine wires it to an exec's stdio.
 func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
@@ -668,17 +683,22 @@ func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engi
 	// Above all these two, which would otherwise look at the processes of
 	// the machine the tests run on. This one would signal them.
 	if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
-		mark := spec.Argv[2]
-		f.mu.Lock()
-		f.hangUps = append(f.hangUps, HangUpCall{Container: id, Mark: mark})
-		answer := f.HangUpAnswer
-		f.mu.Unlock()
-		if answer != nil {
-			if line := answer(id, mark); line != "" {
-				return oneLine(line), nil
+		return oneLine(f.hangUpAnswer(id, spec.Argv[2], true)), nil
+	}
+	if len(spec.Argv) == 2 && spec.Argv[1] == "hangup" {
+		// The mark on the input, one line, as the helper reads it.
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		go func() {
+			line, _ := bufio.NewReader(inR).ReadString('\n')
+			inR.Close()
+			if mark := strings.TrimRight(line, "\n"); mark != "" {
+				io.WriteString(outW, f.hangUpAnswer(id, mark, false)+"\n")
 			}
-		}
-		return oneLine(fmt.Sprintf("%s %d", guest.HangUpOK, f.HangUp(id, mark))), nil
+			outW.Close()
+		}()
+		return &engine.ExecStream{Stdin: inW, Stdout: outR, Stderr: func() string { return "" },
+			Closer: closer(func() error { inW.Close(); outR.Close(); return nil })}, nil
 	}
 	// Above all this one, which would otherwise rewrite the resolver file
 	// of the machine the tests run on.

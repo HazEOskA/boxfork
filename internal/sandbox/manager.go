@@ -1450,11 +1450,22 @@ var errAskTimedOut = errors.New("timed out")
 // askAs runs the helper with arguments in a container, as a user ("" for
 // the image's own), and returns the one line it answers with.
 func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time.Duration, argv ...string) (string, error) {
+	return m.askWith(ctx, containerID, user, wait, "", argv...)
+}
+
+// askWith is askAs with input for the helper: what the command line of an
+// exec must not carry.
+func (m *Manager) askWith(ctx context.Context, containerID, user string, wait time.Duration, input string, argv ...string) (string, error) {
 	stream, err := m.cfg.Engine.Exec(ctx, containerID, engine.ExecSpec{Argv: append([]string{guest.Path}, argv...), User: user})
 	if err != nil {
 		return "", err
 	}
 	defer stream.Close()
+	if input != "" {
+		// Not waited for: a helper that does not read it answers all the
+		// same, and the close of the stream ends the write.
+		go io.WriteString(stream.Stdin, input)
+	}
 	type result struct {
 		line string
 		err  error

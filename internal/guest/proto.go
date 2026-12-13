@@ -11,7 +11,7 @@
 //	guest listen <port> take connections on a port until stdin ends
 //	guest bridge <port> carry one connection to a loopback port of the sandbox
 //	guest session       start a session's program with the spec on its input
-//	guest hangup <mark>  end a terminal session that a client left
+//	guest hangup        end what a session left; the mark on its input
 //
 // That keeps a sandbox controllable with networking disabled, and means an
 // idle sandbox runs nothing but a sleeping PID 1. The one exception is `guest
