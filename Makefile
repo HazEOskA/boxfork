@@ -17,7 +17,7 @@ RELEASE ?=
 SOURCE_DATE ?= $(shell TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-install test-openenv testserver docs-check clean
+.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-typescript-linux test-install test-openenv testserver docs-check clean
 
 all: build
 
@@ -138,6 +138,19 @@ test-openenv: testserver
 # A fresh clone has no node_modules: install the locked packages one time.
 test-typescript: testserver
 	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run typecheck && bun test
+
+# The same tests on Linux, in a container of Docker, with the Node of CI and
+# its Bun. Linux and macOS end a socket in different ways (issue #176), so
+# run it before you push a change to a port bridge. It is not a part of
+# "make test", which needs no container engine. The tests run on a copy in
+# the container, without the node_modules of this machine, so the files of
+# this machine stay as they are.
+test-typescript-linux:
+	GOOS=linux CGO_ENABLED=0 go build -o bin/linux/boxfork-testserver ./cmd/boxfork-testserver
+	docker run --rm --init -v "$(CURDIR):/src:ro" -e BOXFORK_TESTSERVER=/w/bin/linux/boxfork-testserver node:22 sh -ec '\
+		npm install --global --silent bun@1.3.11; mkdir /w; \
+		tar -C /src -cf - --exclude node_modules sdk docs/reference bin/linux | tar -C /w -xf -; \
+		cd /w/sdk/typescript; bun install --frozen-lockfile; bun run typecheck; bun test'
 
 # The installer against stand-ins for Docker, gVisor, the NVIDIA tools and
 # systemd, and the installer of the client against a stand-in Mac; nothing

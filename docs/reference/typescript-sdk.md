@@ -460,7 +460,7 @@ console.log(new TextDecoder().decode(Buffer.concat(pieces)));
 | `recv(size = 65536)` | `Promise<Uint8Array>` | Up to `size` bytes of what the port sent. An empty array at its end. |
 | `sendAll(data)` | `Promise<void>` | Send every byte of `data`, a `Uint8Array` or a `string`, to the port. |
 | `endInput()` | `void` | Say that nothing more follows. The program can still answer. |
-| `close()` | `Promise<void>` | End the connection. |
+| `close()` | `Promise<void>` | End the connection. It comes back when the program in the sandbox has every byte that `sendAll` took, or it throws. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). |
 | `raw` | `unknown` | The socket of the runtime under the stream: a `net.Socket` or a `tls.TLSSocket` of Node, or a socket of Bun. |
 
 `recv` gives an empty array at the end of the stream of the program in the sandbox.
@@ -469,12 +469,39 @@ A bridge that did not end on its own throws `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
 
 `sendAll` after `endInput()` throws `BoxforkError`: the write side is gone, and the bytes reach nothing.
-`close()` sends what `sendAll` took before it closes the connection. It waits a maximum of 2 seconds for that.
 
 A port that nothing listens on throws `APIError` with the code `port_closed`.
 The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
 A port number that is not a whole number from 1 to 65535 throws `BoxforkError` before any request.
 A sandbox of a build before this route throws `APIError` with the code `helper_too_old`.
+
+### What `close()` of a bridge does
+
+`close()` comes back when every byte that `sendAll` took is with the program in the sandbox, or it throws an error.
+
+1. It ends the input after the last byte, as `endInput()` does.
+2. It reads what the port sends and drops it.
+3. It waits a maximum of 2 seconds for the program in the sandbox to close its side. Then it closes the connection.
+
+| What occurs | What `close()` does |
+|---|---|
+| The program closes its side. | It comes back. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It throws `BridgeCut`, because bytes on their way can be lost. If `recv` threw that `BridgeCut` before, `close()` does not throw it again. |
+| The program does not close its side in 2 seconds. | It throws `BoxforkError`, because it is not known that the bytes arrived. |
+| `sendAll` sent no byte. | It closes the connection at once. No byte can be lost. |
+
+The reason is Linux.
+On Linux, a close of a socket with unread bytes of the port is a reset.
+A reset drops the bytes that the system did not send yet.
+After `sendAll` comes back, the system of the client can hold 4 MiB or more.
+
+The daemon reads the reset as a client that went away.
+The program in the sandbox then reads an ordinary end of an input that is not whole.
+A kill of the sandbox right after a `close()` that did not wait also cuts those bytes.
+Issue [#176](https://github.com/mvplab-ai/boxfork/issues/176) gives the measurements.
+
+To know that the program has every byte, with no limit of time, call `endInput()` and read the answer to its end with `recv`.
+Under Bun over an HTTPS daemon, `close()` cannot know. See the next section.
 
 ### The end of an input over HTTPS
 
@@ -483,6 +510,10 @@ Bun cannot do this: a shutdown of the write side of a TLS socket of Bun loses th
 So under Bun over an HTTPS daemon:
 
 - `PortStream.endInput()` throws `BoxforkError`, and the bridge stays as it was. The message says what to use instead.
+- `PortStream.close()` throws `BoxforkError` after a `sendAll`, unless the program in the sandbox closed its side before `close()` began.
+  Its end of the input is a close of Bun, which drops the bytes on their way when the program sends while it reads.
+  And nothing tells that close from the program's own.
+  It closes the connection all the same. Read the answer to its end before `close()`, so that the program closes its side first.
 - `PortForward` does not pass the end of the input of a local client on.
   It stops reading that local client and keeps the bridge open.
   The bytes that arrived are all out, and the answer of the port still reaches the local client.
@@ -974,7 +1005,11 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
 - The GPU options ran only against stand-ins, not against a real GPU.
-- The tests of the port bridge ran on macOS with Node 26 and Bun 1.3. Other versions of Node and Bun are not proven.
+- The tests of the port bridge ran on macOS with Node 26 and Bun 1.3.11.
+  They also ran on Linux on arm64 in a container with Node 22.23.5 and Bun 1.3.11.
+  CI runs them on Linux on x86_64. Other versions of Node and Bun are not proven.
+- Under Bun over HTTPS, `close()` throws after a `sendAll` when the program did not close its side first, also when every byte arrived.
+  Bun gives no way to tell the two apart, so this is a limit and not a defect that a later version corrects.
 - The rule that a request that changes something goes one time is measured on macOS with Bun 1.3.11 and Node 26.14.0.
   It uses the option `keepalive: false` of `fetch`. Bun reads that option as "no kept connection", and Node reads it as the default. Another version of a runtime can read it differently.
 - No test ends a daemon with `SIGKILL` under an open bridge. Over HTTPS, the TLS stream then ends without the goodbye of TLS.
