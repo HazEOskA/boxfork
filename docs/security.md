@@ -297,9 +297,12 @@ The cost is that each such sandbox keeps its exposure to the kernel of the host 
 - **A volume carries files across the levels.** A trusted sandbox can mount a volume that a sandbox under gVisor wrote.
   The daemon keeps no record of which sandbox wrote a file in a volume. Do not run a program from such a volume in a trusted sandbox.
 - **The name server of Docker answers a direct question.** Docker keeps its own name server at `127.0.0.11` in the network of each container on the network `boxfork`.
-  A program in a trusted sandbox that asks that address directly gets the address of another sandbox for its name `boxfork-<ID>`.
-  A run on Docker 29.10.2 showed this, and under gVisor that address did not answer.
-  The daemon cannot close that address, because it sets no firewall rule in the network of a container. The rules of the network still stop a connection to the other sandbox.
+  The daemon cannot close that address, because it sets no firewall rule in the network of a container.
+  A run on Docker 29.10.2 showed these answers to a trusted sandbox. Under gVisor, that address did not answer.
+  - A question for the name `boxfork-<ID>` gives the address of that sandbox.
+  - A reverse question (`PTR`) for an address gives the name of the sandbox at that address. Thus a program can get the IDs and addresses of all sandboxes on the network.
+  - The program gets no file of another sandbox. The rules of the network still stop a connection to the other sandbox.
+  - An ID opens nothing without the API key. Each call of the API needs the key, also a call with the ID of a sandbox.
 - **One permission for the whole daemon.** No API key, client or model has a permission of its own.
 - **Kubernetes.** The API service on Kubernetes has no trusted level. It answers a request for one with 501 `unsupported`.
 - **A daemon with `--isolation container`.** Each sandbox there shares the host kernel already. The daemon accepts `--allow-trusted` there, and a trusted sandbox differs from the others in its capabilities: it has none.
