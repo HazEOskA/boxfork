@@ -7,7 +7,7 @@
  * or knows about one.
  */
 import { BoxforkError, APIError, NotFound } from "./errors.js";
-import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
+import { Connection, type ConnectionOptions, sandboxPath, trimSlashes } from "./http.js";
 
 /** The shapes tool definitions can be handed over in. */
 export type ToolFormat = "openai" | "openai-responses" | "anthropic" | "gemini" | "raw";
@@ -422,7 +422,7 @@ export class Toolkit {
    * left alone: they are usually output or examples.
    */
   async runCodeBlocks(text: string, options: { timeout?: number; workdir?: string } = {}): Promise<string | undefined> {
-    const workdir = (options.workdir ?? "/tmp").replace(/\/+$/, "");
+    const workdir = trimSlashes(options.workdir ?? "/tmp");
     const outputs: string[] = [];
     let n = 0;
     for (const match of text.matchAll(FENCE)) {
