@@ -55,6 +55,16 @@ share it, a fork's copies included. `Volume.list()` shows which sandboxes have
 each one mounted, and `volume.delete()` is refused while any does. What is on
 a volume is not in a snapshot.
 
+`Sandbox.create({ isolation: "trusted" })` starts a trusted sandbox: a plain
+container without gVisor, for your own code that does not run under gVisor.
+The code in it uses the kernel of the host directly, and a defect in that
+kernel lets the code get control of the machine. The daemon refuses one with an
+`APIError` whose code is `not_permitted` (status 403) unless the administrator
+started it with `--allow-trusted`; `(await hostInfo()).allow_trusted` says
+whether it did. `(await sbx.info()).isolation` and `snapshot.isolation` say the
+isolation of each. A copy of a trusted sandbox is trusted too;
+`sbx.fork(1, { isolation: "gvisor" })` makes copies under gVisor.
+
 `run`'s `stdin` takes a string or a `Uint8Array`. With `onStdout` or
 `onStderr` the callbacks get all the output, and the result keeps the first
 4 MiB of each stream and sets `truncated` if there was more. `sbx.files` also

@@ -48,6 +48,7 @@ export interface SandboxInfo {
   id: string;
   image: string;
   state: string;
+  /** "gvisor", "container" or "process": the host's own isolation; or "trusted": a plain container without gVisor. */
   isolation: string;
   cpus: number;
   memoryMb: number;
@@ -129,7 +130,7 @@ interface RawSandbox {
 }
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
-interface RawSnapshot { id: string; sandbox_id?: string; image?: string; metadata?: Record<string, string>; created_at: string; excluded_paths?: string[] }
+interface RawSnapshot { id: string; sandbox_id?: string; image?: string; metadata?: Record<string, string>; created_at: string; excluded_paths?: string[]; isolation?: string }
 interface RawResult { stdout: string; stderr: string; exit_code: number; signal?: string; timed_out?: boolean; truncated?: boolean; error?: string }
 interface RawEvent { type: string; data?: string; exit_code?: number; signal?: string; timed_out?: boolean; error?: string; message?: string; code?: string }
 
@@ -410,10 +411,16 @@ export class Snapshot {
    * what its image keeps in volumes of its own.
    */
   readonly excludedPaths: string[];
+  /**
+   * The isolation of the sandbox it was taken of, such as "gvisor" or "trusted"; "" from a daemon
+   * that does not say. Only a snapshot of a trusted sandbox can start a trusted one.
+   */
+  readonly isolation: string;
 
   /** @internal */
   constructor(d: RawSnapshot, private readonly connection: Connection) {
     this.excludedPaths = d.excluded_paths ?? [];
+    this.isolation = d.isolation ?? "";
     this.id = d.id;
     this.sandboxId = d.sandbox_id ?? "";
     this.image = d.image ?? "";
@@ -497,6 +504,15 @@ export interface CreateOptions extends ConnectionOptions {
   image?: string;
   /** A snapshot, or its id, to start from instead of an image. */
   snapshot?: string | Snapshot;
+  /**
+   * Left out, the host's own isolation: gVisor on a host that has it. "trusted" starts a plain
+   * container without gVisor instead, for your own code only: the code in it talks to the kernel of
+   * the host directly, and a defect in that kernel lets it take over the machine. The host refuses it
+   * with an APIError whose code is "not_permitted" (status 403) unless its daemon was started with
+   * --allow-trusted. A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox.
+   * "gvisor" asks for gVisor, and a host without it refuses that.
+   */
+  isolation?: string;
   /** Whole GPUs to attach. Throws GPUUnavailable if they are not free. */
   gpu?: number;
   cpus?: number;
@@ -536,6 +552,12 @@ export interface ForkOptions {
   /** Lifetime of each copy in seconds. */
   timeout?: number;
   metadata?: Record<string, string>;
+  /**
+   * Left out, the isolation of the original: a copy of a trusted sandbox is trusted, and the host
+   * refuses it as for `Sandbox.create`. "gvisor" makes copies under gVisor, also of a trusted
+   * sandbox. A copy of a sandbox under gVisor cannot be "trusted".
+   */
+  isolation?: string;
 }
 
 /**
@@ -570,6 +592,8 @@ export class Sandbox {
     const body: Record<string, unknown> = {};
     if (options.image) body.image = options.image;
     if (options.snapshot) body.snapshot = typeof options.snapshot === "string" ? options.snapshot : options.snapshot.id;
+    // Sent only when given: a daemon of a build before levels refuses a field it does not know.
+    if (options.isolation) body.isolation = options.isolation;
     if (options.gpu) body.gpu = options.gpu;
     if (options.cpus) body.cpus = options.cpus;
     if (options.memoryMb) body.memory_mb = options.memoryMb;
@@ -629,6 +653,7 @@ export class Sandbox {
     if (options.gpu !== undefined) body.gpu = options.gpu;
     if (options.timeout !== undefined) body.timeout_seconds = options.timeout;
     if (options.metadata) body.metadata = options.metadata;
+    if (options.isolation) body.isolation = options.isolation;
     const d = await this.connection.call<{ sandboxes: RawSandbox[] }>("POST", sandboxPath(this.id, "/fork"), undefined, body);
     return d.sandboxes.map((s) => new Sandbox(infoOf(s), this.connection));
   }
@@ -700,6 +725,11 @@ export interface HostInfo {
   engine_version: string;
   gpus: number;
   sandboxes: number;
+  /**
+   * Whether a request can ask for a trusted sandbox, a plain container without gVisor: the daemon was
+   * started with --allow-trusted. False from a daemon that does not say.
+   */
+  allow_trusted: boolean;
   /** The name servers a new sandbox gets where the engine names none it can reach. */
   name_servers?: string[];
   /**
@@ -727,5 +757,6 @@ export interface KernelInfo {
 }
 
 export async function hostInfo(options: ConnectionOptions = {}): Promise<HostInfo> {
-  return new Connection(options).call<HostInfo>("GET", "/v1/info");
+  const d = await new Connection(options).call<HostInfo>("GET", "/v1/info");
+  return { ...d, allow_trusted: d.allow_trusted ?? false };
 }

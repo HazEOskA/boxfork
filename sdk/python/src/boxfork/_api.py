@@ -191,6 +191,8 @@ class SandboxInfo:
     id: str
     image: str
     state: str
+    #: "gvisor", "container" or "process": the host's own isolation; or
+    #: "trusted": a plain container without gVisor.
     isolation: str
     cpus: float
     memory_mb: int
@@ -289,12 +291,16 @@ class SnapshotFields:
     #: Directories of the sandbox that are not in the snapshot: where it had
     #: volumes mounted, and what its image keeps in volumes of its own.
     excluded_paths: Tuple[str, ...] = ()
+    #: The isolation of the sandbox it was taken of, such as "gvisor" or
+    #: "trusted"; "" from a daemon that does not say. Only a snapshot of a
+    #: trusted sandbox can start a trusted one.
+    isolation: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any], conn: Any):
         return cls(id=d["id"], sandbox_id=d.get("sandbox_id", ""), image=d.get("image", ""),
                    metadata=dict(d.get("metadata") or {}), created_at=_time(d.get("created_at")), _conn=conn,
-                   excluded_paths=tuple(d.get("excluded_paths") or ()))
+                   excluded_paths=tuple(d.get("excluded_paths") or ()), isolation=d.get("isolation", ""))
 
 
 @dataclass(frozen=True)
@@ -339,13 +345,16 @@ class PoolFields:
     #: last one could. The host tries again every half minute.
     last_error: str
     _conn: Any = field(repr=False, compare=False)
+    #: The isolation of its sandboxes: the host's own, or "trusted"; "" from
+    #: a daemon that does not say.
+    isolation: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any], conn: Any):
         return cls(id=d["id"], image=d.get("image", ""), snapshot=d.get("snapshot", ""), size=d.get("size", 0),
                    cpus=d.get("cpus", 0), memory_mb=d.get("memory_mb", 0), network=d.get("network", False),
                    created_at=_time(d.get("created_at")), ready=d.get("ready", 0),
-                   last_error=d.get("last_error", ""), _conn=conn)
+                   last_error=d.get("last_error", ""), _conn=conn, isolation=d.get("isolation", ""))
 
 
 # ---- requests ----
@@ -354,13 +363,17 @@ def _snapshot_id(snapshot: Any) -> str:
     return snapshot.id if isinstance(snapshot, SnapshotFields) else snapshot
 
 
-def create_sandbox(*, image=None, snapshot=None, gpu=0, cpus=None, memory_mb=None, timeout=None, env=None,
-                   metadata=None, network=True, suspend_after=None, volumes=None, placement=None) -> Request:
+def create_sandbox(*, image=None, snapshot=None, isolation=None, gpu=0, cpus=None, memory_mb=None, timeout=None,
+                   env=None, metadata=None, network=True, suspend_after=None, volumes=None,
+                   placement=None) -> Request:
     body: Dict[str, Any] = {}
     if image:
         body["image"] = image
     if snapshot:
         body["snapshot"] = _snapshot_id(snapshot)
+    # Sent only when given: a daemon of a build before levels refuses a field it does not know.
+    if isolation:
+        body["isolation"] = isolation
     if gpu:
         body["gpu"] = int(gpu)
     if cpus:
@@ -396,12 +409,19 @@ GPUS = Request("GET", "/v1/gpus")
 INFO = Request("GET", "/v1/info")
 
 
+def host_info(d: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer to :data:`INFO`, with ``allow_trusted`` False where a
+    daemon of a build before trusted sandboxes leaves it out."""
+    d.setdefault("allow_trusted", False)
+    return d
+
+
 def snapshot(sandbox_id: str, metadata: Optional[Mapping[str, str]]) -> Request:
     return Request("POST", sandbox_path(sandbox_id, "/snapshot"), json_body={"metadata": dict(metadata)} if metadata else {})
 
 
 def fork(sandbox_id: str, count: int, gpu: Optional[int], timeout: Optional[float],
-         metadata: Optional[Mapping[str, str]]) -> Request:
+         metadata: Optional[Mapping[str, str]], isolation: Optional[str]) -> Request:
     body: Dict[str, Any] = {"count": count}
     if gpu is not None:
         body["gpu"] = int(gpu)
@@ -409,6 +429,8 @@ def fork(sandbox_id: str, count: int, gpu: Optional[int], timeout: Optional[floa
         body["timeout_seconds"] = timeout
     if metadata:
         body["metadata"] = dict(metadata)
+    if isolation:
+        body["isolation"] = isolation
     return Request("POST", sandbox_path(sandbox_id, "/fork"), json_body=body)
 
 
@@ -462,13 +484,15 @@ def delete_volume(name: str) -> Request:
     return Request("DELETE", "/v1/volumes/" + _quote(name))
 
 
-def create_pool(*, image=None, size, snapshot=None, cpus=None, memory_mb=None, network=True,
+def create_pool(*, image=None, size, snapshot=None, isolation=None, cpus=None, memory_mb=None, network=True,
                 placement=None) -> Request:
     body: Dict[str, Any] = {"size": int(size)}
     if image:
         body["image"] = image
     if snapshot:
         body["snapshot"] = _snapshot_id(snapshot)
+    if isolation:
+        body["isolation"] = isolation
     if cpus:
         body["cpus"] = cpus
     if memory_mb:

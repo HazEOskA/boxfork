@@ -57,6 +57,18 @@ The daemon refuses `volume.delete()` while a sandbox mounts the volume.
 
 A snapshot does not contain the data of a volume.
 
+`Sandbox.create(isolation="trusted")` starts a trusted sandbox: a plain container without gVisor.
+Use it only for your own code that does not run under gVisor.
+The code in a trusted sandbox uses the kernel of the host directly.
+A defect in that kernel lets the code get control of the machine.
+
+The daemon refuses a trusted sandbox with an `APIError` with the code `not_permitted` (status 403).
+To permit trusted sandboxes, the administrator starts the daemon with `--allow-trusted`.
+`host_info()["allow_trusted"]` tells you if the daemon permits them.
+`sbx.info.isolation`, `snapshot.isolation` and `pool.isolation` tell the isolation of each.
+A copy of a trusted sandbox is also trusted.
+`sbx.fork(isolation="gvisor")` makes copies under gVisor.
+
 `run(stdin=...)` accepts text or bytes.
 With `on_stdout` or `on_stderr`, the callbacks get all the output.
 The result keeps the first 4 MiB of each stream and sets `truncated` if there was more output.
