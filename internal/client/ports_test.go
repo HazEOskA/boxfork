@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"testing"
 	"time"
 
+	"boxfork/internal/apitest"
 	"boxfork/internal/client"
 )
 
@@ -152,13 +154,9 @@ func TestABridgeThatTheSandboxEndedIsAnErrorAndNotIoEOF(t *testing.T) {
 // The system gives the reset of a connection to the first call after it.
 // Here a goroutine writes while the sandbox is killed, so its Write takes
 // the reset, and the Read after it gets the end of the stream: on Linux,
-// without the state of the connection, that read as a whole answer.
+// without the state of the connection, that read as a whole answer, over
+// HTTP and over HTTPS. Each round must be a cut.
 func TestACutThatAWriteTakesIsStillACut(t *testing.T) {
-	c, _ := start(t, 0)
-	sb, err := c.Create(ctx, client.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	held := make(chan struct{})
 	t.Cleanup(func() { close(held) })
 	port := servePort(t, func(conn net.Conn) {
@@ -167,40 +165,68 @@ func TestACutThatAWriteTakesIsStillACut(t *testing.T) {
 		<-held
 		conn.Close()
 	})
-	b, err := c.Bridge(ctx, sb.ID, port)
+	plain, _ := start(t, 0)
+	for _, c := range []*client.Client{plain, startTLS(t)} {
+		for round := 1; round <= 3; round++ {
+			sb, err := c.Create(ctx, client.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := c.Bridge(ctx, sb.ID, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(b, make([]byte, 2)); err != nil {
+				t.Fatal(err)
+			}
+			wrote := make(chan error, 1)
+			go func() {
+				chunk := make([]byte, 64<<10)
+				for {
+					if _, err := b.Write(chunk); err != nil {
+						wrote <- err
+						return
+					}
+				}
+			}()
+			time.Sleep(200 * time.Millisecond)
+			if err := c.Kill(ctx, sb.ID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-wrote:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the writes did not end with the kill")
+			}
+			rerr := within(t, "the end of the bridge", func() error {
+				_, err := io.ReadAll(b)
+				return err
+			})
+			b.Close()
+			if !errors.Is(rerr, client.ErrBridgeCut) {
+				t.Fatalf("%s, round %d: after a kill under writes the bridge ended with %v, want an error that wraps ErrBridgeCut", c.URL, round, rerr)
+			}
+		}
+	}
+}
+
+// startTLS is start with a daemon that serves HTTPS, and a client that
+// trusts its certificate.
+func startTLS(t *testing.T) *client.Client {
+	t.Helper()
+	d, err := apitest.New(t.TempDir(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Close()
-	if _, err := io.ReadFull(b, make([]byte, 2)); err != nil {
+	ts := httptest.NewTLSServer(d.Server.Handler())
+	t.Cleanup(ts.Close)
+	t.Cleanup(d.Close)
+	c, err := client.New(ts.URL, apitest.Key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	wrote := make(chan error, 1)
-	go func() {
-		chunk := make([]byte, 64<<10)
-		for {
-			if _, err := b.Write(chunk); err != nil {
-				wrote <- err
-				return
-			}
-		}
-	}()
-	time.Sleep(200 * time.Millisecond)
-	if err := c.Kill(ctx, sb.ID); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-wrote:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the writes did not end with the kill")
-	}
-	rerr := within(t, "the end of the bridge", func() error {
-		_, err := io.ReadAll(b)
-		return err
-	})
-	if !errors.Is(rerr, client.ErrBridgeCut) {
-		t.Fatalf("after a kill under writes the bridge ended with %v, want an error that wraps ErrBridgeCut", rerr)
-	}
+	c.HTTP = ts.Client()
+	return c
 }
 
 // A program in the sandbox that closes its side is the one end that is

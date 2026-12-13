@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strconv"
 	"strings"
@@ -462,6 +463,61 @@ func TestAResetThatAWriteTakesFirstIsStillACut(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n, err := b.end(t); err == nil || !isReset(err) {
 		t.Fatalf("after %d bytes the client read %v, want a reset", n, err)
+	}
+}
+
+// The client's own write can take the reset that the control service passes
+// on for a kill, and the read after it then gets an end of the stream. The
+// Go client must read a cut all the same, over HTTP and over HTTPS: on
+// Linux, without the state of the connection, it read a whole answer.
+func TestACutThatTheClientsWriteTakesIsACutThroughTheControlService(t *testing.T) {
+	ctl, _, _ := two(t, options{})
+	secure := httptest.NewUnstartedServer(ctl.rt.Handler())
+	secure.StartTLS()
+	t.Cleanup(secure.Close)
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(c net.Conn) {
+		c.Write([]byte("hi"))
+		go io.Copy(io.Discard, c)
+		<-held
+		c.Close()
+	})
+	for _, c := range []*client.Client{ctl.api, {URL: secure.URL, Key: controlKey, HTTP: secure.Client()}} {
+		for round := 1; round <= 3; round++ {
+			id := ctl.create(t, map[string]any{})
+			b, err := c.Bridge(bg, id, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(b, make([]byte, 2)); err != nil {
+				t.Fatal(err)
+			}
+			wrote := make(chan error, 1)
+			go func() {
+				chunk := make([]byte, 64<<10)
+				for {
+					if _, err := b.Write(chunk); err != nil {
+						wrote <- err
+						return
+					}
+				}
+			}()
+			time.Sleep(200 * time.Millisecond)
+			if status, body := ctl.do(t, "DELETE", "/v1/sandboxes/"+id, nil); status != http.StatusNoContent {
+				t.Fatalf("kill: %d %v", status, body)
+			}
+			select {
+			case <-wrote:
+			case <-time.After(wait):
+				t.Fatal("the writes did not end with the kill")
+			}
+			_, err = io.Copy(io.Discard, b)
+			b.Close()
+			if !errors.Is(err, client.ErrBridgeCut) {
+				t.Fatalf("%s, round %d: after a kill under writes the Go client read %v, want ErrBridgeCut", c.URL, round, err)
+			}
+		}
 	}
 }
 

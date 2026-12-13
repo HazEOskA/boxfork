@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"boxfork/internal/tcpstate"
 )
 
 // The spec of a port names the port of the sandbox, and the local address
@@ -423,6 +426,125 @@ func TestPortForwardPassesOnABridgeThatTheSandboxEnded(t *testing.T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t.Fatalf("the command said nothing about the bridge that the sandbox ended: %q", r.errs.String())
+}
+
+// relay carries TCP connections to the daemon of a test, and resets the
+// connections of its clients on demand, as a network that breaks does.
+type relay struct {
+	addr    string
+	mu      sync.Mutex
+	clients []*net.TCPConn
+}
+
+func startRelay(t *testing.T, to string) *relay {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	r := &relay{addr: ln.Addr().String()}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", to)
+			if err != nil {
+				c.Close()
+				continue
+			}
+			r.mu.Lock()
+			r.clients = append(r.clients, c.(*net.TCPConn))
+			r.mu.Unlock()
+			go func() { io.Copy(up, c); up.Close() }()
+			go func() { io.Copy(c, up); c.Close() }()
+		}
+	}()
+	return r
+}
+
+// reset resets the connection of each client, whatever waits on it.
+func (r *relay) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.clients {
+		c.SetLinger(0)
+		c.Close()
+	}
+	r.clients = nil
+}
+
+// The command's own write to the bridge can take the reset of a cut, and its
+// read of the bridge then gets an end of the stream. The program sends 8 MiB
+// and reads nothing, and the local client sends and reads nothing: so every way
+// fills up, and the command waits in a write to the bridge and in a write to
+// the local client. A relay then resets the bridge. On Linux, without the
+// state of the connection, the local client read a whole answer. Each round
+// must end it with a reset.
+func TestPortForwardResetsItsClientForACutThatItsWriteTakes(t *testing.T) {
+	c := newCLI(t)
+	// 8 MiB, more than the buffers of a local connection hold, and then
+	// nothing: the engine of the test keeps what the helper writes in
+	// memory, so a program that sent without end would fill it.
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(conn net.Conn) {
+		conn.Write(make([]byte, 8<<20))
+		<-held
+		conn.Close()
+	})
+	daemon := ""
+	for _, kv := range c.env {
+		if v, ok := strings.CutPrefix(kv, "BOXFORK_URL=http://"); ok {
+			daemon = v
+		}
+	}
+	for round := 1; round <= 3; round++ {
+		id := c.ok("create", "--timeout", "10m")
+		rl := startRelay(t, daemon)
+		via := *c
+		via.env = append([]string{}, c.env...)
+		for i, kv := range via.env {
+			if strings.HasPrefix(kv, "BOXFORK_URL=") {
+				via.env[i] = "BOXFORK_URL=http://" + rl.addr
+			}
+		}
+		r := via.start("port-forward", id, strconv.Itoa(port))
+		addr := awaitAddress(t, r)
+		conn, err := net.DialTimeout("tcp", addr, commandWait)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			piece := make([]byte, 64<<10)
+			for {
+				if _, err := conn.Write(piece); err != nil {
+					return
+				}
+			}
+		}()
+		time.Sleep(500 * time.Millisecond)
+		rl.reset()
+		// The reset reaches the command's write while it waits.
+		time.Sleep(300 * time.Millisecond)
+		conn.SetReadDeadline(time.Now().Add(commandWait))
+		var rerr error
+		for rerr == nil {
+			_, rerr = conn.Read(make([]byte, 64<<10))
+		}
+		// The writer of this local client can take the reset of the command
+		// in the same way: the state of its connection says it.
+		if errors.Is(rerr, io.EOF) && tcpstate.Reset(conn.(*net.TCPConn)) {
+			rerr = syscall.ECONNRESET
+		}
+		conn.Close()
+		if !errors.Is(rerr, syscall.ECONNRESET) {
+			t.Fatalf("round %d: the local connection ended with %v, want a reset", round, rerr)
+		}
+		c.ok("kill", id)
+	}
 }
 
 // A local port that is taken is a failure of the command, with the reason.
