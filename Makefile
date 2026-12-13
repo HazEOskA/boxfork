@@ -36,22 +36,30 @@ build: guest
 control: guest
 	cd control && go build -trimpath -ldflags "-X main.version=$(VERSION)" -o ../bin/boxfork-control ./cmd/boxfork-control
 
-# What a release holds: the daemon for Linux on both chip types, each as an
-# archive with its checksum beside it, the installer, and the script a cloud
-# machine runs at its first boot. scripts/install.sh takes any of the
-# archives with --from; published at an https address, the folder is what
-# the first-boot script installs from.
+# The systems and chip types of a release, each built as one archive
+# boxfork-<system>-<chip>.tar.gz. The program for macOS is the client: the
+# CLI and "boxfork mcp". It holds the helpers too, because "boxfork serve"
+# on a Mac runs sandboxes as plain containers, for development.
+DIST_TARGETS := linux-amd64 linux-arm64 darwin-amd64 darwin-arm64
+
+# What a release holds: the program for Linux and for macOS on both chip
+# types, each as an archive with its checksum beside it, the installer of
+# the daemon for Linux, the installer of the client for macOS, and the
+# script a cloud machine runs at its first boot. scripts/install.sh takes any
+# of the Linux archives with --from; published at an https address, the
+# folder is what the first-boot script installs from.
 dist: guest
-	rm -rf dist && mkdir -p dist/amd64 dist/arm64
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/amd64/boxfork ./cmd/boxfork
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/arm64/boxfork ./cmd/boxfork
-	cp LICENSE dist/amd64/ && cp LICENSE dist/arm64/
+	rm -rf dist && mkdir -p $(addprefix dist/,$(DIST_TARGETS))
+	for t in $(DIST_TARGETS); do \
+		CGO_ENABLED=0 GOOS=$${t%-*} GOARCH=$${t#*-} go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/$$t/boxfork ./cmd/boxfork || exit 1; \
+		cp LICENSE dist/$$t/ || exit 1; \
+	done
 	# Fixed modes and times, the files in a fixed order, and no time in the
 	# gzip header (gzip -n): the same commit gives the same archive.
-	chmod 755 dist/amd64/boxfork dist/arm64/boxfork && chmod 644 dist/amd64/LICENSE dist/arm64/LICENSE
-	if [ -n "$(SOURCE_DATE)" ]; then touch -d "$(SOURCE_DATE)" dist/amd64/boxfork dist/amd64/LICENSE dist/arm64/boxfork dist/arm64/LICENSE; fi
-	for a in amd64 arm64; do \
-		tar $(TAR_PLAIN) -cf dist/boxfork-linux-$$a.tar -C dist/$$a boxfork LICENSE && gzip -n dist/boxfork-linux-$$a.tar || exit 1; \
+	for t in $(DIST_TARGETS); do \
+		chmod 755 dist/$$t/boxfork && chmod 644 dist/$$t/LICENSE || exit 1; \
+		if [ -n "$(SOURCE_DATE)" ]; then touch -d "$(SOURCE_DATE)" dist/$$t/boxfork dist/$$t/LICENSE || exit 1; fi; \
+		tar $(TAR_PLAIN) -cf dist/boxfork-$$t.tar -C dist/$$t boxfork LICENSE && gzip -n dist/boxfork-$$t.tar || exit 1; \
 	done
 	cp scripts/install.sh LICENSE dist/
 	# Given a release address, the installer of the release takes the archive
@@ -60,7 +68,22 @@ dist: guest
 		awk -v rel="$(RELEASE)" '/^RELEASE_URL=/ { print "RELEASE_URL=\"$${BOXFORK_RELEASE_URL:-" rel "}\""; next } { print }' scripts/install.sh > dist/install.sh; \
 		grep -qxF 'RELEASE_URL="$${BOXFORK_RELEASE_URL:-$(RELEASE)}"' dist/install.sh; \
 	fi
-	cd dist && for f in boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh; do \
+	cd dist && for t in $(DIST_TARGETS); do \
+		if command -v sha256sum >/dev/null 2>&1; then sha256sum boxfork-$$t.tar.gz; else shasum -a 256 boxfork-$$t.tar.gz; fi > boxfork-$$t.tar.gz.sha256 || exit 1; \
+	done
+	# The installer of the client carries the checksums of the two archives
+	# for macOS, and the release address when one is given: it installs the
+	# archives of its own release or nothing.
+	awk -v a="$$(cut -d' ' -f1 dist/boxfork-darwin-amd64.tar.gz.sha256)" \
+	    -v r="$$(cut -d' ' -f1 dist/boxfork-darwin-arm64.tar.gz.sha256)" \
+	    -v rel="$(RELEASE)" ' \
+		/^RELEASE_URL=/ && rel != "" { print "RELEASE_URL=\"$${BOXFORK_RELEASE_URL:-" rel "}\""; next } \
+		/^SHA256_AMD64=/ { print "SHA256_AMD64=\"" a "\""; next } \
+		/^SHA256_ARM64=/ { print "SHA256_ARM64=\"" r "\""; next } \
+		{ print }' scripts/install-client.sh > dist/install-client.sh
+	grep -c '^SHA256_A[A-Z0-9]*="[0-9a-f]\{64\}"$$' dist/install-client.sh | grep -qx 2
+	if [ -n "$(RELEASE)" ]; then grep -qxF 'RELEASE_URL="$${BOXFORK_RELEASE_URL:-$(RELEASE)}"' dist/install-client.sh; fi
+	cd dist && for f in install.sh install-client.sh; do \
 		if command -v sha256sum >/dev/null 2>&1; then sha256sum $$f; else shasum -a 256 $$f; fi > $$f.sha256; \
 	done
 	# The first-boot script of a release carries the checksums of that
@@ -80,7 +103,7 @@ dist: guest
 	# No checksum file for the first-boot script: it is pasted into a cloud's
 	# console, often after its release address was filled in by hand, and a
 	# checksum of the file as built would then be of another file.
-	rm -rf dist/amd64 dist/arm64
+	rm -rf $(addprefix dist/,$(DIST_TARGETS))
 	ls -l dist
 
 test: test-go test-control test-operator test-python test-typescript test-install
@@ -117,11 +140,13 @@ test-typescript: testserver
 	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run typecheck && bun test
 
 # The installer against stand-ins for Docker, gVisor, the NVIDIA tools and
-# systemd; nothing is installed. Run under dash as well where there is one,
-# because the installer has to work in a plain POSIX shell.
+# systemd, and the installer of the client against a stand-in Mac; nothing
+# is installed. Run under dash as well where there is one, because the
+# installers have to work in a plain POSIX shell.
 test-install:
 	sh scripts/install_test.sh
-	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh; fi
+	sh scripts/install_client_test.sh
+	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh && TEST_SH=dash sh scripts/install_client_test.sh; fi
 
 # The mechanical writing rules of docs/STYLE.md for every page of the
 # documentation, and the links between the pages.

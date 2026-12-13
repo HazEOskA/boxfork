@@ -114,6 +114,14 @@ jobs:
             echo "curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sudo sh"
             echo '```'
             echo
+            echo "## The client on a Mac"
+            echo
+            echo "The CLI and the MCP server \`boxfork mcp\`, for a Mac with an Apple chip or an Intel chip. It puts \`boxfork\` in \`~/.local/bin\`, without sudo, and it installs no daemon:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$REPO/releases/download/$TAG/install-client.sh | sh"
+            echo '```'
+            echo
             echo "## Python packages"
             echo
             echo '```sh'
@@ -126,7 +134,7 @@ jobs:
             echo "## Verify the files"
             echo
             echo '```sh'
-            echo "sha256sum -c SHA256SUMS --ignore-missing"
+            echo "sha256sum -c SHA256SUMS --ignore-missing      # on a Mac: shasum -a 256 -c SHA256SUMS --ignore-missing"
             echo "gh attestation verify boxfork-linux-amd64.tar.gz --repo $REPO \\"
             echo "  --signer-workflow $REPO/.github/workflows/release.yml --source-ref refs/tags/$TAG"
             echo "gh attestation verify oci://ghcr.io/$REPO_OWNER/boxfork:$VERSION --repo $REPO \\"
@@ -182,7 +190,8 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           RELEASE: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}
         run: |
-          files=(boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh cloud-startup.sh)
+          files=(boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz boxfork-darwin-amd64.tar.gz boxfork-darwin-arm64.tar.gz
+            install.sh install-client.sh cloud-startup.sh)
           make dist VERSION="$VERSION" RELEASE="$RELEASE"
           (cd dist && sha256sum "${files[@]}") >"$RUNNER_TEMP/first"
           sleep 2
@@ -303,6 +312,45 @@ jobs:
           echo "$out" | grep -qx "hello from $(uname -m)"
           echo "$out" | grep -q gvisor || { echo "the sandbox did not run under gVisor"; exit 1; }
           [ "$(boxfork ls --json | jq length)" = 0 ] || { echo "a sandbox is left"; boxfork ls; exit 1; }
+
+  # The client for macOS, on a Mac of each chip type: the checksums, the
+  # archive of the chip installed with install-client.sh of the release, and
+  # "boxfork version" and "boxfork mcp" of the installed program. The script
+  # also runs the archive of the other chip type where the Mac can run it.
+  macos:
+    name: client on macOS ${{ matrix.arch }}
+    needs: [plan, dist]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: the runner is a Mac of the chip type
+        run: |
+          want="$ARCH"
+          [ "$want" != amd64 ] || want=x86_64
+          [ "$(uname -m)" = "$want" ] || { echo "the runner is $(uname -m), not $want"; exit 1; }
+          sw_vers
+      - name: the installer of the client takes the archive from this release by default
+        env:
+          RELEASE: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}
+        run: grep -xF "RELEASE_URL=\"\${BOXFORK_RELEASE_URL:-$RELEASE}\"" dist/install-client.sh
+      - name: check, install and run the client
+        run: sh scripts/macos_client_check.sh dist "$VERSION"
 
   images:
     name: image ${{ matrix.image }}
@@ -427,7 +475,7 @@ jobs:
 
   publish-images:
     name: publish ${{ matrix.image }}
-    needs: [plan, fast, e2e, dist, install, images, images-arm64]
+    needs: [plan, fast, e2e, dist, install, macos, images, images-arm64]
     if: ${{ needs.plan.outputs.publish == 'true' }}
     environment: release
     runs-on: ubuntu-24.04
@@ -475,7 +523,7 @@ jobs:
   # version leaves the files that PyPI has.
   publish-pypi:
     name: publish to PyPI
-    needs: [plan, fast, e2e, dist, install, images, images-arm64, python-package, publish-images]
+    needs: [plan, fast, e2e, dist, install, macos, images, images-arm64, python-package, publish-images]
     if: ${{ needs.plan.outputs.publish == 'true' }}
     environment: release
     runs-on: ubuntu-24.04
@@ -500,7 +548,7 @@ jobs:
   # the files that PyPI has.
   publish-openenv:
     name: publish boxfork-openenv to PyPI
-    needs: [plan, fast, e2e, dist, install, images, images-arm64, openenv-package, publish-pypi]
+    needs: [plan, fast, e2e, dist, install, macos, images, images-arm64, openenv-package, publish-pypi]
     if: ${{ needs.plan.outputs.publish == 'true' }}
     environment: release
     runs-on: ubuntu-24.04
@@ -519,7 +567,7 @@ jobs:
 
   release:
     name: publish the release
-    needs: [plan, fast, e2e, dist, install, images, images-arm64, publish-images, publish-pypi, publish-openenv]
+    needs: [plan, fast, e2e, dist, install, macos, images, images-arm64, publish-images, publish-pypi, publish-openenv]
     if: ${{ needs.plan.outputs.publish == 'true' }}
     environment: release
     runs-on: ubuntu-24.04
@@ -549,7 +597,9 @@ jobs:
         with:
           subject-path: |
             dist/boxfork-linux-*.tar.gz
+            dist/boxfork-darwin-*.tar.gz
             dist/install.sh
+            dist/install-client.sh
             dist/cloud-startup.sh
             dist/*.sha256
             dist/SHA256SUMS
@@ -564,7 +614,9 @@ jobs:
             --latest="$LATEST" --notes-file "$RUNNER_TEMP/notes.md" \
             boxfork-linux-amd64.tar.gz boxfork-linux-amd64.tar.gz.sha256 \
             boxfork-linux-arm64.tar.gz boxfork-linux-arm64.tar.gz.sha256 \
-            install.sh install.sh.sha256 cloud-startup.sh \
+            boxfork-darwin-amd64.tar.gz boxfork-darwin-amd64.tar.gz.sha256 \
+            boxfork-darwin-arm64.tar.gz boxfork-darwin-arm64.tar.gz.sha256 \
+            install.sh install.sh.sha256 install-client.sh install-client.sh.sha256 cloud-startup.sh \
             SHA256SUMS "boxfork-$VERSION.sigstore.json"
 
   # After the publication: the install command of the release notes, on a
@@ -659,3 +711,49 @@ jobs:
             echo "the archive verified with --source-ref refs/heads/main"
             exit 1
           fi
+
+  # After the publication, on a Mac of each chip type that has none of the
+  # files: the install command of the client in the release notes, the check
+  # of the program that it installed, and the verify commands of
+  # docs/install.md on the archive of the chip type and on install-client.sh.
+  # A failure here comes after the release is public, as for "verify".
+  verify-macos:
+    name: install and verify the client on macOS ${{ matrix.arch }} as a user does
+    needs: [plan, release]
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-26
+          - arch: amd64
+            runner: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      REPO: ${{ github.repository }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install with the command of the release notes
+        run: curl -fsSL "https://github.com/$REPO/releases/download/$TAG/install-client.sh" | sh
+      - name: the installed client answers
+        run: sh scripts/macos_client_check.sh --program "$HOME/.local/bin/boxfork" "$VERSION"
+      - name: verify the archive and the installer as docs/install.md tells
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in "boxfork-darwin-$ARCH.tar.gz" install-client.sh SHA256SUMS; do
+            curl -fsSLO "https://github.com/$REPO/releases/download/$TAG/$f"
+          done
+          shasum -a 256 -c SHA256SUMS --ignore-missing
+          strict=(--repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG")
+          gh attestation verify "boxfork-darwin-$ARCH.tar.gz" "${strict[@]}"
+          gh attestation verify install-client.sh "${strict[@]}"
