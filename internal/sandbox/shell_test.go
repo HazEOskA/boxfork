@@ -1233,3 +1233,32 @@ func TestTheEndOfTheInputOfATerminalIsTheEndOfFileCharacter(t *testing.T) {
 		t.Fatalf("the session ended with %d, %v; want 0", code, err)
 	}
 }
+
+// A session whose client went away keeps its mark in the state until its
+// hangup: the end of its stream after the close is the close, and not the
+// end of its program, which still runs. A daemon that is killed before the
+// hangup thus leaves the hangup to the daemon that starts next.
+func TestAClosedSessionKeepsItsMarkUntilItsHangUp(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	sh.Close()
+	// The reader of the daemon reads to the end of the closed stream.
+	for {
+		if _, _, err := sh.Next(make([]byte, 64)); err != nil {
+			break
+		}
+	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open after the close, want 1: a close does not end the program", open)
+	}
+
+	// The daemon is killed before its hangup, and another starts.
+	if _, err := New(ctx, e.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !holdsWithin(5*time.Second, func() bool { return e.eng.TTYsOpen() == 0 }) {
+		t.Fatalf("%d terminals are open after the next daemon started, want 0", e.eng.TTYsOpen())
+	}
+}

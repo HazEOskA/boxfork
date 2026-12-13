@@ -128,6 +128,9 @@ type Shell struct {
 	// The session keeps its place in the limit of the sandbox until it is
 	// closed and one of the two holds: see release.
 	ended, hungUp, closed atomic.Bool
+	// closing is set before the stream is closed: an end of the stream
+	// after it is the close, not the end of the program.
+	closing               atomic.Bool
 	forgetOnce, placeOnce sync.Once
 }
 
@@ -371,6 +374,8 @@ func (m *Manager) EndSessions(ctx context.Context) {
 func (s *Shell) HangUp(ctx context.Context) error {
 	err := s.m.HangUp(ctx, s.id, SessionEnv+"="+s.mark)
 	s.hungUp.Store(true)
+	// Not saved: a later hangup of the same mark finds nothing to end.
+	s.forget(false)
 	s.release()
 	return err
 }
@@ -565,8 +570,9 @@ func (s *Shell) Next(p []byte) (n int, stderr bool, err error) {
 	} else {
 		n, stderr, err = s.stream.Next(p)
 	}
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) && !s.closing.Load() {
 		s.ended.Store(true)
+		s.forget(true)
 		s.release()
 	}
 	return n, stderr, err
@@ -656,6 +662,7 @@ func (s *Shell) Wait(ctx context.Context) (int, error) {
 	code, err := s.stream.Wait(ctx)
 	if err == nil {
 		s.ended.Store(true)
+		s.forget(true)
 		s.release()
 	}
 	return code, err
@@ -667,6 +674,7 @@ func (s *Shell) Wait(ctx context.Context) (int, error) {
 // the terminal is gone. HangUp is what ends the program.
 func (s *Shell) Close() error {
 	s.closeOnce.Do(func() {
+		s.closing.Store(true)
 		s.closeErr = s.stream.Close()
 		s.m.mu.Lock()
 		delete(s.m.shells, s)
@@ -682,34 +690,42 @@ func (s *Shell) Close() error {
 	return s.closeErr
 }
 
-// release gives the session's place in the limit of its sandbox back, and
-// takes its mark out of the state, once the session is closed and its
-// processes are gone: the program ended, or the hangup was sent. The limit
-// guards the processes of a sandbox, so a session that is closed while its
-// program runs keeps its place until the hangup.
-func (s *Shell) release() {
-	if !s.closed.Load() || !(s.ended.Load() || s.hungUp.Load()) {
-		return
-	}
+// forget takes the mark of the session out of the state once its processes
+// are gone: the program ended, or the hangup was sent. A program that ended
+// on its own is saved at once, before the client learns of the end: a
+// daemon that is killed later and starts again sends a hangup to each mark
+// in the state, and that hangup would end the jobs that this session left
+// running on purpose. A daemon that stops saves nothing more, as its state
+// is done.
+func (s *Shell) forget(save bool) {
 	s.forgetOnce.Do(func() {
 		s.m.mu.Lock()
-		// Saved now: a daemon that is killed later and starts again sends a
-		// hangup to each mark in the state, and that hangup would end the
-		// jobs that this session left running on purpose. A daemon that
-		// stops saves nothing more, as its state is done.
-		if rec, ok := s.m.boxes[s.id]; ok {
-			if i := slices.Index(rec.Sessions, s.mark); i >= 0 {
-				rec.Sessions = slices.Delete(rec.Sessions, i, i+1)
-				if !s.m.stopping {
-					if err := s.m.save(); err != nil {
-						s.m.cfg.Log.Warn("the end of a session could not be saved; a daemon that starts after a kill sends it a hangup", "sandbox", s.id, "error", err)
-					}
-				}
+		defer s.m.mu.Unlock()
+		rec, ok := s.m.boxes[s.id]
+		if !ok {
+			return
+		}
+		i := slices.Index(rec.Sessions, s.mark)
+		if i < 0 {
+			return
+		}
+		rec.Sessions = slices.Delete(rec.Sessions, i, i+1)
+		if save && !s.m.stopping {
+			if err := s.m.save(); err != nil {
+				s.m.cfg.Log.Warn("the end of a session could not be saved; a daemon that starts after a kill sends it a hangup", "sandbox", s.id, "error", err)
 			}
 		}
-		s.m.mu.Unlock()
 	})
-	s.givePlace()
+}
+
+// release gives the session's place in the limit of its sandbox back once
+// the session is closed and its processes are gone. The limit guards the
+// processes of a sandbox, so a session that is closed while its program
+// runs keeps its place until the hangup.
+func (s *Shell) release() {
+	if s.closed.Load() && (s.ended.Load() || s.hungUp.Load()) {
+		s.givePlace()
+	}
 }
 
 // givePlace gives the session's place in the limit of its sandbox back.
