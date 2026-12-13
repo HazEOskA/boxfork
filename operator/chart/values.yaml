@@ -50,10 +50,12 @@ api:
   maxTimeout: 0s
   maxSandboxes: 0
   # The most terminal sessions and port bridges one sandbox has open at
-  # once. Each is a process of the helper in the sandbox's pod, which counts
-  # against the limit of processes of its node (the kubelet's podPidsLimit),
-  # and a sandbox at that limit ends. 0 is 128.
-  maxSessions: 0
+  # once. Each takes about 5 tasks of the node from the limit of tasks of
+  # the sandbox's pod (the kubelet's podPidsLimit, or the pids.max of the
+  # pod's cgroup), and a sandbox at that limit ends, files and all. 32 holds
+  # on kind, where a pod got about 300 tasks. Size it as described in
+  # docs/internals/kubernetes.md. 0 takes the daemon's default of 128.
+  maxSessions: 32
   defaultCPUs: 1
   defaultMemoryMB: 1024
   # The longest wait for a sandbox's pod to run, with its image pulled.

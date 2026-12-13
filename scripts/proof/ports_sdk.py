@@ -27,12 +27,15 @@ and exits 1. The checks:
 """
 import base64
 import hashlib
+import http.client
+import json
 import os
 import socket
 import statistics
 import struct
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sdk", "python", "src"))
@@ -542,6 +545,41 @@ def check_closed(sandbox_id, port):
         say(code=e.code, message=str(e).replace("\n", " "))
 
 
+def check_limit(sandbox_id, port, n):
+    """The limit of sessions of one sandbox: n bridges open at once, and the
+    sandbox still runs a command and keeps a file; the next bridge is
+    refused with a time to try again, before anything starts in it."""
+    sbx = connect(sandbox_id)
+    streams = []
+    try:
+        for _ in range(int(n)):
+            streams.append(sbx.open_port(int(port)))
+        say(opened=len(streams))
+        result = sbx.run("echo alive")
+        say(command=result.stdout.strip(), command_exit=result.exit_code)
+        sbx.files.write("/tmp/boxfork-limit-check", "kept")
+        say(file=sbx.files.read("/tmp/boxfork-limit-check"))
+        # The request of the SDK, by hand, to read the header of the
+        # refusal: urllib would send "Connection: close" in place of the
+        # upgrade.
+        url = urllib.parse.urlsplit(os.environ["BOXFORK_URL"])
+        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = cls(url.hostname, url.port, timeout=60)
+        conn.request("POST", f"/v1/sandboxes/{sandbox_id}/ports/{port}", headers={
+            "Authorization": "Bearer " + os.environ["BOXFORK_API_KEY"],
+            "Connection": "Upgrade", "Upgrade": "boxfork-port", "Content-Length": "0"})
+        resp = conn.getresponse()
+        if resp.status == 101:
+            say(next="opened")
+        else:
+            body = json.loads(resp.read() or b"{}")
+            say(next=resp.status, next_code=body.get("error", {}).get("code", ""), retry_after=resp.getheader("Retry-After", ""))
+        conn.close()
+    finally:
+        for stream in streams:
+            stream.close()
+
+
 def check_refused(sandbox_id):
     """A value that no port can be: the SDK refuses it before any request."""
     sbx = connect(sandbox_id)
@@ -769,7 +807,7 @@ def check_latency(sandbox_id, port, count):
 CHECKS = {
     "serve": check_serve, "forward": check_forward, "aforward": check_aforward, "stall": check_stall,
     "websocket": check_websocket, "bytes": check_bytes, "abytes": check_abytes,
-    "many": check_many, "closed": check_closed, "refused": check_refused,
+    "many": check_many, "closed": check_closed, "refused": check_refused, "limit": check_limit,
     "gone": check_gone, "killed": check_killed, "closes": check_closes,
     "acloses": check_acloses, "cutcli": check_cutcli, "reset": check_reset,
     "listens": check_listens, "latency": check_latency,

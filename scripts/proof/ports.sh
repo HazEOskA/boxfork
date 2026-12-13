@@ -512,6 +512,25 @@ if [ -n "${conns_before:-}" ]; then
 	same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
 fi
 
+echo "== 14. a sandbox at its limit of sessions still runs, and refuses the next one"
+# Each bridge is a process of the helper in the sandbox, and a sandbox at
+# its limit of processes starts nothing more, a command neither; on
+# Kubernetes it ended, files and all. MAX_SESSIONS is the limit of the
+# daemon: 128 on a daemon, and 32 for the chart, which is what a pod of a
+# node of kind holds with room for commands.
+max="${MAX_SESSIONS:-128}"
+[ "$PLATFORM" = kubernetes ] && max="${MAX_SESSIONS:-32}"
+if sdk limit "$sb" "$HTTP" "$max"; then
+	same "$max bridges are open at once" "$(sdkfield opened)" "$max"
+	same "and the sandbox still runs a command" "$(sdkfield command) $(sdkfield command_exit)" "alive 0"
+	same "and writes and reads a file" "$(sdkfield file)" "kept"
+	same "the next bridge is refused as a limit" "$(sdkfield next) $(sdkfield next_code)" "429 limit_reached"
+	check "and the refusal says when to try again (Retry-After: $(sdkfield retry_after))" test -n "$(sdkfield retry_after)"
+else
+	bad "a sandbox at its limit of sessions"
+fi
+check "no helper of a bridge is left after the limit" until_true 900 no_proc "$c" "guest bridge"
+
 echo "== end"
 bx kill "$sb" >/dev/null
 if [ "$(bx ls | tail -n +2 | wc -l | tr -d ' ')" = 0 ]; then
