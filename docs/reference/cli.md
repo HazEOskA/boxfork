@@ -709,6 +709,8 @@ On Kubernetes 1.30 and later, a session works as on a daemon, with these differe
 - A sandbox from a pod made before the upgrade to this release has no session: `boxfork shell` prints the code `helper_too_old`. Create the sandbox again.
 - A session is cut short when its client reads nothing for more than about 61 seconds.
   That occurs only while the program has more to write than the buffers hold.
+- After the program ended, a client that reads nothing for more than 10 seconds loses the exit status, while output still waits for it.
+  `boxfork shell sbx | less` at the last page for that long is such a client. The session is then cut short.
   `boxfork shell sbx | less` at one page for that long is such a client. The program can still run: the daemon ends it with the hangup.
 
 ### `boxfork port-forward`
@@ -811,6 +813,7 @@ On Kubernetes 1.30 and later, the bridge works as on a daemon, with these differ
 - A sandbox from a pod made before the upgrade to this release gives the code `helper_too_old`. Create the sandbox again.
 - A local client gets a reset when it reads nothing for more than about 61 seconds.
   That occurs only while the port has more to send than the buffers hold.
+  After the program in the sandbox closed its side, the time is 10 seconds.
   The command prints that the answer is not whole.
 - Through `kubectl port-forward` to the API service, a reset reaches the command as an ordinary end, and `kubectl port-forward` stops.
   Use a NodePort, a load balancer or an ingress that passes an upgrade.

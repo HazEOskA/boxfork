@@ -301,6 +301,9 @@ The reader of the daemon then gets an error.
 Thus the client of a bridge reads a reset, and a terminal session ends without an exit frame.
 client-go has no setting for this time. See "Limits".
 
+The API server writes the exit status of an exec with a deadline of 10 seconds (`writeErrorDeadline` in `k8s.io/apiserver/pkg/util/proxy`).
+A program can end while its last output still waits in the buffers on the way. A client that then reads nothing for more than 10 seconds loses the status, and gets a cut as above.
+
 ## The API service
 
 `boxfork-operator api` is the daemon of [manager.md](manager.md) with a different engine.
@@ -1171,6 +1174,7 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - A session needs Kubernetes 1.30 or later. A proxy in front of the API server that refuses a WebSocket gives no session either.
 - A client of a session gets a cut when it reads nothing for more than about 61 seconds.
   That occurs only while the program has more to send than the buffers hold. A daemon has no such limit.
+- After the program ended, a client that reads nothing for more than 10 seconds, while output still waits for it, gets a cut too.
 - Each byte of a session goes through the API server and the kubelet. Nobody measured the load of many sessions on the API server.
 - A sandbox whose pod has a helper of an earlier build has no session. Make the sandbox again.
 - The list of the admission policy is one object of a maximum of 20,000 names.

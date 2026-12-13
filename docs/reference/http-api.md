@@ -828,6 +828,7 @@ The API service on Kubernetes 1.30 and later serves this route as a daemon does.
 Each session is one exec of the API server.
 A client that reads nothing for more than about 61 seconds gets the end of the stream without an exit frame.
 That occurs only while the program has more to write than the buffers hold.
+After the program ended, the time is 10 seconds: the API server writes the exit status with that deadline.
 [internals/kubernetes.md](../internals/kubernetes.md#sessions) gives the details.
 
 `curl` cannot drive this route: it sends a request and reads an answer, and a session is neither.
@@ -989,6 +990,8 @@ The API service on Kubernetes 1.30 and later serves this route as a daemon does,
 Each connection is one exec of the API server, which carries each byte.
 A client that reads nothing for more than about 61 seconds reads a reset.
 That occurs only while the port has more to send than the buffers hold.
+After the program closed its side, the time is 10 seconds.
+The API server writes the exit status of the helper with that deadline.
 [internals/kubernetes.md](../internals/kubernetes.md#sessions) gives the details.
 
 #### Clients

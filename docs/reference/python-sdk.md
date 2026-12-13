@@ -658,6 +658,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 - On Kubernetes 1.30 and later, both calls work as on a daemon. Each connection is one exec of the API server, about 20 ms, and the API server carries each byte.
   A sandbox from a pod made before the upgrade gives `APIError` with the code `helper_too_old`: create the sandbox again.
   A client that reads nothing for more than about 61 seconds gets `BridgeCut`, if the port has more to send than the buffers hold.
+  After the program closed its side, the time is 10 seconds.
 
 ## `SandboxInfo`
 

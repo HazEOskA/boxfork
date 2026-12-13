@@ -1404,6 +1404,9 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
   A client that reads nothing for that long gets a cut, if the program has more to send than the buffers on the way hold.
   The Python SDK reads it as `BridgeCut`, and the CLI says that the answer is not whole. client-go has no setting for that time.
   A daemon has no such limit.
+- The API server writes the exit status of an exec with a deadline of 10 seconds (`writeErrorDeadline` of its proxy).
+  A client that reads nothing for more than 10 seconds after the program ended, while output still waits for it, thus gets a cut too.
+  A terminal session then ends without an exit frame, and a bridge with a reset. Check 12 of `shell.sh` shows both sides of that limit.
 - No session on Kubernetes before 1.30, and none through a proxy in front of the API server that refuses a WebSocket.
 - A sandbox from a pod made before the upgrade has no session. Make the sandbox again.
 - The list is one object of a maximum of 20,000 names, and an object of Kubernetes holds a maximum of about 1.5 MiB.
