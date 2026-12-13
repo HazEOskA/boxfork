@@ -88,6 +88,9 @@ describe("forward", () => {
       // A second request opens a bridge of its own.
       expect(await (await fetch(f.url + "/step")).text()).toBe("hello from the sandbox");
       expect(f.lastError).toBeUndefined();
+      // The local port is the listener's: a caller cannot point the address at another one.
+      expect(() => ((f as { localPort: number }).localPort = 1)).toThrow(TypeError);
+      expect(f.localPort).toBe(f.address.port);
       address = f.address;
     }
     // The forward is closed, so the local port is gone with it.
