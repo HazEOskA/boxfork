@@ -892,7 +892,7 @@ The question is where that one command belongs, and what it is permitted to keep
 - No field of `GET /v1/info` gives the longest life that a daemon permits.
   The command reads it out of the refusal of the daemon, which names it.
   A daemon whose message changes costs a run its four hours and nothing else.
-- A control service, and a cluster on Kubernetes, hold no session (decision 24).
+- A control service, and a cluster on Kubernetes before 1.30, hold no session (decisions 24 and 30).
   The command learns this only when it opens the session, which is after the setup.
   It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.
   The CLI cannot know it beforehand: no field of `GET /v1/info` says it, and a request that asks is a request that starts a session.
