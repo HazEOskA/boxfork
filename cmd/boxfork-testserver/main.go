@@ -31,6 +31,7 @@ func main() {
 	gpus := flag.Int("gpus", 1, "how many pretend GPUs the host has")
 	tlsCert := flag.String("tls-cert", "", "certificate file (PEM) to serve the API over HTTPS; needs --tls-key")
 	tlsKey := flag.String("tls-key", "", "private key file (PEM) for --tls-cert")
+	allowTrusted := flag.Bool("allow-trusted", false, "permit trusted sandboxes, as the daemon's flag of that name does")
 	joinFlags := join.AddFlags(flag.CommandLine)
 	flag.Parse()
 	joinConf, err := joinFlags.Config("test")
@@ -42,7 +43,7 @@ func main() {
 		fail(err)
 	}
 	defer os.RemoveAll(dir)
-	d, err := apitest.New(dir, *gpus)
+	d, err := apitest.NewWith(dir, apitest.Options{GPUs: *gpus, AllowTrusted: *allowTrusted})
 	if err != nil {
 		fail(err)
 	}

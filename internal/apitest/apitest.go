@@ -88,6 +88,23 @@ func New(dir string, gpus int) (*Daemon, error) { return NewLimited(dir, gpus, 0
 // NewLimited is New with a longest sandbox life, as --max-timeout gives a
 // daemon one. Zero means no limit.
 func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error) {
+	return NewWith(dir, Options{GPUs: gpus, MaxTimeout: maxTimeout})
+}
+
+// Options are the settings of a test daemon that a test can choose.
+type Options struct {
+	GPUs int
+	// MaxTimeout is the longest sandbox life; zero means no limit.
+	MaxTimeout time.Duration
+	// AllowTrusted is --allow-trusted: a request can ask for a trusted
+	// sandbox.
+	AllowTrusted bool
+}
+
+// NewWith builds a daemon with those settings, keeping its state and
+// scratch files under dir.
+func NewWith(dir string, o Options) (*Daemon, error) {
+	gpus, maxTimeout := o.GPUs, o.MaxTimeout
 	var alloc *gpu.Allocator
 	driver := &Prober{}
 	if gpus > 0 {
@@ -105,13 +122,14 @@ func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &Daemon{Engine: eng, GPUs: alloc, Driver: driver}
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:     eng,
-		GPUs:       alloc,
-		MaxTimeout: maxTimeout,
-		Helper:     func(string) ([]byte, error) { return []byte("helper"), nil },
-		StatePath:  filepath.Join(dir, "state.json"),
-		Log:        log,
-		Now:        func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
+		Engine:       eng,
+		GPUs:         alloc,
+		MaxTimeout:   maxTimeout,
+		AllowTrusted: o.AllowTrusted,
+		Helper:       func(string) ([]byte, error) { return []byte("helper"), nil },
+		StatePath:    filepath.Join(dir, "state.json"),
+		Log:          log,
+		Now:          func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
 	})
 	if err != nil {
 		return nil, err
@@ -121,7 +139,7 @@ func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error)
 	tools.ScratchDir = dir
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: Key, Log: log, MetadataBlocked: d.MetadataBlocked.Load,
-		Info: api.Info{Version: "test", Isolation: sandbox.IsolationContainer, NetworkIsolated: true, Snapshots: true, Engine: "fake", EngineVersion: "0", GPUs: gpus},
+		Info: api.Info{Version: "test", Isolation: sandbox.IsolationContainer, NetworkIsolated: true, Snapshots: true, Engine: "fake", EngineVersion: "0", GPUs: gpus, AllowTrusted: o.AllowTrusted},
 	}
 	d.Server, d.Manager = srv, mgr
 	return d, nil
