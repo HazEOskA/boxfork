@@ -2477,6 +2477,31 @@ def _counts_what_it_got(got, pause):
     return serve
 
 
+def _counts_while_it_answers(got):
+    """A program that counts its whole input, as ``_counts_what_it_got``
+    does, and answers each piece with a few bytes while it reads, as an echo
+    or a chat does. On Linux a client that closes with such bytes unread
+    sends a reset, and the reset drops the bytes that its system did not
+    send yet.
+    """
+    def serve(conn):
+        n = 0
+        answering = True
+        while True:
+            piece = conn.recv(65536)
+            if not piece:
+                break
+            n += len(piece)
+            if answering:
+                try:
+                    conn.sendall(piece[:16])
+                except OSError:
+                    # Nobody reads the answer any more; the count goes on.
+                    answering = False
+        got.append(n)
+    return serve
+
+
 def _holds_its_side_open(release):
     """A program that reads its input to the end and then keeps its side
     of the connection open, as a server of a WebSocket with no traffic
@@ -2810,6 +2835,32 @@ class TestPorts(Base):
                     break
                 time.sleep(0.02)
         self.assertEqual(got, [size], "close() dropped bytes that sendall had taken")
+
+    def test_a_kill_right_after_close_loses_no_byte_that_sendall_took(self):
+        """``close()`` comes back when the program in the sandbox has every byte.
+
+        A close that came back once the system had taken the bytes left up
+        to 4 MiB of them on their way on Linux, and the kill cut those. A
+        close with an answer unread is a reset on Linux, which drops the
+        bytes that the system did not send yet: the program then read an
+        ordinary end of a short input. Issue #176.
+        """
+        size = 4 << 20
+        got = []
+        ports = [InTheSandbox(self, _counts_what_it_got(got, 0.002)).port,
+                 InTheSandbox(self, _counts_while_it_answers(got)).port]
+        for _ in range(3):
+            for port in ports:
+                sbx = self.Sandbox.create()
+                stream = sbx.open_port(port)
+                stream.sendall(b"x" * size)
+                stream.close()
+                sbx.kill()
+        for _ in range(1500):
+            if len(got) == 6:
+                break
+            time.sleep(0.02)
+        self.assertEqual(got, [size] * 6, "close() came back before the program had the bytes")
 
     def test_a_forward_over_https_carries_every_byte_a_local_client_sends(self):
         """A local client that sends a large input and then ends it loses no byte.
