@@ -16,5 +16,7 @@ export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Pool, Sandbo
 export type {
   CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, KernelInfo, Mount, PoolOptions, RunOptions, SandboxInfo, WriteOptions,
 } from "./sandbox.js";
+export { LeftBehind, runSteps, StepFailed, TooManyRestarts } from "./steps.js";
+export type { RunStepsOptions, StepsResult } from "./steps.js";
 export { Toolkit, ToolResult } from "./toolkit.js";
 export type { ToolDefinition, ToolFormat, ToolkitOptions } from "./toolkit.js";
