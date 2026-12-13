@@ -33,6 +33,9 @@ func start(t *testing.T, gpus int) (*client.Client, string) {
 	}
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
+	// Before the server closes, the daemon stops, as a daemon stops before
+	// its API: no write of a session lands in dir after the test.
+	t.Cleanup(d.Close)
 	c, err := client.New(ts.URL, apitest.Key)
 	if err != nil {
 		t.Fatal(err)
@@ -364,6 +367,7 @@ func TestAPinnedCertificate(t *testing.T) {
 	}
 	ts := httptest.NewTLSServer(d.Server.Handler())
 	defer ts.Close()
+	defer d.Close()
 
 	// Without a pin the daemon's certificate, which nothing here vouches
 	// for, is refused.

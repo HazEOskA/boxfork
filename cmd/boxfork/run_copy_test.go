@@ -34,6 +34,7 @@ func local(t *testing.T) (*client.Client, *apitest.Daemon, string) {
 	}
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
+	t.Cleanup(d.Close)
 	c, err := client.New(ts.URL, apitest.Key)
 	if err != nil {
 		t.Fatal(err)

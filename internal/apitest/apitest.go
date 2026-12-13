@@ -78,6 +78,14 @@ type Daemon struct {
 	ahead atomic.Int64
 }
 
+// Close stops the daemon as a stop of boxfork serve does, before its API:
+// it ends the sessions, and after it no write of state that a session
+// started lands in the folder of the daemon. Each such write is done when
+// Close returns, or never begins. A test calls it before its server closes
+// and its folder is removed: the server does not wait for a session, whose
+// connection is no longer a request of it.
+func (d *Daemon) Close() { d.Manager.EndSessions(context.Background()) }
+
 // Advance moves the daemon's clock forward.
 func (d *Daemon) Advance(by time.Duration) { d.ahead.Add(int64(by)) }
 
