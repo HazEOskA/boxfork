@@ -872,7 +872,10 @@ In the pull request, say what you ran and on which machine. Say what you did not
   It does not kill the daemon at each moment of each operation.
   A kill during a create lands where the timing of the run puts it.
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.
-- A session through a control service ran by hand on one arm64 Mac only, to a daemon in a container with Docker and gVisor. `ports.sh` passed 117 checks and `shell.sh` passed 121 checks.
-  In CI, the control service, the daemon and the clients are on one runner. No run used two machines or a real network between them.
+- Port bridges and terminal sessions ran through the control service by hand on one arm64 Mac.
+  To a daemon on Docker with gVisor, over HTTP: `ports.sh` passed 117 checks, `shell.sh` 121 and `control-cuts.sh` 45, with 0 failed.
+  To the API service of a kind cluster, over HTTPS: `ports.sh` passed 118 checks, `shell.sh` 128 and `control-cuts.sh` 45, with 0 failed.
+  In each of the two, a bridge and a terminal session stayed open with no traffic for 10 minutes, and worked after it.
+- In CI, the control service, the daemon and the clients are on one runner. No run used two machines or a real network between them.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then arrives with TCP keep-alive, after 15 seconds.
   The tests of the control service saw this on macOS. A probe on Linux lost no reset, and the proof scripts on Linux kill under bytes in each direction.

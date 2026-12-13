@@ -476,7 +476,11 @@ CI runs these proofs too. The page [testing.md](../testing.md#what-ci-runs) give
   The end then arrives with TCP keep-alive, after 15 seconds on a connection that Go accepts.
   The tests of the control service saw this on macOS. A probe on Linux lost no reset.
 - A device on the way that ends a connection with an ordinary end, and not with a reset, gives the client an ordinary end. The client then cannot see the cut.
-- No run on this page carried a session through a control service to the API service of a Kubernetes cluster. `k8s-sessions.sh` with `CONTROL=yes` is the proof for it.
+- Port bridges and terminal sessions ran through the control service by hand on one arm64 Mac.
+  To a daemon on Docker with gVisor, over HTTP: `ports.sh` passed 117 checks, `shell.sh` 121 and `control-cuts.sh` 45, with 0 failed.
+  To the API service of a kind cluster, over HTTPS: `ports.sh` passed 118 checks, `shell.sh` 128 and `control-cuts.sh` 45, with 0 failed.
+  In each of the two, a bridge and a terminal session stayed open with no traffic for 10 minutes, and worked after it.
+- `k8s-sessions.sh` with `CONTROL=yes` ran the proofs of the cluster.
 - No test crashed a machine under a session. Such a crash sends nothing, and TCP keep-alive is what finds it.
 - The Kubernetes clusters were kind clusters in the virtual machine of Podman. Their pods reached the control service through the network of Podman. No run used a cloud cluster.
 - No run used a real GPU. The GPUs of the test servers are stand-ins.

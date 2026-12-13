@@ -309,8 +309,10 @@ Each item below gives one risk and, where one exists, the way to limit it:
 ## Not proven
 
 - The control service ran with daemons on the test engine, and with the API services of two kind clusters, all on one computer. See [internals/control.md](internals/control.md) for the checks.
-- Port bridges and terminal sessions ran through the control service by hand to a daemon on Docker with gVisor, on one arm64 Mac. `ports.sh` passed 117 checks and `shell.sh` passed 121 checks.
-  No run on this page carried a session through the control service to the API service of a Kubernetes cluster.
+- Port bridges and terminal sessions ran through the control service by hand on one arm64 Mac.
+  To a daemon on Docker with gVisor, over HTTP: `ports.sh` passed 117 checks, `shell.sh` 121 and `control-cuts.sh` 45, with 0 failed.
+  To the API service of a kind cluster, over HTTPS: `ports.sh` passed 118 checks, `shell.sh` 128 and `control-cuts.sh` 45, with 0 failed.
+  In each of the two, a bridge and a terminal session stayed open with no traffic for 10 minutes, and worked after it.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then arrives with TCP keep-alive, after 15 seconds. A probe on Linux lost no reset.
 - No run used a real GPU. The GPUs were stand-ins.
 - No run used two machines, a real network or a cloud cluster.
