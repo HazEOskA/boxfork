@@ -7,7 +7,7 @@ the list of APIs: helm template, without a cluster, knows no kinds. */}}
 # The right of the API service on pods/exec reaches each pod of the
 # namespace. This policy holds it to the pods of the release's sandboxes:
 # the API server refuses an exec of the API service's account into a pod
-# whose name is not in the ConfigMap that the operator keeps
+# whose name is not in the SandboxPodSet that the operator keeps
 # (internal/controller/execlist.go). Cluster-wide objects, so their names
 # hold the namespace.
 apiVersion: admissionregistration.k8s.io/v1
@@ -18,8 +18,8 @@ metadata:
 spec:
   failurePolicy: Fail
   paramKind:
-    apiVersion: v1
-    kind: ConfigMap
+    apiVersion: boxfork.dev/v1alpha1
+    kind: SandboxPodSet
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -30,7 +30,7 @@ spec:
     - name: the-api-service
       expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-api"
   validations:
-    - expression: request.namespace == "{{ .Release.Namespace }}" && has(params.data) && request.name in params.data
+    - expression: request.namespace == "{{ .Release.Namespace }}" && has(params.spec.pods) && request.name in params.spec.pods
       messageExpression: '"the API service of boxfork runs processes only in the pods of its sandboxes, and " + request.name + " is not one"'
       reason: Forbidden
 ---

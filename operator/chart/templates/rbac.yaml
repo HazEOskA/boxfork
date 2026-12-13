@@ -57,11 +57,11 @@ rules:
   {{- if .Values.execPolicy.enabled }}
   # The list of the sandbox pods that the admission policy reads. A role
   # cannot hold create to one name; get and update are held to it.
-  - apiGroups: [""]
-    resources: [configmaps]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxpodsets]
     verbs: [create]
-  - apiGroups: [""]
-    resources: [configmaps]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxpodsets]
     resourceNames: [{{ .Release.Name }}-sandbox-pods]
     verbs: [get, update]
   {{- end }}

@@ -13,9 +13,8 @@ const execPolicy = namespace + "-" + release + "-exec"
 // The chart holds the API service's right to run a process to the pods of
 // the release's sandboxes. The policy matches each exec of the API
 // service's account, in each namespace, and permits only one into a pod
-// whose name is in the ConfigMap that the operator keeps; a missing
-// ConfigMap refuses. Only the operator can write that ConfigMap, and only
-// that one.
+// whose name is in the SandboxPodSet that the operator keeps; a missing
+// one refuses. Only the operator can write it, and only that one.
 func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 	for _, r := range renderers() {
 		t.Run(r.name, func(t *testing.T) {
@@ -27,8 +26,11 @@ func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 			if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionv1.Fail {
 				t.Errorf("failure policy %v: a policy that cannot be read must refuse", p.Spec.FailurePolicy)
 			}
-			if p.Spec.ParamKind == nil || p.Spec.ParamKind.Kind != "ConfigMap" || p.Spec.ParamKind.APIVersion != "v1" {
-				t.Errorf("the policy reads %+v, want a ConfigMap", p.Spec.ParamKind)
+			// Not a ConfigMap: the API server stops its shared informer of
+			// ConfigMaps when such a policy is deleted, and a policy made
+			// again then reads a list that never changes.
+			if p.Spec.ParamKind == nil || p.Spec.ParamKind.Kind != "SandboxPodSet" || p.Spec.ParamKind.APIVersion != "boxfork.dev/v1alpha1" {
+				t.Errorf("the policy reads %+v, want a SandboxPodSet", p.Spec.ParamKind)
 			}
 			matched := p.Spec.MatchConstraints.ResourceRules
 			if len(matched) != 1 || !slices.Equal(matched[0].Resources, []string{"pods/exec"}) || !slices.Equal(matched[0].Operations, []admissionv1.OperationType{admissionv1.Connect}) {
@@ -37,7 +39,7 @@ func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 			if len(p.Spec.MatchConditions) != 1 || p.Spec.MatchConditions[0].Expression != `request.userInfo.username == "system:serviceaccount:`+namespace+`:`+release+`-api"` {
 				t.Errorf("the policy holds %+v, want the account of the API service alone", p.Spec.MatchConditions)
 			}
-			if len(p.Spec.Validations) != 1 || p.Spec.Validations[0].Expression != `request.namespace == "`+namespace+`" && has(params.data) && request.name in params.data` {
+			if len(p.Spec.Validations) != 1 || p.Spec.Validations[0].Expression != `request.namespace == "`+namespace+`" && has(params.spec.pods) && request.name in params.spec.pods` {
 				t.Errorf("the policy permits %+v, want only the names of the list, in the namespace of the release", p.Spec.Validations)
 			}
 
@@ -56,13 +58,13 @@ func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 				t.Errorf("the operator keeps no list: %v", a)
 			}
 			got := rules(t, objs, release+"-operator")
-			for _, want := range []string{"/configmaps:create", "/configmaps:get,update" + release + "-sandbox-pods"} {
+			for _, want := range []string{"boxfork.dev/sandboxpodsets:create", "boxfork.dev/sandboxpodsets:get,update" + release + "-sandbox-pods"} {
 				if !slices.Contains(got, want) {
 					t.Errorf("the operator's rights %v lack %s", got, want)
 				}
 			}
 			for _, rule := range rules(t, objs, release+"-api") {
-				if strings.Contains(rule, "configmaps") {
+				if strings.Contains(rule, "sandboxpodsets") {
 					t.Errorf("the API service can write the list: %s", rule)
 				}
 			}
@@ -72,7 +74,7 @@ func TestTheExecPolicyHoldsTheAPIServiceToTheSandboxPods(t *testing.T) {
 
 // On a cluster without the policy API, before 1.30, the chart does not
 // install, and says which value turns the policy off and what is lost then.
-// With that value, there is no policy, no list and no right on ConfigMaps.
+// With that value, there is no policy, no list and no right on SandboxPodSets.
 func TestTheExecPolicyNeedsItsAPIOrAnExplicitNo(t *testing.T) {
 	_, err := renderGoIn(t, "", map[string]map[string]any{"KubeVersion": {"Version": "v1.29.9"}})
 	if err == nil || !strings.Contains(err.Error(), "execPolicy.enabled=false") || !strings.Contains(err.Error(), "operator") || !strings.Contains(err.Error(), "v1.29.9") {
@@ -97,8 +99,8 @@ func TestTheExecPolicyNeedsItsAPIOrAnExplicitNo(t *testing.T) {
 				}
 			}
 			for _, rule := range rules(t, objs, release+"-operator") {
-				if strings.Contains(rule, "configmaps") {
-					t.Errorf("the operator keeps a right on ConfigMaps: %s", rule)
+				if strings.Contains(rule, "sandboxpodsets") {
+					t.Errorf("the operator keeps a right on SandboxPodSets: %s", rule)
 				}
 			}
 		})

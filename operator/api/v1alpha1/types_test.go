@@ -18,7 +18,7 @@ func TestCRDMatchesTypes(t *testing.T) {
 	}
 	// controller-gen prints the CRDs one after the other, by name.
 	var want []byte
-	for _, name := range []string{"sandboxes", "sandboxsnapshots"} {
+	for _, name := range []string{"sandboxes", "sandboxpodsets", "sandboxsnapshots"} {
 		crd, err := os.ReadFile(filepath.Join(root, "chart", "crds", "boxfork.dev_"+name+".yaml"))
 		if err != nil {
 			t.Fatal(err)

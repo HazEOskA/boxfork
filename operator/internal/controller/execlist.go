@@ -19,8 +19,8 @@ import (
 
 // ExecList keeps the list of the pods that the API service may run a
 // process in: the pods that this operator made for Sandbox objects, and no
-// other pod. The list is a ConfigMap, one key for each pod name, and the
-// chart's ValidatingAdmissionPolicy reads it: the API server refuses an
+// other pod. The list is a SandboxPodSet, one key for each pod name, and
+// the chart's ValidatingAdmissionPolicy reads it: the API server refuses an
 // exec of the API service's account into a pod whose name is not a key.
 //
 // The right of the API service on pods/exec is a right on every pod of the
@@ -32,12 +32,12 @@ import (
 // still exists, with the UID of its owner reference, controls it.
 type ExecList struct {
 	// Client reads pods and Sandboxes from the operator's cache, and writes
-	// the ConfigMap.
+	// the SandboxPodSet.
 	Client client.Client
-	// Reader reads the ConfigMap past the cache: the operator watches no
-	// ConfigMap.
+	// Reader reads the SandboxPodSet past the cache: the operator watches
+	// none, and has no right to.
 	Reader client.Reader
-	// Namespace and Name are those of the ConfigMap.
+	// Namespace and Name are those of the SandboxPodSet.
 	Namespace, Name string
 	// Release is the release of the chart, as for SandboxReconciler: the
 	// pods of another release's Sandboxes are not on this list.
@@ -66,24 +66,24 @@ func (l *ExecList) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	var cm corev1.ConfigMap
-	err = l.Reader.Get(ctx, types.NamespacedName{Namespace: l.Namespace, Name: l.Name}, &cm)
+	var set v1alpha1.SandboxPodSet
+	err = l.Reader.Get(ctx, types.NamespacedName{Namespace: l.Namespace, Name: l.Name}, &set)
 	switch {
 	case apierrors.IsNotFound(err):
-		cm = corev1.ConfigMap{
+		set = v1alpha1.SandboxPodSet{
 			ObjectMeta: metav1.ObjectMeta{Namespace: l.Namespace, Name: l.Name, Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "boxfork-operator",
 			}},
-			Data: want,
+			Spec: v1alpha1.SandboxPodSetSpec{Pods: want},
 		}
-		return ctrl.Result{}, client.IgnoreAlreadyExists(l.Client.Create(ctx, &cm))
+		return ctrl.Result{}, client.IgnoreAlreadyExists(l.Client.Create(ctx, &set))
 	case err != nil:
 		return ctrl.Result{}, err
-	case maps.Equal(cm.Data, want):
+	case maps.Equal(set.Spec.Pods, want):
 		return ctrl.Result{}, nil
 	}
-	cm.Data = want
-	return ctrl.Result{}, l.Client.Update(ctx, &cm)
+	set.Spec.Pods = want
+	return ctrl.Result{}, l.Client.Update(ctx, &set)
 }
 
 // sandboxPods gives the name of each pod that a Sandbox of this release

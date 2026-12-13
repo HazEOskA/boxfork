@@ -1,0 +1,67 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: sandboxpodsets.boxfork.dev
+spec:
+  group: boxfork.dev
+  names:
+    categories:
+    - boxfork
+    kind: SandboxPodSet
+    listKind: SandboxPodSetList
+    plural: sandboxpodsets
+    singular: sandboxpodset
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          SandboxPodSet is the set of the pods of the sandboxes of one release: the
+          pods that the API service may run a process in. The operator writes it,
+          and the chart's ValidatingAdmissionPolicy reads it as its parameter.
+
+          It is a resource of its own and not a ConfigMap. The API server watches
+          the parameter of a policy, and for a ConfigMap it uses its shared
+          informer of ConfigMaps: once a policy with that parameter is deleted, the
+          API server stops that informer, and a policy made again sees a list that
+          never changes until the API server restarts. A parameter of a resource of
+          its own gets an informer of its own each time.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SandboxPodSetSpec holds the names of the pods.
+            properties:
+              pods:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Pods has one key for each pod of a sandbox, with an empty value: the
+                  policy looks a name up as a key.
+                maxProperties: 20000
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true

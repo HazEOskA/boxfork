@@ -220,7 +220,7 @@ snapshots:
 # execPolicy.enabled, a ValidatingAdmissionPolicy holds the right to the
 # pods of this release's sandboxes. The API server refuses an exec of the
 # API service into each other pod. The operator keeps the names of those
-# pods in the ConfigMap <release>-sandbox-pods, which the policy reads.
+# pods in the SandboxPodSet <release>-sandbox-pods, which the policy reads.
 # The policy needs Kubernetes 1.30 or later, and the chart does not install
 # without it. Set enabled to false on an older cluster: then a person who
 # controls the API service can run a program in the operator's pod and use

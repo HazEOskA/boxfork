@@ -31,12 +31,12 @@ func sandboxWith(name, uid string, labels map[string]string) *v1alpha1.Sandbox {
 
 func listed(t *testing.T, c client.Client) []string {
 	t.Helper()
-	var cm corev1.ConfigMap
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &cm); err != nil {
+	var set v1alpha1.SandboxPodSet
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &set); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
-	for k := range cm.Data {
+	for k := range set.Spec.Pods {
 		names = append(names, k)
 	}
 	slices.Sort(names)
@@ -80,12 +80,12 @@ func TestTheExecListHoldsTheSandboxPodsAndNothingElse(t *testing.T) {
 	}
 
 	// A second run with no change writes nothing.
-	var before corev1.ConfigMap
+	var before v1alpha1.SandboxPodSet
 	c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &before)
 	if _, err := l.Reconcile(context.Background(), ctrl.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	var after corev1.ConfigMap
+	var after v1alpha1.SandboxPodSet
 	c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: execList}, &after)
 	if after.ResourceVersion != before.ResourceVersion {
 		t.Fatal("a run with no change wrote the list")

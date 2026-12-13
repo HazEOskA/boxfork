@@ -125,7 +125,7 @@ func runOperator(args []string) error {
 	startTimeout := fl.Duration("move-start-timeout", 5*time.Minute, "the longest a move waits for the next pod of a sandbox to run; then the next pod is deleted, the move fails and the sandbox stays")
 	leaderElect := fl.Bool("leader-elect", false, "reconcile only while this operator holds the lease <release>-boxfork-operator in the namespace: one operator runs at a time, also in a rollout")
 	agentNamespace := fl.String("agent-namespace", "", "the namespace of the node agents: a move off a node where no agent runs fails at once, and says so (empty: no check)")
-	execList := fl.String("exec-allow-list", "", "the ConfigMap that lists the pods of the release's Sandboxes, which the chart's admission policy permits the API service an exec into (empty: no list)")
+	execList := fl.String("exec-allow-list", "", "the SandboxPodSet that lists the pods of the release's Sandboxes, which the chart's admission policy permits the API service an exec into (empty: no list)")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
