@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound,  # noqa: E402
-                      BridgeCut, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+                      BridgeCut, CloseNotConfirmed, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
@@ -2829,14 +2829,7 @@ class TestPorts(Base):
         with self.Sandbox.create(url=self.over_https()) as sbx:
             stream = sbx.open_port(port)
             stream.sendall(b"x" * size)
-            if self.client == "sync":
-                stream.close()
-            else:
-                # asyncio has no end of an input over HTTPS, so its close
-                # cannot learn that the program has the bytes, and says so.
-                with self.assertRaises(BoxforkError) as raised:
-                    stream.close()
-                self.assertIn("cannot know", str(raised.exception))
+            stream.close()
             for _ in range(1500):
                 if got:
                     break
@@ -2868,6 +2861,84 @@ class TestPorts(Base):
                 break
             time.sleep(0.02)
         self.assertEqual(got, [size] * 6, "close() came back before the program had the bytes")
+
+    def test_a_close_over_https_loses_no_byte_in_silence(self):
+        """A close that comes back means that the program has every byte.
+
+        Over HTTPS the async client has no end of an input of its own: the
+        close of asyncio is that end. Its goodbye of TLS completes when the
+        program closes its side, and it fails when the program sends while
+        the close waits, which drops bytes on their way. The kill right after
+        each close cuts what is still on its way.
+        """
+        size = 4 << 20
+        got = []
+        ports = [InTheSandbox(self, _counts_what_it_got(got, 0.002)).port,
+                 InTheSandbox(self, _counts_while_it_answers(got)).port]
+        outcomes = []
+        for _ in range(3):
+            for port in ports:
+                sbx = self.Sandbox.create(url=self.over_https())
+                stream = sbx.open_port(port)
+                stream.sendall(b"x" * size)
+                counted = len(got)
+                try:
+                    stream.close()
+                    said = "closed"
+                except CloseNotConfirmed:
+                    said = "not confirmed"
+                sbx.kill()
+                for _ in range(1500):
+                    if len(got) > counted:
+                        break
+                    time.sleep(0.02)
+                outcomes.append((said, got[counted] if len(got) > counted else None))
+        self.assertEqual([o for o in outcomes if o[0] == "closed" and o[1] != size], [],
+                         "close() came back with no error, and the program did not get every byte")
+        # The program that only reads closes its side at the end of its input.
+        self.assertEqual([said for said, _ in outcomes[0::2]], ["closed"] * 3)
+        if self.client == "sync":
+            self.assertEqual([said for said, _ in outcomes], ["closed"] * 6)
+
+    def test_a_close_that_cannot_know_says_so(self):
+        """A program that holds its side open confirms nothing."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        port = InTheSandbox(self, _holds_its_side_open(release)).port
+        for url in (None, self.over_https()):
+            with self.Sandbox.create(url=url) as sbx:
+                stream = sbx.open_port(port)
+                stream.sendall(b"x")
+                with self.assertRaises(CloseNotConfirmed):
+                    stream.close()
+
+    def test_a_bridge_cut_while_close_waits_is_bridge_cut(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        port = InTheSandbox(self, _holds_its_side_open(release)).port
+        for url in (None, self.over_https()):
+            sbx = self.Sandbox.create(url=url)
+            stream = sbx.open_port(port)
+            stream.sendall(b"x")
+            killer = threading.Timer(0.3, sbx.kill)
+            killer.start()
+            self.addCleanup(killer.join)
+            with self.assertRaises(BridgeCut):
+                stream.close()
+
+    def test_a_close_on_the_way_out_of_an_error_does_not_hide_it(self):
+        """The error of the block goes out; a block that ended well gets the error of the close."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        port = InTheSandbox(self, _holds_its_side_open(release)).port
+        with self.Sandbox.create() as sbx:
+            with self.assertRaises(ValueError):
+                with sbx.open_port(port) as stream:
+                    stream.sendall(b"x")
+                    raise ValueError("the block's own error")
+            with self.assertRaises(CloseNotConfirmed):
+                with sbx.open_port(port) as stream:
+                    stream.sendall(b"x")
 
     def test_a_forward_over_https_carries_every_byte_a_local_client_sends(self):
         """A local client that sends a large input and then ends it loses no byte.
@@ -3310,9 +3381,6 @@ class TestPortsOfTheAsyncClient(Base):
             with sbx.open_port(echo.port) as stream:
                 stream.sendall(b"hello")
                 self.assertEqual(stream.recv(), b"hello")
-                # Over HTTPS close() cannot learn that the program has the bytes, and says so.
-                with self.assertRaises(BoxforkError):
-                    stream.close()
         self.assertEqual([r.getMessage() for r in said], [])
 
     def test_closing_a_bridge_over_https_does_not_wait_for_the_program(self):
@@ -3330,8 +3398,8 @@ class TestPortsOfTheAsyncClient(Base):
             stream = sbx.open_port(quiet.port)
             stream.sendall(b"hello")
             start = time.monotonic()
-            # Over HTTPS close() cannot learn that the program has the bytes, and says so.
-            with self.assertRaises(BoxforkError):
+            # The program holds its side open, so nothing confirms the bytes.
+            with self.assertRaises(CloseNotConfirmed):
                 stream.close()
             spent = time.monotonic() - start
             self.assertLess(spent, 5.0, "close() waited %.1f s for the program in the sandbox" % spent)

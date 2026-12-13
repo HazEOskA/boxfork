@@ -70,8 +70,8 @@ async function inItsOwnProgram(runtime: "node" | "bun", server: TestServer): Pro
   }
 }
 
-/** What close() under Bun over HTTPS throws, as it cannot know that the bytes arrived. */
-const cannotKnow = (c: { kind: string; message: string }) => [c.kind, c.message.includes("under Bun over HTTPS close() cannot know")];
+/** The kind of error that close() threw, or "closed". */
+const kindOf = (c: string | { kind: string }) => (typeof c === "string" ? c : c.kind);
 
 describe("the port bridge", () => {
   for (const [runtime, over] of [["node", "http"], ["node", "https"], ["bun", "http"], ["bun", "https"]] as const) {
@@ -84,8 +84,8 @@ describe("the port bridge", () => {
         // Bun has no end of a write side under TLS: refused with what to do, and the bridge stays as it was.
         expect([seen.endInput.kind, seen.endInput.message.includes("not available over HTTPS under Bun")]).toEqual(["BoxforkError", true]);
         // So close() cannot learn that the program has the bytes, and it says so.
-        expect(cannotKnow(seen.echo.closed)).toEqual(["BoxforkError", true]);
-        expect(cannotKnow(seen.endInput.closed)).toEqual(["BoxforkError", true]);
+        expect(kindOf(seen.echo.closed)).toBe("CloseNotConfirmed");
+        expect(kindOf(seen.endInput.closed)).toBe("CloseNotConfirmed");
       } else {
         expect(seen.echo.closed).toBe("closed");
         // The end of the input leaves the answer of the port.
@@ -96,7 +96,7 @@ describe("the port bridge", () => {
       // close() loses no byte that sendAll took, and never in silence: it comes back when the
       // program has them all, or it throws. The kill after each close cuts what is still on its way.
       if (bunTLS) {
-        expect(seen.closeKeeps.map(cannotKnow)).toEqual(Array(6).fill(["BoxforkError", true]));
+        expect(seen.closeKeeps.map(kindOf)).toEqual(Array(6).fill("CloseNotConfirmed"));
       } else {
         expect(seen.closeKeeps).toEqual(Array(6).fill("closed"));
         await until(() => counted.length === 6, "the counts of the programs");

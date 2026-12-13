@@ -2,7 +2,7 @@
 // test server. The cases are those of TestPorts of the Python SDK.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
-import { APIError, BoxforkError, BridgeCut, NotFound, PortStream, Sandbox } from "../src/index.ts";
+import { APIError, BoxforkError, BridgeCut, CloseNotConfirmed, NotFound, PortStream, Sandbox } from "../src/index.ts";
 import {
   aPartThenAReset, aPartThenSilence, answerThenEndItsSide, Client, countsWhatItGot, echo, page, PART, type Program, program,
   readAllThenAnswer, type Serve, silent,
@@ -240,8 +240,7 @@ describe("openPort", () => {
     const sbx = await Sandbox.create();
     const stream = await sbx.openPort(held.port);
     await stream.sendAll("x");
-    const e = await rejects(stream.close(), BoxforkError);
-    expect(e.message).toContain("bytes that were still on their way can be lost");
+    await rejects(stream.close(), CloseNotConfirmed);
   });
 
   test("a bridge cut while close waits is BridgeCut", async () => {
