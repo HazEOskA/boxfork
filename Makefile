@@ -117,11 +117,13 @@ test-typescript: testserver
 	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run typecheck && bun test
 
 # The installer against stand-ins for Docker, gVisor, the NVIDIA tools and
-# systemd; nothing is installed. Run under dash as well where there is one,
-# because the installer has to work in a plain POSIX shell.
+# systemd, and the installer of the client against a stand-in Mac; nothing
+# is installed. Run under dash as well where there is one, because the
+# installers have to work in a plain POSIX shell.
 test-install:
 	sh scripts/install_test.sh
-	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh; fi
+	sh scripts/install_client_test.sh
+	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh && TEST_SH=dash sh scripts/install_client_test.sh; fi
 
 # The mechanical writing rules of docs/STYLE.md for every page of the
 # documentation, and the links between the pages.
