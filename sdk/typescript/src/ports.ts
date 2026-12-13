@@ -586,8 +586,7 @@ export class PortForward {
   readonly port: number;
   /** The local address that the listener took. */
   readonly host = "127.0.0.1";
-  /** The local port that the listener took. */
-  localPort = 0;
+  #localPort = 0;
   #conn: Connection;
   #lastError?: Error;
   #stop?: () => void;
@@ -620,7 +619,7 @@ export class PortForward {
           },
         },
       });
-      this.localPort = listener.port;
+      this.#localPort = listener.port;
       this.#stop = () => listener.stop(false);
     } else {
       const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true }, (socket) => this.take(new NodeWire(socket)));
@@ -628,10 +627,15 @@ export class PortForward {
         server.once("error", no);
         server.listen(localPort, this.host, () => ok());
       });
-      this.localPort = (server.address() as net.AddressInfo).port;
+      this.#localPort = (server.address() as net.AddressInfo).port;
       this.#stop = () => server.close();
     }
     return this;
+  }
+
+  /** The local port that the listener took. */
+  get localPort(): number {
+    return this.#localPort;
   }
 
   /** The local address, as `net.connect` takes it. */
