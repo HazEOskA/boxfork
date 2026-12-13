@@ -552,6 +552,15 @@ describe("runSteps against a stand-in daemon", () => {
     }
   });
 
+  test("a step that fails for itself is not a question for its sandbox", async () => {
+    // The sandbox ran the step, so the helper asks it nothing more: no probe.
+    const daemon = await scripted((_w, n) => (n === 1 ? [200, { ...NO_OUTPUT, exit_code: 3 }] : [200, NO_OUTPUT]));
+    const failed = await rejects(runSteps(["exit 3", "echo two"], { url: daemon.url, apiKey: SOME_KEY }), StepFailed);
+    expect([failed.step, failed.result.exitCode]).toEqual([1, 3]);
+    expect(daemon.commands).toEqual(["sbx_1"]);
+    expect(daemon.made).toEqual(["sbx_1"]);
+  });
+
   test("a sandbox that somebody paused is not an end", async () => {
     const daemon = await scripted((_w, n) => (n === 1 ? [200, NO_OUTPUT] : [409, anError("sandbox_paused", "the sandbox is paused; resume it first")]));
     const e = await rejects(runSteps(["echo one", "echo two"], { url: daemon.url, apiKey: SOME_KEY }), APIError);
