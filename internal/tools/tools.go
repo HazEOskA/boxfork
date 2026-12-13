@@ -429,6 +429,9 @@ func (k *Kit) create(ctx context.Context, args json.RawMessage) Result {
 		MemoryMB       int      `json:"memory_mb"`
 		TimeoutSeconds *float64 `json:"timeout_seconds"`
 		Network        *bool    `json:"network"`
+		// Metadata is for a session, which marks what it makes as its own.
+		// It is left out of the schema: a model has no use for it.
+		Metadata map[string]string `json:"metadata"`
 	}
 	if bad := decode(args, &a); bad != nil {
 		return *bad
@@ -436,7 +439,7 @@ func (k *Kit) create(ctx context.Context, args json.RawMessage) Result {
 	if a.GPU < 0 {
 		return fail(CodeInvalid, "Invalid arguments: gpu cannot be negative.")
 	}
-	req := sandbox.CreateRequest{Image: a.Image, Snapshot: a.Snapshot, CPUs: a.CPUs, MemoryMB: a.MemoryMB, Network: a.Network}
+	req := sandbox.CreateRequest{Image: a.Image, Snapshot: a.Snapshot, CPUs: a.CPUs, MemoryMB: a.MemoryMB, Network: a.Network, Metadata: a.Metadata}
 	if a.GPU > 0 {
 		req.GPU = &gpu.Request{Count: a.GPU}
 	}
@@ -657,7 +660,8 @@ func (k *Kit) writeFile(ctx context.Context, args json.RawMessage) Result {
 
 func (k *Kit) snapshot(ctx context.Context, args json.RawMessage) Result {
 	var a struct {
-		SandboxID string `json:"sandbox_id"`
+		SandboxID string            `json:"sandbox_id"`
+		Metadata  map[string]string `json:"metadata"` // as for sandbox_create
 	}
 	if bad := decode(args, &a); bad != nil {
 		return *bad
@@ -665,7 +669,7 @@ func (k *Kit) snapshot(ctx context.Context, args json.RawMessage) Result {
 	if a.SandboxID == "" {
 		return fail(CodeInvalid, needID)
 	}
-	snap, err := k.Manager.Snapshot(ctx, a.SandboxID, nil)
+	snap, err := k.Manager.Snapshot(ctx, a.SandboxID, a.Metadata)
 	if err != nil {
 		return explain(err)
 	}
@@ -681,6 +685,9 @@ func (k *Kit) fork(ctx context.Context, args json.RawMessage) Result {
 		Count          int      `json:"count"`
 		GPU            *int     `json:"gpu"`
 		TimeoutSeconds *float64 `json:"timeout_seconds"`
+		// Metadata, as for sandbox_create, replaces the original's on the
+		// copies.
+		Metadata map[string]string `json:"metadata"`
 	}
 	if bad := decode(args, &a); bad != nil {
 		return *bad
@@ -688,7 +695,7 @@ func (k *Kit) fork(ctx context.Context, args json.RawMessage) Result {
 	if a.SandboxID == "" {
 		return fail(CodeInvalid, needID)
 	}
-	req := sandbox.ForkRequest{Count: a.Count}
+	req := sandbox.ForkRequest{Count: a.Count, Metadata: a.Metadata}
 	if a.GPU != nil {
 		if *a.GPU < 0 {
 			return fail(CodeInvalid, "Invalid arguments: gpu cannot be negative.")

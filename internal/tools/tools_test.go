@@ -588,3 +588,35 @@ func TestNeedsSandbox(t *testing.T) {
 		}
 	}
 }
+
+// A session marks what it makes as its own with metadata, which the daemon
+// keeps. A model is not asked about it: no schema lists it.
+func TestMetadataIsKeptForWhoeverMakesTheCall(t *testing.T) {
+	k := newKit(t, 0)
+	mark := obj{"boxfork.session": "agent-1"}
+	id := k.ok("sandbox_create", obj{"metadata": mark}).Created[0]
+	if sb, _ := k.d.Manager.Get(id); sb.Metadata["boxfork.session"] != "agent-1" {
+		t.Fatalf("the sandbox has %v", sb.Metadata)
+	}
+	snap := data(t, k.ok("sandbox_snapshot", obj{"sandbox_id": id, "metadata": obj{"boxfork.session": "agent-1", "step": "2"}}))["snapshot_id"].(string)
+	if s, _ := k.d.Manager.GetSnapshot(snap); s.Metadata["boxfork.session"] != "agent-1" || s.Metadata["step"] != "2" {
+		t.Fatalf("the snapshot has %v", s.Metadata)
+	}
+	// On copies it replaces what the original has; left out, they keep it.
+	kept := k.ok("sandbox_fork", obj{"sandbox_id": id}).Created[0]
+	other := k.ok("sandbox_fork", obj{"sandbox_id": id, "metadata": obj{"boxfork.session": "agent-2"}}).Created[0]
+	if a, _ := k.d.Manager.Get(kept); a.Metadata["boxfork.session"] != "agent-1" {
+		t.Fatalf("a copy with no metadata given has %v", a.Metadata)
+	}
+	if b, _ := k.d.Manager.Get(other); b.Metadata["boxfork.session"] != "agent-2" {
+		t.Fatalf("a copy with metadata given has %v", b.Metadata)
+	}
+	if res := k.call("sandbox_create", obj{"metadata": obj{"n": 7}}); !res.IsError || res.Code != tools.CodeInvalid {
+		t.Fatalf("metadata that is not text: %+v", res)
+	}
+	for _, tool := range tools.List() {
+		if _, listed := tool.InputSchema["properties"].(map[string]any)["metadata"]; listed {
+			t.Errorf("the schema of %s shows metadata to the model", tool.Name)
+		}
+	}
+}
