@@ -21,6 +21,12 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   `install-client.sh` contains the checksums of the two archives of its release, and installs no archive with a different checksum.
   The release workflow installs each archive on a Mac of its chip type, and `boxfork version` and `boxfork mcp` must answer before it publishes.
   The program has no signature of Apple. [Install the client on a Mac](docs/install.md#install-the-client-on-a-mac) tells what to do with a file that a browser downloaded.
+- The TypeScript SDK has the calls of the Python SDK ([#55](https://github.com/mvplab-ai/boxfork/issues/55)).
+  New are the pool calls, `Volume.create` with a placement, and the port bridge: `Sandbox.forward`, `Sandbox.openPort` and `BridgeCut`.
+  Under Bun over HTTPS, a port bridge has no end of an input.
+- The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
+  Its tool kit refuses a negative `gpu` at the start.
+- [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
 
 ### Changed
 

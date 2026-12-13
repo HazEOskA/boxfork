@@ -985,9 +985,8 @@ These clients of the project speak it, and each is a short read:
 
 - The CLI, `boxfork port-forward`. [cmd/boxfork/portforward.go](../../cmd/boxfork/portforward.go) is the whole command.
 - The Python SDK, `Sandbox.forward` and `Sandbox.open_port`. See [python-sdk.md](python-sdk.md#ports).
+- The TypeScript SDK, `Sandbox.forward` and `Sandbox.openPort`. See [typescript-sdk.md](typescript-sdk.md#ports).
 - The Go client, `client.Bridge`. [internal/client/ports.go](../../internal/client/ports.go) opens the connection.
-
-The TypeScript SDK does not have this route yet.
 
 #### Example
 

@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 
 import {
   BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, gpus, hostInfo, NotFound, parseMount,
-  Sandbox, SandboxReset, Snapshot, Toolkit, Unauthorized, Volume,
+  Pool, Sandbox, SandboxReset, Snapshot, Toolkit, Unauthorized, Volume,
 } from "../src/index.ts";
 
 let server: ChildProcessWithoutNullStreams;
@@ -36,6 +36,7 @@ afterAll(() => {
 });
 
 afterEach(async () => {
+  for (const pool of await Pool.list()) await pool.delete();
   for (const info of await Sandbox.list()) await (await Sandbox.connect(info.id)).kill();
   for (const snap of await Snapshot.list()) await snap.delete();
   for (const volume of await Volume.list()) await volume.delete();
@@ -320,6 +321,132 @@ describe("lifecycle", () => {
     expect((await Volume.list()).map((v) => v.name)).toEqual(["models"]);
   });
 
+  test("pools", async () => {
+    expect(await Pool.list()).toEqual([]);
+    let pool = await Pool.create({ size: 3 });
+    expect(pool.id.startsWith("pool_")).toBe(true);
+    expect([pool.image, pool.snapshot, pool.size, pool.cpus, pool.memoryMb, pool.network, pool.lastError]).toEqual(["ubuntu:24.04", "", 3, 2, 1024, true, ""]);
+    near(pool.createdAt!.getTime() / 1000, now(), 60);
+    pool = await pool.wait(10);
+    expect([pool.ready, pool.size]).toEqual([3, 3]);
+    // What waits is nobody's sandbox yet.
+    expect(await Sandbox.list()).toEqual([]);
+
+    // A create with no image is a create of the pool's kind: it is one of the
+    // three, and the pool is filled again behind it.
+    const sbx = await Sandbox.create({ metadata: { job: "7" }, timeout: 600 });
+    expect((await Sandbox.list()).map((s) => s.id)).toEqual([sbx.id]);
+    const info = await sbx.info();
+    expect([info.image, info.metadata]).toEqual(["ubuntu:24.04", { job: "7" }]);
+    near(info.expiresAt!.getTime() / 1000, now() + 600);
+    expect((await sbx.run("echo hi")).stdout).toBe("hi\n");
+    expect((await pool.wait(10)).ready).toBe(3);
+    // One of another kind is not, and leaves the pool as it is.
+    await Sandbox.create({ image: "python:3.12" });
+    await Sandbox.create({ env: { A: "1" } });
+    expect((await pool.refresh()).ready).toBe(3);
+
+    // Asked for again, it is the same pool with another size.
+    const same = await Pool.create({ image: "ubuntu:24.04", size: 1, cpus: 2, memoryMb: 1024 });
+    expect([same.id, same.size]).toEqual([pool.id, 1]);
+    expect((await Pool.list()).map((p) => p.id)).toEqual([pool.id]);
+    const grown = await (await same.resize(2)).wait(10);
+    expect([grown.id, grown.size, grown.ready]).toEqual([pool.id, 2, 2]);
+
+    // A pool of a snapshot serves creates from that snapshot.
+    await sbx.files.write(p("pooled.txt"), "kept");
+    const snap = await sbx.snapshot();
+    const ofSnap = await (await Pool.create({ snapshot: snap, size: 1, network: false })).wait(10);
+    expect([ofSnap.snapshot, ofSnap.image, ofSnap.network]).toEqual([snap.id, "", false]);
+    expect(ofSnap.id).not.toBe(pool.id);
+    const copy = await Sandbox.create({ snapshot: snap, network: false });
+    const copied = await copy.info();
+    expect([copied.snapshot, copied.network]).toEqual([snap.id, false]);
+    const inUse = await rejects(snap.delete(), APIError);
+    expect([inUse.status, inUse.code]).toEqual([409, "in_use"]);
+    expect(inUse.message).toContain(ofSnap.id);
+
+    for (const bad of [{ size: 0 }, { size: 1, cpus: -1 }, { image: "not an image", size: 1 }]) {
+      expect([bad, (await rejects(Pool.create(bad), APIError)).code]).toEqual([bad, "invalid_request"]);
+    }
+    await rejects(Pool.create({ snapshot: "snap_nope", size: 1 }), NotFound);
+
+    // A pool that cannot be filled says why, and wait() does not sit it out.
+    const broken = await Pool.create({ image: "registry.invalid/none:1", size: 1 });
+    expect((await rejects(broken.wait(10), BoxforkError)).message).toContain("cannot be started");
+    expect((await broken.refresh()).lastError).not.toBe("");
+
+    // The host keeps so many ready in all its pools, and no more.
+    const limit = await rejects(Pool.create({ image: "python:3.12", size: 64 }), APIError);
+    expect([limit.status, limit.code]).toEqual([429, "limit_reached"]);
+    expect((await rejects(grown.resize(64), APIError)).code).toBe("limit_reached");
+    expect((await grown.refresh()).size).toBe(2);
+
+    // wait() gives up when told to, and says how far the pool got.
+    const { Connection } = await import("../src/http.ts");
+    const behind = new Pool({ id: grown.id, size: 9 } as never, new Connection());
+    behind.refresh = async () => behind;
+    const began = performance.now();
+    const late = await rejects(behind.wait(0.2), DOMException);
+    expect([late.name, late.message.includes("0 of 9")]).toEqual(["TimeoutError", true]);
+    expect(performance.now() - began).toBeLessThan(5000);
+
+    await ofSnap.delete();
+    await rejects(ofSnap.refresh(), NotFound);
+    // Resizing a pool that is gone does not make it again.
+    await rejects(ofSnap.resize(1), NotFound);
+    expect((await Pool.list()).map((p) => p.id)).not.toContain(ofSnap.id);
+    expect((await Pool.list()).length).toBe(2);
+    await rejects(ofSnap.delete(), NotFound);
+    // The sandboxes handed out stay.
+    expect((await Sandbox.connect(copy.id)).id).toBe(copy.id);
+    expect((await Sandbox.connect(sbx.id)).id).toBe(sbx.id);
+  });
+
+  test("placement", async () => {
+    // A control service picks a cluster by the placement; one host takes it and ignores it.
+    const { Connection } = await import("../src/http.ts");
+    const sent: [string, unknown][] = [];
+    const real = Connection.prototype.call;
+    Connection.prototype.call = function (this: InstanceType<typeof Connection>, method: string, path: string, query?: Record<string, string>, json?: unknown) {
+      if (method === "POST") sent.push([path, (json as { placement?: unknown } | undefined)?.placement]);
+      return real.call(this, method, path, query, json);
+    } as typeof real;
+    let sbx: Sandbox;
+    try {
+      sbx = await Sandbox.create({ placement: { region: "eu-west-1", cloud: "aws" } });
+      await Volume.create("placed", { placement: { region: "eu-west-1" } });
+      await Pool.create({ size: 1, placement: { cloud: "aws" } });
+      await Sandbox.create();
+    } finally {
+      Connection.prototype.call = real;
+    }
+    expect((await sbx.run("echo placed")).stdout).toBe("placed\n");
+    expect(sent).toEqual([
+      ["/v1/sandboxes", { region: "eu-west-1", cloud: "aws" }],
+      ["/v1/volumes", { region: "eu-west-1" }],
+      ["/v1/pools", { cloud: "aws" }],
+      ["/v1/sandboxes", undefined],
+    ]);
+  });
+
+  test("gpus are those of the last state the object got", async () => {
+    // A sandbox that woke can have other GPUs. The test server gives a woken
+    // sandbox the same ones, so a stand-in answers with none.
+    const sbx = await Sandbox.create({ gpu: 1 });
+    const woke = { id: sbx.id, image: "x", state: "running", isolation: "container", cpus: 1, memory_mb: 1, network: true, created_at: new Date().toISOString(), gpus: [] };
+    const other = await listener(200, [], JSON.stringify(woke));
+    try {
+      const { Connection } = await import("../src/http.ts");
+      const seen = new Sandbox(await sbx.info(), new Connection({ url: other.url, apiKey: "abx_some_key_0000000000000" }));
+      expect(seen.gpus.map((g) => g.name)).toEqual(["NVIDIA A100"]);
+      await seen.info();
+      expect(seen.gpus).toEqual([]);
+    } finally {
+      other.close();
+    }
+  });
+
   test("gpus", async () => {
     expect((await gpus()).map((g) => [g.name, g.sandboxId, g.missing, g.suspect])).toEqual([["NVIDIA A100", "", false, false]]);
     const sbx = await Sandbox.create({ gpu: 1 });
@@ -538,6 +665,20 @@ describe("toolkit", () => {
     }
     // A sandbox the model named that is gone is not replaced by guesswork.
     expect((await Sandbox.list()).length).toBe(1);
+  });
+
+  test("bad session settings", () => {
+    // Refused at the start, as boxfork mcp refuses them.
+    for (const [options, say] of [[{ gpu: -1 }, "gpu cannot be negative"], [{ idleTimeout: 0 }, "idleTimeout must be more than zero"]] as [object, string][]) {
+      let caught: unknown;
+      try {
+        new Toolkit({ url: "http://127.0.0.1:1", apiKey: "abx_some_key_0000000000000", ...options });
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(BoxforkError);
+      expect((caught as Error).message).toContain(say);
+    }
   });
 
   test("no daemon", async () => {

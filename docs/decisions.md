@@ -180,8 +180,11 @@ The project has no account, no licence key and no telemetry, and it works on a n
 ## 11. Python gets new features first, and TypeScript follows
 
 **Decision.** New features go into the Python SDK first.
-The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level, in the stage "Version 2: reach".
+The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) keeps the list of the calls that it does not have yet.
 On 5 December 2026 it had all calls except the pool calls.
+
+The work of issue #55 then added the pool calls, the port bridge and `runSteps`.
+[The reference page of the TypeScript SDK](reference/typescript-sdk.md#what-the-python-sdk-has-and-this-sdk-does-not) gives what it does not have, with the reason for each.
 
 The first form of this decision was "Python is the only SDK that gets new work". The owner changed it on 5 December 2026 ([#31](https://github.com/mvplab-ai/boxfork/issues/31)).
 

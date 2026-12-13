@@ -167,7 +167,7 @@ fmt.Errorf("the API key file %s can be read by other users of this machine (mode
 | [internal/tools](internal/tools) | The tools that a model can call, and the code that runs a call. |
 | [scripts](scripts) | The installer, the first-boot script, their tests, the proof scripts, the checker for the documentation. |
 | [sdk/python](sdk/python) | The Python SDK. |
-| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has all calls except the pool calls. It gets new features after the Python SDK. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level. |
+| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has the calls of the Python SDK, and it gets new features after the Python SDK. [docs/reference/typescript-sdk.md](docs/reference/typescript-sdk.md) gives what it does not have, and issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) keeps the list. |
 
 All Go packages are below `internal/` or `cmd/`. No Go package is a public library.
 

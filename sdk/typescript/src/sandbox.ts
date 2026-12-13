@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 
 import { BoxforkError, fromResponse, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
+import { forward, openPort, type PortForward, type PortStream } from "./ports.js";
 
 /** A GPU of the host. */
 export interface GPU {
@@ -95,14 +96,14 @@ export interface CommandResult {
 
 /** A command run with `check` ended with a non-zero exit code, a signal or a timeout. */
 export class CommandError extends BoxforkError {
-  constructor(readonly result: CommandResult) {
+  constructor(readonly result: CommandResult, what = "the command") {
     const why = result.timedOut
       ? "timed out"
       : result.signal
         ? `was ended by signal ${result.signal}`
         : `exited with code ${result.exitCode}`;
     const tail = (result.stderr || result.stdout).trim().slice(-500);
-    super(`the command ${why}` + (tail ? `: ${tail}` : ""));
+    super(`${what} ${why}` + (tail ? `: ${tail}` : ""));
   }
 }
 
@@ -128,8 +129,13 @@ interface RawSandbox {
   workdir?: string;
 }
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
+interface RawPool {
+  id: string; image?: string; snapshot?: string; size?: number; cpus?: number; memory_mb?: number; network?: boolean;
+  created_at?: string; ready?: number; last_error?: string;
+}
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
-interface RawSnapshot { id: string; sandbox_id?: string; image?: string; metadata?: Record<string, string>; created_at: string; excluded_paths?: string[] }
+/** @internal */
+export interface RawSnapshot { id: string; sandbox_id?: string; image?: string; metadata?: Record<string, string>; created_at: string; excluded_paths?: string[] }
 interface RawResult { stdout: string; stderr: string; exit_code: number; signal?: string; timed_out?: boolean; truncated?: boolean; error?: string }
 interface RawEvent { type: string; data?: string; exit_code?: number; signal?: string; timed_out?: boolean; error?: string; message?: string; code?: string }
 
@@ -468,10 +474,15 @@ export class Volume {
   /**
    * Makes an empty volume. A name is lower-case letters, digits, '.', '_' and
    * '-'; one that is taken throws an APIError with the code "already_exists".
+   *
+   * `placement` is as for `Sandbox.create`. Through a control service, the
+   * sandboxes that mount the volume start in its cluster.
    */
-  static async create(name: string, options: ConnectionOptions = {}): Promise<Volume> {
+  static async create(name: string, options: ConnectionOptions & { placement?: Record<string, string> } = {}): Promise<Volume> {
     const conn = new Connection(options);
-    return new Volume(await conn.call<RawVolume>("POST", "/v1/volumes", undefined, { name }), conn);
+    const body: Record<string, unknown> = { name };
+    if (options.placement && Object.keys(options.placement).length) body.placement = options.placement;
+    return new Volume(await conn.call<RawVolume>("POST", "/v1/volumes", undefined, body), conn);
   }
 
   /** Lists the volumes on the host. */
@@ -489,6 +500,144 @@ export class Volume {
   /** Deletes the volume and everything in it. Refused while a sandbox has it mounted, a suspended one included. */
   async delete(): Promise<void> {
     await this.connection.call("DELETE", "/v1/volumes/" + encodeURIComponent(this.name));
+  }
+}
+
+export interface PoolOptions extends ConnectionOptions {
+  /** Container image of the sandboxes. Left out, the host's default, as for `Sandbox.create`. */
+  image?: string;
+  /** How many sandboxes to keep ready. The minimum is 1. */
+  size: number;
+  /** A snapshot, or its id, to start the sandboxes from instead of an image. */
+  snapshot?: string | Snapshot;
+  cpus?: number;
+  memoryMb?: number;
+  /** False gives sandboxes cut off from the network. */
+  network?: boolean;
+  /**
+   * As for `Sandbox.create`. Through a control service, a pool of the same
+   * kind in another cluster is another pool.
+   */
+  placement?: Record<string, string>;
+}
+
+/** How long `Pool.wait` sleeps between two looks, in milliseconds. */
+const POOL_POLL = 50;
+
+/**
+ * Sandboxes kept started and waiting, so that creating one takes no time.
+ *
+ * The host keeps `size` sandboxes of one kind running. A `Sandbox.create`
+ * that asks for exactly that kind is handed one of them at once, and the
+ * host starts a replacement in the background:
+ *
+ *     const pool = await (await Pool.create({ image: "python:3.12", size: 8 })).wait();
+ *     const sbx = await Sandbox.create({ image: "python:3.12" }); // already running
+ *
+ * "That kind" is the image or snapshot together with `cpus`, `memoryMb` and
+ * `network`. A request with a GPU, with `env` or with `volumes` is never
+ * served from a pool: it is started the ordinary way. When the pool is empty
+ * a request is started the ordinary way too, so a pool never makes a create
+ * fail.
+ */
+export class Pool {
+  readonly id: string;
+  /** The image its sandboxes start from; "" for a pool of a snapshot. */
+  readonly image: string;
+  /** The snapshot its sandboxes start from; "" for a pool of an image. */
+  readonly snapshot: string;
+  /** How many sandboxes the pool keeps ready. */
+  readonly size: number;
+  readonly cpus: number;
+  readonly memoryMb: number;
+  readonly network: boolean;
+  readonly createdAt?: Date;
+  /** How many were ready when this was read; see `refresh`. */
+  readonly ready: number;
+  /** Why the last sandbox for the pool could not be started; "" when the last one could. The host tries again every half minute. */
+  readonly lastError: string;
+
+  /** @internal */
+  constructor(d: RawPool, private readonly connection: Connection) {
+    this.id = d.id;
+    this.image = d.image ?? "";
+    this.snapshot = d.snapshot ?? "";
+    this.size = d.size ?? 0;
+    this.cpus = d.cpus ?? 0;
+    this.memoryMb = d.memory_mb ?? 0;
+    this.network = d.network ?? false;
+    this.createdAt = d.created_at ? new Date(d.created_at) : undefined;
+    this.ready = d.ready ?? 0;
+    this.lastError = d.last_error ?? "";
+  }
+
+  /**
+   * Keeps `size` sandboxes ready, of an image or a snapshot.
+   *
+   * It returns at once; the sandboxes are started in the background (`wait`
+   * waits for them). Left out, `image`, `cpus` and `memoryMb` are the host's
+   * defaults, exactly as for `Sandbox.create`, so that a pool made with no
+   * options but `size` serves a create made with none.
+   *
+   * Asking again for a pool of the same kind does not make a second one: it
+   * changes the size of the first.
+   */
+  static async create(options: PoolOptions): Promise<Pool> {
+    const conn = new Connection(options);
+    const body: Record<string, unknown> = { size: options.size };
+    if (options.image) body.image = options.image;
+    if (options.snapshot) body.snapshot = typeof options.snapshot === "string" ? options.snapshot : options.snapshot.id;
+    if (options.cpus) body.cpus = options.cpus;
+    if (options.memoryMb) body.memory_mb = options.memoryMb;
+    if (options.network === false) body.network = false;
+    if (options.placement && Object.keys(options.placement).length) body.placement = options.placement;
+    return new Pool(await conn.call<RawPool>("POST", "/v1/pools", undefined, body), conn);
+  }
+
+  /** Lists the pools on the host. */
+  static async list(options: ConnectionOptions = {}): Promise<Pool[]> {
+    const conn = new Connection(options);
+    const d = await conn.call<{ pools: RawPool[] }>("GET", "/v1/pools");
+    return d.pools.map((p) => new Pool(p, conn));
+  }
+
+  /** The pool as it is now. Throws NotFound if it was deleted. */
+  async refresh(): Promise<Pool> {
+    return new Pool(await this.connection.call<RawPool>("GET", "/v1/pools/" + encodeURIComponent(this.id)), this.connection);
+  }
+
+  /**
+   * Waits until the pool has all its sandboxes ready, and returns it as it
+   * is then. Throws BoxforkError with the host's reason as soon as a sandbox
+   * for it cannot be started, and a DOMException named "TimeoutError" after
+   * `timeout` seconds.
+   */
+  async wait(timeout = 120): Promise<Pool> {
+    const deadline = performance.now() + timeout * 1000;
+    for (;;) {
+      const pool = await this.refresh();
+      if (pool.ready >= pool.size) return pool;
+      if (pool.lastError) throw new BoxforkError("the pool's sandboxes cannot be started: " + pool.lastError);
+      if (performance.now() >= deadline) {
+        throw new DOMException(`pool ${pool.id} has ${pool.ready} of ${pool.size} sandboxes ready after ${timeout} seconds`, "TimeoutError");
+      }
+      await new Promise((ok) => setTimeout(ok, POOL_POLL));
+    }
+  }
+
+  /**
+   * Keeps `size` sandboxes ready from now on, and returns the pool as it is
+   * then. Sandboxes beyond a smaller size are removed. Throws NotFound if the
+   * pool was deleted.
+   */
+  async resize(size: number): Promise<Pool> {
+    const d = await this.connection.call<RawPool>("PATCH", "/v1/pools/" + encodeURIComponent(this.id), undefined, { size });
+    return new Pool(d, this.connection);
+  }
+
+  /** Deletes the pool and the sandboxes waiting in it. Sandboxes that were handed out from it stay. */
+  async delete(): Promise<void> {
+    await this.connection.call("DELETE", "/v1/pools/" + encodeURIComponent(this.id));
   }
 }
 
@@ -549,15 +698,20 @@ export class Sandbox {
   readonly id: string;
   readonly commands: Commands;
   readonly files: Files;
-  /** The GPUs attached when the sandbox was started. */
-  readonly gpus: GPU[];
+  /** The sandbox as the object last saw it. */
+  #info: SandboxInfo;
 
   /** @internal */
   constructor(info: SandboxInfo, readonly connection: Connection) {
     this.id = info.id;
-    this.gpus = info.gpus;
+    this.#info = info;
     this.commands = new Commands(this);
     this.files = new Files(this);
+  }
+
+  /** The GPUs of the sandbox, from the last state that the object got. It does not ask the daemon. */
+  get gpus(): GPU[] {
+    return [...this.#info.gpus];
   }
 
   /** Starts a sandbox. */
@@ -602,7 +756,13 @@ export class Sandbox {
 
   /** The sandbox as the daemon sees it now. */
   async info(): Promise<SandboxInfo> {
-    return infoOf(await this.connection.call<RawSandbox>("GET", sandboxPath(this.id)));
+    return this.keep(await this.connection.call<RawSandbox>("GET", sandboxPath(this.id)));
+  }
+
+  /** Keeps an answer of the daemon as the state of the object, and returns it. */
+  private keep(d: RawSandbox): SandboxInfo {
+    this.#info = infoOf(d);
+    return this.#info;
   }
 
   /** Runs a command. The same as `commands.run`. */
@@ -647,21 +807,21 @@ export class Sandbox {
   async reset(snapshot: string | Snapshot, options: { env?: Record<string, string> } = {}): Promise<void> {
     const body: Record<string, unknown> = { snapshot: typeof snapshot === "string" ? snapshot : snapshot.id };
     if (options.env) body.env = options.env;
-    await this.connection.call("POST", sandboxPath(this.id, "/reset"), undefined, body);
+    this.keep(await this.connection.call<RawSandbox>("POST", sandboxPath(this.id, "/reset"), undefined, body));
   }
 
   /** Freezes every process. The timeout stops while it is paused. */
   async pause(): Promise<void> {
-    await this.connection.call("POST", sandboxPath(this.id, "/pause"));
+    this.keep(await this.connection.call<RawSandbox>("POST", sandboxPath(this.id, "/pause")));
   }
 
   async resume(): Promise<void> {
-    await this.connection.call("POST", sandboxPath(this.id, "/resume"));
+    this.keep(await this.connection.call<RawSandbox>("POST", sandboxPath(this.id, "/resume")));
   }
 
   /** Makes the sandbox expire this many seconds from now; 0 means never. */
   async setTimeout(seconds: number): Promise<void> {
-    await this.connection.call("POST", sandboxPath(this.id, "/timeout"), undefined, { timeout_seconds: seconds });
+    this.keep(await this.connection.call<RawSandbox>("POST", sandboxPath(this.id, "/timeout"), undefined, { timeout_seconds: seconds }));
   }
 
   /** Removes the sandbox and everything in it. False if it was already gone. */
@@ -673,6 +833,26 @@ export class Sandbox {
       if (e instanceof NotFound) return false;
       throw e;
     }
+  }
+
+  /**
+   * Listens on a local port and gives each connection to `port` in the sandbox.
+   *
+   * It listens on 127.0.0.1, on `localPort` or on a free port when that is 0.
+   * `address` and `url` say where. Close it, or use it with `await using`, to
+   * stop listening and to end the connections that are open.
+   */
+  forward(port: number, options: { localPort?: number } = {}): Promise<PortForward> {
+    return forward(this.connection, this.id, port, options.localPort ?? 0);
+  }
+
+  /**
+   * One connection to `port` in the sandbox, for a caller that wants no local
+   * listener. A port that nothing listens on throws APIError with the code
+   * `port_closed`.
+   */
+  openPort(port: number): Promise<PortStream> {
+    return openPort(this.connection, this.id, port);
   }
 
   /** Lets `await using sbx = await Sandbox.create()` remove the sandbox at the end of the block. */

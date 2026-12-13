@@ -8,11 +8,16 @@
  *     console.log((await sbx.run("python3 /work/hello.py")).stdout);
  *     await sbx.kill();
  */
-export { BoxforkError, APIError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized } from "./errors.js";
+export {
+  BoxforkError, APIError, BridgeCut, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized,
+} from "./errors.js";
 export type { ConnectionOptions } from "./http.js";
-export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Sandbox, Snapshot, Volume } from "./sandbox.js";
+export { PortForward, PortStream } from "./ports.js";
+export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Pool, Sandbox, Snapshot, Volume } from "./sandbox.js";
 export type {
-  CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, KernelInfo, Mount, RunOptions, SandboxInfo, WriteOptions,
+  CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, KernelInfo, Mount, PoolOptions, RunOptions, SandboxInfo, WriteOptions,
 } from "./sandbox.js";
+export { LeftBehind, runSteps, StepFailed, TooManyRestarts } from "./steps.js";
+export type { RunStepsOptions, StepsResult } from "./steps.js";
 export { Toolkit, ToolResult } from "./toolkit.js";
 export type { ToolDefinition, ToolFormat, ToolkitOptions } from "./toolkit.js";

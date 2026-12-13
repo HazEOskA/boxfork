@@ -229,7 +229,7 @@ with Sandbox.create("python:3.12") as sbx:
 
 The Python SDK is on [PyPI](https://pypi.org/project/boxfork/), and its source is in [sdk/python](sdk/python).
 New features come to the Python SDK first.
-The [TypeScript SDK](sdk/typescript) has all calls except the pool calls, and issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
+The [TypeScript SDK](sdk/typescript) has the calls of the Python SDK. [docs/reference/typescript-sdk.md](docs/reference/typescript-sdk.md) gives each call and the few differences.
 
 ### Give it to an agent
 
@@ -301,7 +301,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 - The Python SDK, the TypeScript SDK, the CLI, the MCP server and the tool kit for any model.
 - A coding agent in a sandbox with `boxfork run`, a terminal with `boxfork shell`, and a port of a sandbox through the API with `boxfork port-forward`.
 - A provider of [OpenEnv](https://github.com/huggingface/OpenEnv): the client of OpenEnv ran an environment in a sandbox under gVisor ([integrations/openenv](integrations/openenv)).
-- A long task that continues after its sandbox ended: `run_steps` in the Python SDK saves the files after each step ([guide.md](docs/guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one)).
+- A long task that continues after its sandbox ended: `run_steps` in the Python SDK and `runSteps` in the TypeScript SDK save the files after each step ([guide.md](docs/guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one)).
 - A GPU sandbox: `nvidia-smi` and a CUDA program ran under gVisor on an NVIDIA L4 on Google Cloud ([gcp.md](docs/gcp.md#what-ran-on-a-real-project)).
 - Kubernetes: the operator, snapshots, forks, pools and the move of sandboxes when a node drains.
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
@@ -337,7 +337,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
 | **Next** | A trusted isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)), and one GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) |
-| **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)), and the TypeScript SDK level with Python ([#55](https://github.com/mvplab-ai/boxfork/issues/55)) |
+| **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) |
 | **Next** | A plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)), and an OpenAPI file of the API ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
@@ -356,6 +356,7 @@ The site [boxfork.dev](https://boxfork.dev/) has all pages, with a search.
 | [docs/k3s.md](docs/k3s.md) | How to run boxfork on three Linux machines with k3s |
 | [docs/reference/cli.md](docs/reference/cli.md) | Each command and flag of the CLI |
 | [docs/reference/python-sdk.md](docs/reference/python-sdk.md) | Each call of the Python SDK |
+| [docs/reference/typescript-sdk.md](docs/reference/typescript-sdk.md) | Each call of the TypeScript SDK, and what it does not have of the Python SDK |
 | [docs/reference/http-api.md](docs/reference/http-api.md) | Each route, field and error code of the HTTP API |
 | [docs/reference/mcp-and-tools.md](docs/reference/mcp-and-tools.md) | The MCP server and the tools for models |
 | [docs/security.md](docs/security.md) | The threat model: what boxfork protects and what it does not protect |
