@@ -56,6 +56,9 @@ const CLOSE_NOT_KNOWN_BUN_TLS =
   "drops the bytes still on their way when the program sends while it reads. The connection is closed. " +
   "Read the answer to its end before close(), so that the program closes its side first, or use Node or an http:// daemon";
 
+/** Why a socket of Bun counts as cut when a write of it took nothing: see BunWire.flush. */
+const WRITE_STOPPED = "the connection took no more bytes after the other side ended it: it was reset";
+
 const onBun = Boolean((process.versions as Record<string, string | undefined>).bun);
 
 /**
@@ -249,6 +252,14 @@ class BunWire extends Wire {
   constructor(readonly canEndWrite = true) {
     super();
   }
+  /**
+   * Whether the socket is one of TLS. Over TLS a reset that a write took
+   * still fails the read, and a drain of Bun can come while TLS has no room
+   * yet, so the checks of a write that takes nothing are for TCP alone.
+   */
+  private get secure(): boolean {
+    return !this.canEndWrite;
+  }
   private outbox: { data: Uint8Array; ok: () => void; no: (e: Error) => void }[] = [];
   /** What follows once the outbox is empty: the end of the write side, and then the end of the connection. */
   private ending = false;
@@ -256,12 +267,16 @@ class BunWire extends Wire {
   private shut = false;
   private closed = false;
   private flushed?: () => void;
+  /** Set when the other side ended the connection while a write waited for room: see endCame. */
+  private endInDoubt = false;
+  /** Set when the end of the other side came: see gone. */
+  private endCameOnce = false;
 
   /** The handlers of every socket: each one finds its wire in `data`. */
   static readonly handlers: BunHandlers = {
     data: (socket, data) => (socket.data as BunWire).got(new Uint8Array(data)),
-    drain: (socket) => (socket.data as BunWire).flush(),
-    end: (socket) => (socket.data as BunWire).ended(),
+    drain: (socket) => (socket.data as BunWire).flush(true),
+    end: (socket) => (socket.data as BunWire).endCame(),
     close: (socket, error) => (socket.data as BunWire).gone(error),
     error: (socket, error) => (socket.data as BunWire).gone(error),
   };
@@ -271,8 +286,35 @@ class BunWire extends Wire {
     socket.data = this;
   }
 
+  /**
+   * The other side ended the connection. Bun gives a reset that a write took
+   * as a write of nothing, and the read after it then ends as an ordinary end
+   * (measured on Linux with Bun 1.3.11). So an end that comes while a write
+   * waits for room is not believed yet: a daemon that ended in the ordinary
+   * way still reads what the client sends, and the write goes on; after a
+   * reset it takes nothing more (see flush). A write that does not go on in
+   * CLOSE_LINGER is a cut as well.
+   */
+  private endCame(): void {
+    this.endCameOnce = true;
+    if (this.endInDoubt) return;
+    if (!this.outbox.length || this.closed || this.secure) return this.ended();
+    this.endInDoubt = true;
+    setTimeout(() => {
+      if (this.endInDoubt) this.gone(new BoxforkError(WRITE_STOPPED));
+    }, CLOSE_LINGER);
+  }
+
   private gone(error?: Error): void {
+    const ours = this.closed;
     this.closed = true;
+    // A close of Bun without an error is not the end that the other side
+    // made, where that end is in doubt, or where it did not come and a write
+    // still waits: over TLS Bun gives a reset that a write took as such a
+    // close (measured on Linux with Bun 1.3.11). A daemon that ended in the
+    // ordinary way still takes the bytes of such a write. A close that this
+    // side made is its own.
+    if (!error && !ours && (this.endInDoubt || (this.outbox.length > 0 && !this.endCameOnce))) error = new BoxforkError(WRITE_STOPPED);
     this.ended(error);
     for (const item of this.outbox.splice(0)) item.no(error ?? new BoxforkError("the connection is closed"));
     this.flushed?.();
@@ -286,11 +328,25 @@ class BunWire extends Wire {
     });
   }
 
-  private flush(): void {
+  /**
+   * Writes what the outbox holds. `drained` is true for the drain of Bun:
+   * the connection has room again, so a write that then takes nothing is a
+   * connection that takes nothing more. Bun gives a reset that a write took
+   * that way, and a drain for it again and again.
+   */
+  private flush(drained = false): void {
     while (this.outbox.length && !this.closed) {
       const item = this.outbox[0]!;
       const n = this.raw.write(item.data);
       if (n < 0) return this.gone(new BoxforkError("the connection is closed"));
+      if (n === 0 && drained && !this.secure) return this.gone(new BoxforkError(WRITE_STOPPED));
+      drained = false;
+      if (n > 0 && this.endInDoubt) {
+        // The connection still takes bytes after its end: the other side
+        // ended it in the ordinary way.
+        this.endInDoubt = false;
+        this.ended();
+      }
       if (n < item.data.length) {
         item.data = item.data.subarray(n);
         return; // the rest goes on drain

@@ -115,6 +115,31 @@ const checks = {
     await sbx.kill();
     return answerOf(stream).then((got) => ({ ended: got }), failure);
   },
+  async sendTakesTheReset() {
+    // The system gives the reset of a connection to the first call after it,
+    // and the reads after that get an end of the stream. The client reads
+    // nothing until its send failed, so the send takes the reset of the kill.
+    const rounds = Number(process.env.ROUNDS || 2);
+    const ends = [];
+    for (let round = 0; round < rounds; round++) {
+      const sbx = await sdk.Sandbox.create();
+      const stream = await sbx.openPort(ports.bigPart);
+      const piece = new Uint8Array(64 << 10);
+      const sender = (async () => {
+        try {
+          for (;;) await stream.sendAll(piece);
+        } catch (e) {
+          return failure(e);
+        }
+      })();
+      await new Promise((ok) => setTimeout(ok, 300));
+      await sbx.kill();
+      await sender;
+      ends.push(await answerOf(stream).then(() => "an ordinary end", (e) => e?.constructor?.name));
+      await stream.close().catch(() => {});
+    }
+    return ends;
+  },
   async reset(sbx) {
     const stream = await sbx.openPort(ports.resets);
     await recvAtLeast(stream, PART.length);

@@ -78,6 +78,13 @@ export const silent: Serve = {};
 export const aPartThenSilence: Serve = { open: (c) => void c.write(PART) };
 
 /**
+ * It sends a part of 192 KiB, more than a client takes in before it stops
+ * reading, and then reads all it gets: so a client that sends and reads
+ * nothing goes on sending, and nothing waits in the daemon.
+ */
+export const aBigPartThenReadsAll: Serve = { open: (c) => writeAll(c, new Uint8Array(192 << 10)) };
+
+/**
  * It sends a part of an answer and resets its connection when the client
  * sends a byte, as a program that crashes does. The byte is the handshake:
  * a reset drops what the other side did not read yet, and the part must

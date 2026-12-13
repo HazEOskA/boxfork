@@ -384,6 +384,19 @@ Under Node the SDK uses `node:net` and `node:tls`. Under Bun it uses the sockets
 The reason is the `node:net` of Bun 1.3. It reads a reset as an ordinary end, and it sends no reset.
 It also loses the answer that follows the end of an input.
 
+A send can take the reset of a cut, because the system gives a reset to the first call after it. The read after it then gets an end of the stream.
+Each runtime tells the SDK of such a send in a different way.
+We measured it on Linux on arm64, with Node 22 and Bun 1.3.11: 10 rounds for each row, directly to a daemon and through a control service.
+
+| Runtime and daemon | What the runtime gives | What `recv` gives | Rounds with an ordinary end before the SDK read it |
+|---|---|---|---|
+| Node, `http://` or `https://` | The write fails, and the socket closes with that error. | `BridgeCut` | 0 of 10, and 0 of 10 |
+| Bun, `http://` | The write takes no byte, a drain of Bun comes again and again, and the read ends in the ordinary way. | `BridgeCut` | 8 of 10, and 7 of 10 |
+| Bun, `https://` | Bun closes the socket with no error and no end. | `BridgeCut` | 2 of 10, and 7 of 10 |
+
+So under Bun the SDK reads three things as a cut: a write that takes no byte after a drain, over `http://`; an end that comes while a write waits, if the write does not go on in 2 seconds; and a close with no error, while a write waits and no end came.
+Since then each round of each row gave `BridgeCut` ([ports.ts](../../sdk/typescript/src/ports.ts), `BunWire`).
+
 ### `Sandbox.forward`
 
 `forward` gives you a local address.
@@ -1036,8 +1049,8 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 ## Not proven
 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
-- A bridge that is cut while this SDK sends on it. The system gives a reset to the first call after it, and a send can take it.
-  The Go client and the sync Python client then ask the system for the state of the connection. This SDK does not, and no test sends while a bridge is cut.
+- Under Bun, a reset that Bun takes after the SDK gave it each byte of a write, so that no write of the SDK waits.
+  Bun gives no sign of such a reset, and the read after it can end in the ordinary way. No round of the tests above did that.
 - The GPU options ran only against stand-ins, not against a real GPU.
 - The tests of the port bridge ran on macOS with Node 26 and Bun 1.3.11.
   They also ran on Linux on arm64 in a container with Node 22.23.5 and Bun 1.3.11.
