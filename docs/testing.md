@@ -40,7 +40,7 @@ GitHub Actions runs the first and the third level for each push and each pull re
 | Tests of the Kubernetes operator | [operator/](../operator) | Fake clients of Kubernetes, a containerd in memory and a registry in memory. No cluster. | `make test-operator` |
 | Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
 | TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
-| Installer tests | [scripts/install_test.sh](../scripts/install_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network | `make test-install` |
+| Installer tests | [scripts/install_test.sh](../scripts/install_test.sh), [scripts/install_client_test.sh](../scripts/install_client_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network. For the client: a stand-in Mac with `uname`, `sysctl` and `curl` as stand-ins. | `make test-install` |
 | Proof scripts | [scripts/proof](../scripts/proof) | A real daemon on a real engine | See "Proof scripts" below |
 
 `make test` runs all rows but the last row.
@@ -191,8 +191,13 @@ Nothing is installed. Each test makes an empty "machine" in a temporary director
 The programs on the machine are stand-ins that record how the installer called them.
 [development.md](development.md#try-the-installer-safely) gives the details.
 
+[scripts/install_client_test.sh](../scripts/install_client_test.sh) runs [scripts/install-client.sh](../scripts/install-client.sh) on a stand-in Mac in a temporary directory.
+Its archives hold a stand-in `boxfork` that only gives its version. The tests check the chip type, the checksums, the folder, the `PATH` and the refusals.
+A test also makes sure that the script changes no file in the home folder other than the program.
+The real program for macOS runs only on a Mac: [scripts/macos_client_check.sh](../scripts/macos_client_check.sh) does that check, and the release workflow runs it.
+
 `make test-install` runs the tests with `sh`. If `dash` is installed, it runs them a second time with `dash`.
-The installer must work in a plain POSIX shell, and `sh` on some systems is `bash`.
+The installers must work in a plain POSIX shell, and `sh` on some systems is `bash`.
 
 ## How tests are named and structured
 
@@ -561,7 +566,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 | [fast](../.github/workflows/fast.yml) | Each push to a branch, and each pull request | A GitHub-hosted `ubuntu-24.04` runner. No container engine is used. |
 | [e2e](../.github/workflows/e2e.yml) | Each pull request, and each push to `main` | A GitHub-hosted `ubuntu-24.04` runner, x86_64, with Docker and gVisor |
 | [k8s-e2e](../.github/workflows/k8s-e2e.yml) | Each night, a run by hand, and each pull request that changes the operator, the control service, the chart, the Kubernetes proof scripts or the core module (`cmd/`, `internal/`, `go.mod`) | GitHub-hosted `ubuntu-24.04` runners, x86_64, with kind clusters on Docker and gVisor in the nodes |
-| [release](../.github/workflows/release.yml) | Each tag `vMAJOR.MINOR.PATCH`, a run by hand, and each pull request that changes the workflow. A run by hand and a pull request are dry runs. | GitHub-hosted `ubuntu-24.04` runners, and an `ubuntu-24.04-arm` runner for the install on arm64 |
+| [release](../.github/workflows/release.yml) | Each tag `vMAJOR.MINOR.PATCH`, a run by hand, and each pull request that changes the workflow. A run by hand and a pull request are dry runs. | GitHub-hosted `ubuntu-24.04` runners, an `ubuntu-24.04-arm` runner for the install on arm64, and the macOS runners `macos-26` (Apple chip) and `macos-26-intel` (Intel chip) for the client for macOS |
 | [deploy-site](../.github/workflows/deploy-site.yml) | Each push to `main` that changes `docs/`, `site/`, `skills/` or `ROADMAP.md`, and a run by hand | A GitHub-hosted `ubuntu-24.04` runner |
 
 ### The jobs of `fast`
@@ -669,6 +674,9 @@ Before it publishes, it proves these items:
 - On an x86_64 runner and on an arm64 runner, the archive of the chip type installs with `install.sh` from standard input and `--isolation gvisor`.
   Then the CLI shows the version of the tag, and one sandbox runs a command under gVisor.
 - The copy of `install.sh` in the release contains the address of the release.
+- On a macOS runner with an Apple chip and on one with an Intel chip, `install-client.sh` installs the archive of the chip type.
+  It compares the checksum first.
+  Then `boxfork version` shows the version of the tag, and `boxfork mcp` answers `initialize` and lists its tools. The copy of `install-client.sh` contains the address of the release.
 - Two runs of `make dist` give the same files.
 - Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` keeps the digest that the build recorded.
   The amd64 image runs on an x86_64 runner, and the arm64 image runs on an arm64 runner.
@@ -678,6 +686,7 @@ Before it publishes, it proves these items:
 A dry run proves the same items and publishes nothing.
 The jobs that push to GHCR, attest and make the release run only for a tag, in the environment `release`. A dry run cannot prove them.
 After the release, the job `install and verify the release as a user does` runs the install command of the release notes and `gh attestation verify`. It runs only for a tag, so a dry run cannot prove it either.
+The same applies to the two jobs that install the client for macOS from the release.
 
 A dry run on 6 December 2026 passed all jobs before the publication ([run 47694798997](https://github.com/mvplab-ai/boxfork/actions/runs/47694798997), and [run 47695251031](https://github.com/mvplab-ai/boxfork/actions/runs/47695251031) after a change of the image labels).
 In a sandbox, `uname -m; uname -r` gave `x86_64` and `4.19.0-gvisor` on the x86_64 runner, and `aarch64` and `4.19.0-gvisor` on the arm64 runner.

@@ -118,8 +118,10 @@ Use `sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork` with the opt
 
 ## Use it
 
-The `boxfork` command on your own computer is the same binary, built for your computer: `make build` in the source tree puts it in `bin/boxfork`.
-The commands below assume that the binary is on your `PATH` (`export PATH="$PWD/bin:$PATH"`).
+The `boxfork` command on your own computer is the same binary, built for your computer.
+On a Mac, from release 0.4.2, `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh` puts it in `~/.local/bin`, as [Install the client on a Mac](install.md#install-the-client-on-a-mac) tells.
+Elsewhere, `make build` in the source tree puts it in `bin/boxfork`.
+The commands below assume that the binary is on your `PATH`, for example with `export PATH="$PWD/bin:$PATH"` after `make build`.
 
 1. Read the API key on the instance:
 

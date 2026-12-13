@@ -81,7 +81,7 @@ make build VERSION=0.1.0
 | `make testserver` | Compiles `bin/boxfork-testserver`: the real HTTP API on the test engine. |
 | `make test-python` | Runs `testserver`, then the tests of the Python SDK with `python3 -W error -m unittest`. |
 | `make test-typescript` | Runs `testserver`, then `bun run typecheck` and `bun test` in `sdk/typescript`. |
-| `make test-install` | Runs [scripts/install_test.sh](../scripts/install_test.sh) with `sh`, and also with `dash` if `dash` is installed. |
+| `make test-install` | Runs [scripts/install_test.sh](../scripts/install_test.sh) and [scripts/install_client_test.sh](../scripts/install_client_test.sh) with `sh`, and also with `dash` if `dash` is installed. |
 | `make docs-check` | Runs [scripts/ste_check.py](../scripts/ste_check.py) on each Markdown file that git knows, but not on `sdk/typescript/`. |
 | `make clean` | Removes `bin/`, `dist/` and the helper files in `internal/guestbin/bin/`. |
 
@@ -251,9 +251,11 @@ Set `BOXFORK_TESTSERVER` to use a different file.
 ```sh
 sh scripts/install_test.sh
 TEST_SH=dash sh scripts/install_test.sh
+sh scripts/install_client_test.sh
+TEST_SH=dash sh scripts/install_client_test.sh
 ```
 
-The script has no option to run one test. It prints `ok` or `FAIL` for each test.
+The scripts have no option to run one test. They print `ok` or `FAIL` for each test.
 
 ## The test engine
 
@@ -298,6 +300,9 @@ scripts/
   install.sh             the installer
   cloud-startup.sh       the first-boot script for a cloud machine
   install_test.sh        tests of the two scripts above
+  install-client.sh      the installer of the client on a Mac
+  install_client_test.sh tests of install-client.sh
+  macos_client_check.sh  the check of the client for macOS on a Mac
   proof/                 proof scripts for a real engine
   ste_check.py           the checker for the documentation
 sdk/
@@ -325,7 +330,7 @@ These directories are not in git: `bin/`, `dist/`, the helper files in `internal
 
 ## Make a release
 
-A release is a directory with the daemon for Linux, the installer and the checksums.
+A release is a directory with the program for Linux and for macOS, the two installers and the checksums.
 
 1. Run `make dist VERSION=0.1.0`.
 2. Read the list of files that the target prints at its end.
@@ -334,14 +339,17 @@ A release is a directory with the daemon for Linux, the installer and the checks
 
 | File | Content |
 |---|---|
-| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | The daemon and `LICENSE`, for each chip type. |
+| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | The program for Linux and `LICENSE`, for each chip type. |
+| `boxfork-darwin-amd64.tar.gz`, `boxfork-darwin-arm64.tar.gz` | The program for macOS and `LICENSE`, for each chip type. The variable `DIST_TARGETS` of the [Makefile](../Makefile) lists the four. |
 | `install.sh` | A copy of [scripts/install.sh](../scripts/install.sh). |
+| `install-client.sh` | A copy of [scripts/install-client.sh](../scripts/install-client.sh) with the checksums of the two archives for macOS. |
 | `cloud-startup.sh` | A copy of [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) with the three checksums of this release. |
-| `*.sha256` | The SHA-256 of each archive and of `install.sh`. |
+| `*.sha256` | The SHA-256 of each archive, of `install.sh` and of `install-client.sh`. |
 | `LICENSE` | The licence. |
 
 `make dist` deletes the old `dist/` first.
-It compiles with `CGO_ENABLED=0`, thus you can make a Linux release on a Mac.
+It compiles with `CGO_ENABLED=0`, thus you can make a Linux release on a Mac, and the program for macOS on Linux.
+The program for macOS also contains the helpers, because `boxfork serve` on a Mac puts them in its plain containers.
 The archives have root as the owner of each file and no Mac attributes.
 
 If you know the https address where you put the release, give `RELEASE`:
@@ -350,7 +358,14 @@ If you know the https address where you put the release, give `RELEASE`:
 make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0
 ```
 
-The target then writes the address into `dist/cloud-startup.sh`.
+The target then writes the address into `dist/install.sh`, `dist/install-client.sh` and `dist/cloud-startup.sh`.
+
+On a Mac, [scripts/macos_client_check.sh](../scripts/macos_client_check.sh) checks the client of the folder as the release workflow does: the checksums, an install with `dist/install-client.sh`, `boxfork version` and `boxfork mcp`.
+
+```sh
+make dist VERSION=0.1.0
+sh scripts/macos_client_check.sh dist 0.1.0
+```
 `cloud-startup.sh` has no checksum file. A person usually edits it before use.
 
 [install.md](install.md) tells an operator how to use the release.
