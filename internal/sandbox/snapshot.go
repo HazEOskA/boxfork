@@ -34,6 +34,10 @@ type Snapshot struct {
 	// ExcludedPaths are the directories of the sandbox that are not in the
 	// snapshot: its image keeps them in volumes of their own.
 	ExcludedPaths []string `json:"excluded_paths,omitempty"`
+	// Isolation is the level of the sandbox it was taken from. Only a
+	// snapshot of a trusted sandbox can start a trusted one; see startsFrom.
+	// A snapshot that a build before levels took has none.
+	Isolation string `json:"isolation,omitempty"`
 }
 
 type snapRecord struct {
@@ -172,7 +176,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		// Read here, under opMu: a reset that ran meanwhile changed them
 		// with the container.
 		containerID := rec.ContainerID
-		snap.Image = rec.Image
+		snap.Image, snap.Isolation = rec.Image, rec.Isolation
 		// Neither what the image keeps in volumes of its own nor what is on
 		// the sandbox's mounted volumes is among a container's own files.
 		snap.ExcludedPaths = excluded(rec.UnsavedPaths, rec.Volumes)
@@ -564,6 +568,9 @@ type ForkRequest struct {
 	GPU *gpu.Request
 	// Metadata replaces the original's metadata on the copies when not nil.
 	Metadata map[string]string
+	// Isolation is the level of the copies, as CreateRequest has it. Empty:
+	// the original's.
+	Isolation string
 }
 
 // Fork is the result of forking a sandbox.
@@ -596,11 +603,28 @@ func (m *Manager) Fork(ctx context.Context, id string, req ForkRequest) (Fork, e
 		return Fork{}, ErrNotFound
 	}
 	base := CreateRequest{
-		CPUs:     rec.CPUs,
-		MemoryMB: rec.MemoryMB,
-		Timeout:  req.Timeout,
-		Metadata: maps.Clone(rec.Metadata),
-		GPU:      req.GPU,
+		CPUs:      rec.CPUs,
+		MemoryMB:  rec.MemoryMB,
+		Timeout:   req.Timeout,
+		Metadata:  maps.Clone(rec.Metadata),
+		GPU:       req.GPU,
+		Isolation: req.Isolation,
+	}
+	if base.Isolation == "" && rec.Isolation == IsolationTrusted {
+		// A copy is what its original is, unless the request says. Any
+		// other original has the daemon's own level, which is what a copy
+		// gets when nothing is named.
+		base.Isolation = IsolationTrusted
+	}
+	// Refused before any file is saved. The copies start from a snapshot of
+	// the original, which has the original's level.
+	level, err := m.level(base.Isolation)
+	if err == nil {
+		err = startsFrom(level, Snapshot{SandboxID: id, Isolation: rec.Isolation})
+	}
+	if err != nil {
+		m.mu.Unlock()
+		return Fork{}, err
 	}
 	network := rec.Network
 	base.Network = &network

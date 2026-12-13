@@ -99,6 +99,10 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 		m.mu.Unlock()
 		return Sandbox{}, ErrPaused
 	}
+	if err := m.containerRefused(rec); err != nil {
+		m.mu.Unlock()
+		return Sandbox{}, err
+	}
 	suspended := rec.State == StateSuspended
 	if suspended && m.hasOrphan(rec.ID) {
 		// Its GPUs are held until that container is gone.
@@ -108,6 +112,12 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 	snap, err := m.refSnapshot(req.Snapshot)
 	if err != nil {
 		m.mu.Unlock()
+		return Sandbox{}, err
+	}
+	// The sandbox keeps its level, so the files must be ones it may have.
+	if err := startsFrom(rec.Isolation, snap.Snapshot); err != nil {
+		m.mu.Unlock()
+		m.unrefSnapshot(snap.ID)
 		return Sandbox{}, err
 	}
 	// From here a command waits, and a kill leaves the GPUs to this.
@@ -272,7 +282,9 @@ func (m *Manager) resetFromPool(ctx context.Context, rec *record, snapID string,
 		m.mu.Unlock()
 		return launch{}, false, nil
 	}
-	shape := Pool{Snapshot: snapID, CPUs: rec.CPUs, MemoryMB: rec.MemoryMB, Network: rec.Network}
+	// Its level too: the container of a pool of another level runs under
+	// another runtime.
+	shape := Pool{Snapshot: snapID, Isolation: poolLevel(rec.Isolation), CPUs: rec.CPUs, MemoryMB: rec.MemoryMB, Network: rec.Network}
 	volumes := slices.Clone(rec.Volumes)
 	for {
 		pool := m.poolLike(&shape)

@@ -69,6 +69,13 @@ const (
 	// runs in. It is never chosen by "auto" and is for your own code; see
 	// internal/engine/process and docs/security.md.
 	IsolationProcess = "process"
+	// IsolationTrusted is a level of one sandbox, not a mode of the
+	// daemon: a plain container without gVisor, with no Linux capability,
+	// on a daemon that has a container engine. The kernel of the host is
+	// open to the code in it, so a request gets one only where the
+	// administrator permits it (Config.AllowTrusted), and only from an
+	// image or from the files of another trusted sandbox.
+	IsolationTrusted = "trusted"
 )
 
 // ProcessImage is the image a sandbox of the process isolation mode has: a
@@ -267,6 +274,12 @@ type LimitError struct{ Msg string }
 
 func (e *LimitError) Error() string { return e.Msg }
 
+// NotPermittedError means the administrator of the daemon did not permit
+// what was asked, although the daemon could do it.
+type NotPermittedError struct{ Msg string }
+
+func (e *NotPermittedError) Error() string { return e.Msg }
+
 // Config is how a Manager is set up.
 type Config struct {
 	Engine engine.Engine
@@ -280,8 +293,21 @@ type Config struct {
 	// Runtime is the OCI runtime sandboxes run under: "runsc" for gVisor, or
 	// empty for the engine's default.
 	Runtime string
-	// Isolation is reported on every sandbox; see Detect.
+	// Isolation is reported on every sandbox that does not ask for another
+	// level; see Detect.
 	Isolation string
+	// AllowTrusted permits a request to ask for a trusted sandbox
+	// (IsolationTrusted), and TrustedRuntime is the runtime such a sandbox
+	// runs under: the engine's plain one, never gVisor's. Without
+	// AllowTrusted no new container is made for a trusted sandbox, also not
+	// for one that a daemon permitted before a restart.
+	AllowTrusted   bool
+	TrustedRuntime string
+	// NoTrusted says why this host has no trusted level at all, such as on
+	// Kubernetes or in the process isolation mode. A request for one is
+	// then refused as unsupported, with this reason. Empty: the level
+	// exists, and AllowTrusted says whether it is permitted.
+	NoTrusted string
 	// GPUDriver is "nvidia" or "cdi".
 	GPUDriver string
 	// GPUCheck says what happens after a sandbox with GPUs has started and
@@ -387,6 +413,9 @@ func (c *Config) defaults() {
 	}
 	if c.Isolation == "" {
 		c.Isolation = IsolationContainer
+	}
+	if c.TrustedRuntime == "" {
+		c.TrustedRuntime = "runc"
 	}
 	if c.Log == nil {
 		c.Log = slog.New(slog.DiscardHandler)
@@ -755,9 +784,86 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if err := m.save(); err != nil {
 		return nil, err
 	}
+	if why := m.trustedRefused(); why != nil {
+		// They stay: a sandbox holds work that a removal would delete. Each
+		// one keeps the container it has, and gets no new one.
+		var kept []string
+		for id, rec := range m.boxes {
+			if rec.Isolation == IsolationTrusted && !rec.unowned() {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) > 0 {
+			sort.Strings(kept)
+			cfg.Log.Warn("trusted sandboxes from before remain, but this daemon does not permit trusted sandboxes now. They keep the containers they have, without gVisor, and get no new one: a reset, a wake from suspend and a fork that keeps their level are refused. Kill them with boxfork kill, or start the daemon with --allow-trusted again",
+				"sandboxes", strings.Join(kept, ","), "why", why.Error())
+		}
+	}
 	// Temporary snapshots whose last sandbox went while the daemon was down.
 	m.sweepSnapshots(ctx)
 	return m, nil
+}
+
+// trustedRefused says why a new container cannot be made for a trusted
+// sandbox here, or nil where it can.
+func (m *Manager) trustedRefused() error {
+	if m.cfg.NoTrusted != "" {
+		return &UnsupportedError{m.cfg.NoTrusted}
+	}
+	if !m.cfg.AllowTrusted {
+		return &NotPermittedError{"this daemon does not permit trusted sandboxes. A trusted sandbox runs without gVisor, and the kernel of the host is open to the code in it. The administrator of the daemon permits them by starting it with --allow-trusted"}
+	}
+	return nil
+}
+
+// containerRefused says why no new container can be made for a sandbox
+// that exists, or nil where one can.
+func (m *Manager) containerRefused(rec *record) error {
+	if rec.Isolation != IsolationTrusted {
+		return nil
+	}
+	err := m.trustedRefused()
+	var no *NotPermittedError
+	if errors.As(err, &no) {
+		return &NotPermittedError{fmt.Sprintf("sandbox %s is a trusted sandbox, and no new container is made for it: %s", rec.ID, no.Msg)}
+	}
+	return err
+}
+
+// level decides the isolation of a sandbox for what a request names:
+// nothing for the daemon's own, the daemon's own by its name, or
+// IsolationTrusted where it is permitted.
+func (m *Manager) level(want string) (string, error) {
+	switch want {
+	case "", m.cfg.Isolation:
+		return m.cfg.Isolation, nil
+	case IsolationTrusted:
+		if err := m.trustedRefused(); err != nil {
+			return "", err
+		}
+		return IsolationTrusted, nil
+	case IsolationGVisor:
+		// Never a sandbox with less than what was asked for.
+		return "", &UnsupportedError{fmt.Sprintf("this daemon does not run sandboxes under gVisor: its isolation is %s. Leave isolation out to get a sandbox of that isolation", m.cfg.Isolation)}
+	}
+	return "", invalid("isolation %q is not a level a sandbox can have: give %s or %s, or leave it out", want, IsolationGVisor, IsolationTrusted)
+}
+
+// startsFrom refuses to start a sandbox of a level from the files of a
+// sandbox that ran with another. A trusted sandbox shares the kernel of the
+// host, so it does not start from what code under gVisor may have written:
+// a program put there to attack a kernel reaches the host's from it.
+// Nothing stops a sandbox under gVisor from starting from the files of a
+// trusted one.
+func startsFrom(level string, from Snapshot) error {
+	if level != IsolationTrusted || from.Isolation == IsolationTrusted {
+		return nil
+	}
+	ran := "with the " + from.Isolation + " isolation"
+	if from.Isolation == "" {
+		ran = "before the daemon kept the level of a snapshot"
+	}
+	return invalid("a trusted sandbox cannot start from the files of sandbox %s, which ran %s: code that ran there could have written them, and without gVisor a file made to attack a kernel reaches the kernel of the host. Start a trusted sandbox from an image, or from a snapshot or a fork of a trusted sandbox", from.SandboxID, ran)
 }
 
 // runsOn reports whether a sandbox holds each of the GPUs.
@@ -800,9 +906,12 @@ type CreateRequest struct {
 	Image string
 	// Snapshot is a snapshot to start from instead of an image.
 	Snapshot string
-	CPUs     float64
-	MemoryMB int
-	GPU      *gpu.Request
+	// Isolation is the level of the sandbox: empty for the daemon's own,
+	// or IsolationTrusted; see level.
+	Isolation string
+	CPUs      float64
+	MemoryMB  int
+	GPU       *gpu.Request
 	// Timeout is how long the sandbox lives. Nil takes the default; zero
 	// means it never expires.
 	Timeout  *time.Duration
@@ -888,6 +997,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	if req.Image != "" && req.Snapshot != "" {
 		return Sandbox{}, invalid("give an image or a snapshot to start from, not both")
 	}
+	level, err := m.level(req.Isolation)
+	if err != nil {
+		return Sandbox{}, err
+	}
 	if req.GPU != nil && req.GPU.Count <= 0 {
 		req.GPU = nil
 	}
@@ -934,7 +1047,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		ID:        newID(),
 		Image:     req.Image,
 		State:     StateRunning,
-		Isolation: m.cfg.Isolation,
+		Isolation: level,
 		CPUs:      req.CPUs,
 		MemoryMB:  req.MemoryMB,
 		Network:   req.Network == nil || *req.Network,
@@ -975,6 +1088,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	if err := atLimit(); err != nil {
 		m.mu.Unlock()
 		return Sandbox{}, err
+	}
+	// Before a pool is asked: no sandbox of a level is handed out from
+	// files it may not start from. A snapshot's level never changes.
+	if snap, ok := m.snaps[req.Snapshot]; ok && req.Snapshot != "" {
+		if err := startsFrom(level, snap.Snapshot); err != nil {
+			m.mu.Unlock()
+			return Sandbox{}, err
+		}
 	}
 	// One that is waiting for exactly this is handed out, and nothing has to
 	// be started.
@@ -1175,6 +1296,18 @@ type bootSpec struct {
 // discard has it, but GPUs that were held before stay held.
 func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, error) {
 	want, source := b.want, b.source
+	// The one place a container is made for a sandbox, so the one place
+	// that decides whether it runs under gVisor: by the sandbox's level,
+	// which no call changes. A trusted sandbox gets a container only while
+	// the daemon permits trusted sandboxes.
+	if err := m.containerRefused(rec); err != nil {
+		return launch{}, err
+	}
+	runtime := m.cfg.Runtime
+	trusted := rec.Isolation == IsolationTrusted
+	if trusted {
+		runtime = m.cfg.TrustedRuntime
+	}
 	if (want != nil || len(b.held) > 0) && m.cfg.GPUs == nil {
 		return launch{}, &gpu.ErrUnavailable{Reason: "this host has no GPUs"}
 	}
@@ -1200,8 +1333,10 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 		MemoryMB:  rec.MemoryMB,
 		ShmMB:     rec.MemoryMB / 2,
 		PidsLimit: m.cfg.PidsLimit,
-		Runtime:   m.cfg.Runtime,
-		Network:   "none",
+		Runtime:   runtime,
+		// Outside gVisor a capability is one of the host's kernel.
+		NoCapabilities: trusted,
+		Network:        "none",
 	}
 
 	var l launch
@@ -1311,16 +1446,18 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 		return fail(fmt.Errorf("looking at the sandbox's container: %w", err))
 	}
 	// A sandbox is only reported as isolated by a runtime the engine says it
-	// really used for this container.
-	if m.cfg.Runtime != "" && c.Runtime != m.cfg.Runtime {
-		return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", m.cfg.Runtime, c.Runtime))
+	// really used for this container, and a trusted one only as a plain
+	// container by the plain runtime it asked for.
+	if runtime != "" && c.Runtime != runtime {
+		return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", runtime, c.Runtime))
 	}
 	l.workDir = c.WorkDir
 	// Prove the helper answers before anyone is told the sandbox exists.
 	if err := m.probe(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("the sandbox started but its helper does not answer: %w", err))
 	}
-	if rec.Network && (m.cfg.Runtime == RuntimeGVisor || len(m.cfg.DNS) > 0) {
+	// Only under gVisor is the engine's own name server out of reach.
+	if rec.Network && (runtime == RuntimeGVisor || len(m.cfg.DNS) > 0) {
 		m.setDNS(ctx, rec.ID, l.containerID)
 	}
 	var writable []string
