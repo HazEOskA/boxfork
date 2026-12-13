@@ -32,9 +32,9 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. Each release from 0.1.0 of 6 December 2026 uses it. |
-| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, and on Kubernetes with decision 30. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, and on Kubernetes with decision 32. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
-| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, and on Kubernetes with decision 30. |
+| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, and on Kubernetes with decision 32. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
@@ -630,7 +630,7 @@ The first question was thus whether a session goes that way.
   Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The idle time starts again when it ends.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
-- A control service refuses a session with the code `unsupported`. A cluster on Kubernetes refused one too, until decision 30.
+- A control service refuses a session with the code `unsupported`. A cluster on Kubernetes refused one too, until decision 32.
   An engine says beforehand that it holds no session (`engine.NoSessions`), so a suspended sandbox is not woken only to be refused.
 
 **Reason.**
@@ -892,7 +892,7 @@ The question is where that one command belongs, and what it is permitted to keep
 - No field of `GET /v1/info` gives the longest life that a daemon permits.
   The command reads it out of the refusal of the daemon, which names it.
   A daemon whose message changes costs a run its four hours and nothing else.
-- A control service, and a cluster on Kubernetes before 1.30, hold no session (decisions 24 and 30).
+- A control service, and a cluster on Kubernetes before 1.30, hold no session (decisions 24 and 32).
   The command learns this only when it opens the session, which is after the setup.
   It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.
   The CLI cannot know it beforehand: no field of `GET /v1/info` says it, and a request that asks is a request that starts a session.
@@ -979,7 +979,7 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox ends it, and a kill or a reset ends it.
   One sandbox takes many bridges at the same time.
-- A control service refuses the route with the code `unsupported`, as it refuses a terminal session. A cluster on Kubernetes refused it too, until decision 30.
+- A control service refuses the route with the code `unsupported`, as it refuses a terminal session. A cluster on Kubernetes refused it too, until decision 32.
 - The CLI has `boxfork port-forward`. The Python SDK has `Sandbox.forward` and `Sandbox.open_port`, in both clients.
 
 **Reason.**

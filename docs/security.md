@@ -820,7 +820,7 @@ The bridge works there all the same: the loopback of a sandbox is there without 
 On Kubernetes the API service opens a port bridge and a terminal with an exec of the API server.
 The bytes go from the API service to the API server and then to the kubelet of the node.
 From the kubelet they go to containerd and to the helper in the pod.
-[internals/kubernetes.md](internals/kubernetes.md#sessions) gives the steps, and decision 30 gives the reasons.
+[internals/kubernetes.md](internals/kubernetes.md#sessions) gives the steps, and decision 32 gives the reasons.
 
 What that means:
 

@@ -192,7 +192,7 @@ It turns them on again before the second line, and waits a maximum of 1 second f
 A program that is not there ends the command with status 127, as a shell does.
 A folder that is not there ends it with status 126.
 A frame that is not a spec, and an input that ends before the spec, end it with status 2 before the second line.
-Decision 30 in [decisions.md](../decisions.md) gives the reasons.
+Decision 32 in [decisions.md](../decisions.md) gives the reasons.
 
 ### `procs`
 

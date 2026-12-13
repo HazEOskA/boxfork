@@ -34,7 +34,7 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
   A client that reads nothing for more than about 61 seconds, while the port has more to send, gets a cut.
   After the program ended, the time is 10 seconds, the deadline of the API server for the exit status.
-  Decision 30 in [docs/decisions.md](docs/decisions.md) gives the design.
+  Decision 32 in [docs/decisions.md](docs/decisions.md) gives the design.
   The routes are the same as on a daemon, so `Sandbox.forward` and `Sandbox.openPort` of the TypeScript SDK reach a cluster too.
   They did not run against one.
 
