@@ -93,6 +93,10 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// SessionStall is the longest the bytes of a session may wait, in
+	// either direction, before the engine cuts the session: see
+	// DefaultSessionStall.
+	SessionStall time.Duration
 	// GoneGrace is how long a session or a command keeps its exec once its
 	// sandbox is gone or ended on its own: an exec that the end of its pod
 	// does not end is cut then.
@@ -167,6 +171,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.CloseGrace == 0 {
 		cfg.CloseGrace = 2 * time.Second
+	}
+	if cfg.SessionStall == 0 {
+		cfg.SessionStall = DefaultSessionStall
 	}
 	if cfg.GoneGrace == 0 {
 		cfg.GoneGrace = 5 * time.Second

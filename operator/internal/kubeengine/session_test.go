@@ -1,7 +1,9 @@
 package kubeengine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
-	"k8s.io/client-go/tools/remotecommand"
 	utilexec "k8s.io/client-go/util/exec"
 
 	"boxfork/internal/api"
@@ -34,24 +36,44 @@ import (
 	"boxfork/operator/api/v1alpha1"
 )
 
-// theHelper stands in for the exec of the API server. It runs the helper's
-// own code in this process for each exec, as the test engine of the daemon
-// does, and the program of a session as a process of this machine. What a
-// test checks is thus what the helper and the engine say to each other.
+// guestMainMark turns this test binary into the helper, as a sandbox runs
+// it: the session command and the bridge are processes of their own.
+const guestMainMark = "BOXFORK_TEST_GUEST_MAIN"
+
+func init() {
+	if os.Getenv(guestMainMark) != "" {
+		os.Exit(guest.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+}
+
+// helperCmd is the helper's command args, as an exec of a sandbox runs it.
+func helperCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), guestMainMark+"=1")
+	return cmd
+}
+
+// theHelper stands in for the exec of the API server. A command runs the
+// helper's own code in this process, as the test engine of the daemon
+// does. A session runs the helper's session command as a process of this
+// machine, and that runs the program of the session. What a test checks is
+// thus what the helper and the engine say to each other.
+//
+// Like the exec of Kubernetes, it drops what it still carries when the
+// helper ends: the bytes that the engine has not read yet.
 type theHelper struct {
 	// old answers as a helper of a build before the session command.
 	old bool
 	// refuse is what a session gets in place of its exec: a server that does
 	// not take the WebSocket, for one.
 	refuse error
-	// cutAfter cuts the exec of a session once its program wrote that many
-	// bytes, as client-go cuts a WebSocket whose reader waited too long.
+	// cutAfter cuts the exec of a session once the helper wrote that many
+	// bytes, as client-go cuts a WebSocket whose heartbeat did not come.
 	cutAfter int
 
 	mu    sync.Mutex
 	argv  [][]string // the command line of each session's exec
 	specs []guest.SessionSpec
-	sizes []remotecommand.TerminalSize
 }
 
 // exitOf is what client-go gives for a process that ended with code.
@@ -80,81 +102,89 @@ func (h *theHelper) Session(ctx context.Context, namespace, pod, container strin
 	if h.refuse != nil {
 		return h.refuse
 	}
-	stderr := s.Stderr
-	if s.TTY {
-		// A terminal joins the two outputs.
-		stderr = s.Stdout
-	}
 	if !slices.Equal(argv, []string{guest.Path, "session"}) {
 		return fmt.Errorf("an exec of %q, which is not the helper's session command", argv)
 	}
 	if h.old {
-		fmt.Fprintf(stderr, "guest: %s %q\n", guest.UnknownCommand, "session")
+		fmt.Fprintf(s.Stderr, "guest: %s %q\n", guest.UnknownCommand, "session")
 		return exitOf(2)
 	}
-	if s.Sizes != nil {
-		go func() {
-			for sz := s.Sizes.Next(); sz != nil; sz = s.Sizes.Next() {
-				h.mu.Lock()
-				h.sizes = append(h.sizes, *sz)
-				h.mu.Unlock()
-			}
-		}()
-	}
-	spec, err := guest.SessionHandshake(s.Stdin, s.Stdout)
+	cmd := helperCmd("session")
+	cmd.Stderr = s.Stderr
+	in, err := cmd.StdinPipe()
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitOf(2)
+		return err
 	}
-	h.mu.Lock()
-	h.specs = append(h.specs, spec)
-	h.mu.Unlock()
-	out := s.Stdout
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stdout = outW
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	outW.Close()
+	// Not waited for: an exec ends with its process, whatever its input
+	// still holds.
+	go func() {
+		io.Copy(in, &specTap{r: s.Stdin, spec: func(spec guest.SessionSpec) {
+			h.mu.Lock()
+			h.specs = append(h.specs, spec)
+			h.mu.Unlock()
+		}})
+		in.Close()
+	}()
+	var out io.Writer = s.Stdout
 	cut := make(chan struct{})
 	if h.cutAfter > 0 {
 		out = &cutter{w: s.Stdout, left: h.cutAfter, cut: cut}
 	}
-	done := make(chan error, 1)
-	go func() { done <- h.run(ctx, spec, s.Stdin, out, stderr) }()
+	go io.Copy(out, outR)
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
 	select {
-	case err := <-done:
+	case err := <-ended:
+		// What the engine has not read yet is lost with the process.
+		outR.Close()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exitOf(exit.ExitCode())
+		}
 		return err
 	case <-cut:
+		cmd.Process.Kill()
+		<-ended
+		outR.Close()
 		return errCut
 	case <-ctx.Done():
+		cmd.Process.Kill()
+		<-ended
+		outR.Close()
 		return ctx.Err()
 	}
 }
 
-// run runs the program of a session: the helper's own code where it is the
-// helper, and a process of this machine otherwise.
-func (h *theHelper) run(ctx context.Context, spec guest.SessionSpec, in io.Reader, out, errOut io.Writer) error {
-	if spec.Argv[0] == guest.Path {
-		return exitOf(guest.Main(spec.Argv[1:], in, out, errOut))
+// specTap passes the input of a session on and reads the spec in it.
+type specTap struct {
+	r    io.Reader
+	buf  bytes.Buffer
+	done bool
+	spec func(guest.SessionSpec)
+}
+
+func (t *specTap) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if !t.done && n > 0 {
+		t.buf.Write(p[:n])
+		if typ, b, ferr := guest.ReadFrame(bytes.NewReader(t.buf.Bytes())); ferr == nil {
+			t.done = true
+			var spec guest.SessionSpec
+			if typ == guest.FrameSpec && json.Unmarshal(b, &spec) == nil {
+				t.spec(spec)
+			}
+		}
 	}
-	cmd := exec.CommandContext(ctx, spec.Argv[0], spec.Argv[1:]...)
-	cmd.Dir = spec.Cwd
-	cmd.Env = os.Environ()
-	for k, v := range spec.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	cmd.Stdout, cmd.Stderr = out, errOut
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return exitOf(127)
-	}
-	// Not waited for: a process that ended ends the exec, whatever its
-	// input still holds.
-	go func() { io.Copy(stdin, in); stdin.Close() }()
-	err = cmd.Wait()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return exitOf(exit.ExitCode())
-	}
-	return err
+	return n, err
 }
 
 // cutter passes bytes on until left runs out, and then says that the exec
@@ -175,10 +205,8 @@ func (c *cutter) Write(p []byte) (int, error) {
 		c.w.Write(p[:c.left])
 		c.left = 0
 	}
-	// The exec is gone, and this write with it: it never ends, as a write
-	// of a program whose reader is gone does not.
 	c.once.Do(func() { close(c.cut) })
-	select {}
+	return 0, io.ErrClosedPipe
 }
 
 // onKubernetes serves the daemon's API on the engine of Kubernetes, with one
@@ -323,6 +351,68 @@ func TestABridgeWhoseExecIsCutReachesTheClientAsACut(t *testing.T) {
 	}
 }
 
+// A reader that pauses after the program ended gets each byte that the
+// program wrote and the end of the stream, as on Docker: the exec of
+// Kubernetes drops what it still carries when its process ends, so the
+// helper ends only after the engine read the status of the program. A
+// small output is all on its way when the program ends; a large one is
+// still with the program. A port bridge is such a program as well.
+func TestAReaderThatPausesAfterTheEndGetsTheWholeOutput(t *testing.T) {
+	_, b, id := onKubernetes(t, &theHelper{})
+	for _, size := range []int{48 << 10, 2 << 20} {
+		port := serve(t, func(conn net.Conn) {
+			io.Copy(io.Discard, conn)
+			conn.Write(pattern(size))
+		})
+		for _, argv := range [][]string{
+			{"sh", "-c", fmt.Sprintf("head -c %d /dev/zero | tr '\\0' 'x'; exit 5", size)},
+			{guest.Path, "bridge", fmt.Sprint(port)},
+		} {
+			st, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.EndInput()
+			var got bytes.Buffer
+			buf := make([]byte, 1024)
+			n, _, err := st.Next(buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Write(buf[:n])
+			time.Sleep(time.Second)
+			for {
+				n, _, err := st.Next(buf)
+				got.Write(buf[:n])
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatalf("%q, %d bytes: after %d bytes the session ended with %v, want its end", argv[0], size, got.Len(), err)
+				}
+			}
+			code, err := st.Wait(ctx)
+			st.Close()
+			want, wantCode := bytes.Repeat([]byte("x"), size), 5
+			if argv[0] == guest.Path {
+				want, wantCode = append([]byte(guest.BridgeOK+"\n"), pattern(size)...), 0
+			}
+			if !bytes.Equal(got.Bytes(), want) || err != nil || code != wantCode {
+				t.Fatalf("%q, %d bytes: the reader got %d bytes and the status %d %v, want all and %d", argv[0], size, got.Len(), code, err, wantCode)
+			}
+		}
+	}
+}
+
+// pattern is n bytes that are not all the same.
+func pattern(n int) []byte {
+	p := make([]byte, n)
+	for i := range p {
+		p[i] = byte(i*7 + 13)
+	}
+	return p
+}
+
 // A terminal session on Kubernetes runs the program of the client with its
 // environment, its folder and the mark of the session, and it has the two
 // outputs apart, the end of the input, and the exit status of the program.
@@ -374,31 +464,39 @@ func TestATerminalSessionOnKubernetesRunsTheProgramOfTheClient(t *testing.T) {
 func boolp(b bool) *bool { return &b }
 
 // A session on a terminal gives the terminal its size at once, and each
-// resize after that.
+// resize after that. The terminal is the helper's: the exec has none.
 func TestASessionOnATerminalGetsItsSizeAndEachResize(t *testing.T) {
 	h := &theHelper{}
 	_, b, id := onKubernetes(t, h)
-	st, err := b.e.ExecTTY(ctx, id, engine.ExecSpec{Argv: []string{"sh", "-c", "read line; echo got $line"}}, 100, 30)
+	st, err := b.e.ExecTTY(ctx, id, engine.ExecSpec{Argv: []string{"sh", "-c", "stty size; read line; stty size; echo got $line"}}, 100, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	var shown strings.Builder
+	buf := make([]byte, 256)
+	for !strings.Contains(shown.String(), "30 100\r\n") {
+		n, err := st.Stdout.Read(buf)
+		shown.Write(buf[:n])
+		if err != nil {
+			t.Fatalf("the terminal showed %q, %v, and not its first size", shown.String(), err)
+		}
+	}
 	if err := st.Resize(ctx, 120, 40); err != nil {
 		t.Fatal(err)
 	}
 	io.WriteString(st.Stdin, "it\n")
-	got, err := io.ReadAll(st.Stdout)
-	if err != nil || strings.TrimSpace(string(got)) != "got it" {
-		t.Fatalf("the terminal showed %q, %v", got, err)
+	rest, err := io.ReadAll(st.Stdout)
+	if err != nil || !strings.Contains(string(rest), "40 120\r\ngot it\r\n") {
+		t.Fatalf("after the resize the terminal showed %q, %v", rest, err)
 	}
 	if code, err := st.Wait(ctx); err != nil || code != 0 {
 		t.Fatalf("wait: %d %v", code, err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	want := []remotecommand.TerminalSize{{Width: 100, Height: 30}, {Width: 120, Height: 40}}
-	if !slices.Equal(h.sizes, want) {
-		t.Fatalf("the terminal got the sizes %v, want %v", h.sizes, want)
+	if len(h.specs) != 1 || h.specs[0].Term == nil || *h.specs[0].Term != (guest.TermSize{Cols: 100, Rows: 30}) {
+		t.Fatalf("the spec asked for the terminal %+v", h.specs)
 	}
 }
 
@@ -572,6 +670,39 @@ func (f sessionFunc) Stream(context.Context, string, string, string, []string, i
 
 func (f sessionFunc) Session(ctx context.Context, _, pod, _ string, _ []string, s SessionIO) error {
 	return f(ctx, pod, s)
+}
+
+// What answers a session runs in the sandbox, so the engine reads no more
+// of it than the bound before the helper's line: a helper that answers a
+// mebibyte with no line end gets a refusal at once, and the engine holds
+// no more than the bound of it.
+func TestAHelperThatAnswersNoLineIsReadNoFurtherThanTheBound(t *testing.T) {
+	_, b, id := onKubernetes(t, &theHelper{})
+	var sent atomic.Int64
+	b.e.cfg.Exec = sessionFunc(func(ctx context.Context, _ string, s SessionIO) error {
+		go func() {
+			chunk := bytes.Repeat([]byte("a"), 1024)
+			for range 1024 {
+				if _, err := s.Stdout.Write(chunk); err != nil {
+					return
+				}
+				sent.Add(int64(len(chunk)))
+			}
+		}()
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	start := time.Now()
+	_, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d bytes and no line", maxHandshake)) {
+		t.Fatalf("a helper that answered no line gave %v, want the bound", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the refusal came after %v", took)
+	}
+	if got := sent.Load(); got > 2*maxHandshake {
+		t.Fatalf("the engine read %d bytes of the helper's answer, more than the bound of %d", got, maxHandshake)
+	}
 }
 
 // A sandbox that ended on its own, as one that its pids limit ended, cuts

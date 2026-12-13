@@ -1,75 +1,34 @@
-//go:build linux
-
 package guest
 
 import (
-	"io"
 	"os"
-	"sync"
+	"strconv"
 	"syscall"
 	"unsafe"
 )
 
-// sessionTerm is the terminal of a session: the input of the command, when
-// that input is a terminal.
-type sessionTerm struct {
-	fd    uintptr
-	saved syscall.Termios
-
-	once sync.Once
-	err  error
-}
-
-// terminalOf gives the terminal that in is, or nil when in is a pipe or a
-// file.
-func terminalOf(in io.Reader) *sessionTerm {
-	f, ok := in.(*os.File)
-	if !ok {
-		return nil
+// openPTY opens the two ends of a new terminal.
+func openPTY() (master, slave *os.File, err error) {
+	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, nil, err
 	}
-	t := &sessionTerm{fd: f.Fd()}
-	if ioctl(t.fd, syscall.TCGETS, unsafe.Pointer(&t.saved)) != nil {
-		return nil
-	}
-	return t
-}
-
-// raw turns off what the terminal does to the bytes it is sent: the echo,
-// the line editing, the keys that make signals, and the changes to the
-// line ends. The frame of the spec is bytes, not keys.
-func (t *sessionTerm) raw() error {
-	r := t.saved
-	r.Iflag &^= syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP |
-		syscall.INLCR | syscall.IGNCR | syscall.ICRNL | syscall.IXON
-	r.Oflag &^= syscall.OPOST
-	r.Lflag &^= syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.ISIG | syscall.IEXTEN
-	r.Cflag &^= syscall.CSIZE | syscall.PARENB
-	r.Cflag |= syscall.CS8
-	r.Cc[syscall.VMIN] = 1
-	r.Cc[syscall.VTIME] = 0
-	return ioctl(t.fd, syscall.TCSETS, unsafe.Pointer(&r))
-}
-
-// restore gives the terminal back as it was. Only the first call does it.
-func (t *sessionTerm) restore() error {
-	t.once.Do(func() {
-		t.err = ioctl(t.fd, syscall.TCSETS, unsafe.Pointer(&t.saved))
+	var n uint32
+	err = control(master, func(fd uintptr) error {
+		var unlock int32
+		if err := ioctl(fd, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil {
+			return err
+		}
+		return ioctl(fd, syscall.TIOCGPTN, unsafe.Pointer(&n))
 	})
-	return t.err
-}
-
-// sized says whether the terminal has a size yet.
-func (t *sessionTerm) sized() bool {
-	var ws struct{ Row, Col, X, Y uint16 }
-	if ioctl(t.fd, syscall.TIOCGWINSZ, unsafe.Pointer(&ws)) != nil {
-		return false
+	if err != nil {
+		master.Close()
+		return nil, nil, err
 	}
-	return ws.Row > 0 && ws.Col > 0
-}
-
-func ioctl(fd, req uintptr, arg unsafe.Pointer) error {
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, req, uintptr(arg)); e != 0 {
-		return e
+	slave, err = os.OpenFile("/dev/pts/"+strconv.Itoa(int(n)), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		master.Close()
+		return nil, nil, err
 	}
-	return nil
+	return master, slave, nil
 }

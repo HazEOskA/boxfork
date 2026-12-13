@@ -10,13 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 // sessionChildMark turns this test binary into the helper. The session
-// command replaces its own process with the program, so it is tested as a
-// process of its own and not in the process of the tests.
+// command runs its program as a process of its own, and it is tested as a
+// process of its own too, not in the process of the tests.
 const sessionChildMark = "BOXFORK_TEST_SESSION_CHILD"
 
 func init() {
@@ -47,8 +48,7 @@ func specFrame(t *testing.T, spec SessionSpec) []byte {
 	return b.Bytes()
 }
 
-// line reads one line and drops the carriage return that a terminal puts
-// before its newline.
+// line reads one line.
 func line(t *testing.T, r *bufio.Reader) string {
 	t.Helper()
 	s, err := r.ReadString('\n')
@@ -58,56 +58,194 @@ func line(t *testing.T, r *bufio.Reader) string {
 	return strings.TrimRight(s, "\r\n")
 }
 
-// The program of a session gets the environment and the folder of its spec,
-// which arrive on the input and not on the command line. After the second
-// line the stream is the program's own: its input with an end, its two
-// outputs, and its exit status.
-func TestASessionStartsItsProgramWithTheSpecOfItsInput(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Fatal("this test needs sh, which every machine of the tests has")
-	}
-	dir := t.TempDir()
-	cmd := sessionCmd(t)
-	in, err := cmd.StdinPipe()
+// daemonEnd is the daemon's side of one session command.
+type daemonEnd struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	in     io.WriteCloser
+	out    *bufio.Reader
+	errOut bytes.Buffer
+	ended  chan error
+	wait   sync.Once
+}
+
+// waiting starts the one wait for the command.
+func (d *daemonEnd) waiting() <-chan error {
+	d.wait.Do(func() { go func() { d.ended <- d.cmd.Wait() }() })
+	return d.ended
+}
+
+// startSession starts the session command and takes it through the two
+// lines with spec.
+func startSession(t *testing.T, spec SessionSpec) *daemonEnd {
+	t.Helper()
+	d := &daemonEnd{t: t, cmd: sessionCmd(t), ended: make(chan error, 1)}
+	in, err := d.cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	outR, err := cmd.StdoutPipe()
+	outR, err := d.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	if err := cmd.Start(); err != nil {
+	d.in, d.out = in, bufio.NewReader(outR)
+	d.cmd.Stderr = &d.errOut
+	if err := d.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	out := bufio.NewReader(outR)
-	if got := line(t, out); got != SessionReady {
+	t.Cleanup(func() { d.cmd.Process.Kill() })
+	if got := line(t, d.out); got != SessionReady {
 		t.Fatalf("the first line is %q, want %q", got, SessionReady)
 	}
-	in.Write(specFrame(t, SessionSpec{
+	if _, err := in.Write(specFrame(t, spec)); err != nil {
+		t.Fatal(err)
+	}
+	if got := line(t, d.out); got != SessionStart {
+		t.Fatalf("the second line is %q, want %q", got, SessionStart)
+	}
+	return d
+}
+
+func (d *daemonEnd) send(typ byte, p []byte) {
+	d.t.Helper()
+	if err := WriteFrame(d.in, typ, p); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// untilExit reads frames to the exit frame: what the program wrote to each
+// output, and its status.
+func (d *daemonEnd) untilExit() (stdout, stderr string, code int) {
+	d.t.Helper()
+	var out, errOut bytes.Buffer
+	for {
+		typ, p, err := ReadFrame(d.out)
+		if err != nil {
+			d.t.Fatalf("reading a frame after %q and %q: %v (the command said %q)", out.String(), errOut.String(), err, d.errOut.String())
+		}
+		switch typ {
+		case FrameStdout:
+			out.Write(p)
+		case FrameStderr:
+			errOut.Write(p)
+		case FrameExit:
+			var x Exit
+			if err := json.Unmarshal(p, &x); err != nil {
+				d.t.Fatal(err)
+			}
+			return out.String(), errOut.String(), x.ExitCode
+		default:
+			d.t.Fatalf("a frame of type 0x%02x", typ)
+		}
+	}
+}
+
+// shown reads output frames until what they carry holds want.
+func (d *daemonEnd) shown(want string) string {
+	d.t.Helper()
+	var out bytes.Buffer
+	for !strings.Contains(out.String(), want) {
+		typ, p, err := ReadFrame(d.out)
+		if err != nil || (typ != FrameStdout && typ != FrameStderr) {
+			d.t.Fatalf("waiting for %q after %q: a frame of type 0x%02x, %v", want, out.String(), typ, err)
+		}
+		out.Write(p)
+	}
+	return out.String()
+}
+
+// waitEnd waits for the command to end, within limit.
+func (d *daemonEnd) waitEnd(limit time.Duration) error {
+	d.t.Helper()
+	select {
+	case err := <-d.waiting():
+		return err
+	case <-time.After(limit):
+		d.t.Fatalf("the session command did not end within %v", limit)
+		return nil
+	}
+}
+
+// stillRuns says that the command has not ended after a while.
+func (d *daemonEnd) stillRuns(after time.Duration) {
+	d.t.Helper()
+	select {
+	case err := <-d.waiting():
+		d.t.Fatalf("the session command ended (%v) before the daemon read the exit: what the exec still carries would be lost", err)
+	case <-time.After(after):
+	}
+}
+
+// statusOf is the exit status of a command that ended.
+func statusOf(t *testing.T, err error) int {
+	t.Helper()
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("the command ended with %v", err)
+	}
+	return exit.ExitCode()
+}
+
+// The program of a session gets the environment and the folder of its spec,
+// which arrive on the input and not on the command line. After the second
+// line the two sides talk in frames: the input with its end, the two
+// outputs, and the status. The command ends only after the daemon says that
+// it read the status: until then the exec may still carry the bytes before
+// it.
+func TestASessionStartsItsProgramWithTheSpecOfItsInput(t *testing.T) {
+	dir := t.TempDir()
+	d := startSession(t, SessionSpec{
 		Argv: []string{"sh", "-c", `printf '%s|%s|' "$BOXFORK_SESSION" "$(pwd -P)"; cat; echo; echo the-error-output >&2; exit 7`},
 		Env:  map[string]string{"BOXFORK_SESSION": "term_abc"},
 		Cwd:  dir,
-	}))
-	if got := line(t, out); got != SessionStart {
-		t.Fatalf("the second line is %q, want %q", got, SessionStart)
-	}
-	io.WriteString(in, "what the client sent")
+	})
+	d.send(FrameStdin, []byte("what the client "))
+	d.send(FrameStdin, []byte("sent"))
 	// The end of the input reaches the program, which still answers.
-	in.Close()
-	rest, _ := io.ReadAll(out)
-	err = cmd.Wait()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
-		t.Fatalf("the session ended with %v, want the program's status 7", err)
-	}
+	d.send(FrameStdinEOF, nil)
+	out, errOut, code := d.untilExit()
 	real, _ := filepath.EvalSymlinks(dir)
-	if want := "term_abc|" + real + "|what the client sent\n"; string(rest) != want {
-		t.Fatalf("the program wrote %q, want %q", rest, want)
+	if want := "term_abc|" + real + "|what the client sent\n"; out != want {
+		t.Fatalf("the program wrote %q, want %q", out, want)
 	}
-	if got := strings.TrimSpace(errOut.String()); got != "the-error-output" {
-		t.Fatalf("the error output is %q", got)
+	if errOut != "the-error-output\n" {
+		t.Fatalf("the error output is %q", errOut)
+	}
+	if code != 7 {
+		t.Fatalf("the status is %d, want the program's 7", code)
+	}
+	d.stillRuns(500 * time.Millisecond)
+	d.send(FrameExitRead, nil)
+	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 7 {
+		t.Fatalf("the command ended with %d", got)
+	}
+}
+
+// A daemon that goes away after the status, as one whose client left, ends
+// the command as well: nobody reads what it would wait for.
+func TestASessionEndsWhenTheDaemonGoesAway(t *testing.T) {
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "exit 5"}})
+	if _, _, code := d.untilExit(); code != 5 {
+		t.Fatalf("the status is %d", code)
+	}
+	d.stillRuns(300 * time.Millisecond)
+	d.in.Close()
+	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 5 {
+		t.Fatalf("the command ended with %d", got)
+	}
+}
+
+// A daemon that goes away while the program runs ends its input, as the
+// end of the input of an exec does.
+func TestASessionWhoseDaemonGoesAwayEndsTheInputOfItsProgram(t *testing.T) {
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "cat; echo input-ended"}})
+	d.send(FrameStdin, []byte("a\n"))
+	d.in.Close()
+	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 0 {
+		t.Fatalf("the command ended with %d", got)
 	}
 }
 
@@ -124,22 +262,29 @@ func TestASessionThatCannotStartItsProgramSaysWhy(t *testing.T) {
 		{"a folder that is not there", SessionSpec{Argv: []string{"sh"}, Cwd: "/boxfork/no/such/folder"}, 126, "/boxfork/no/such/folder"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cmd := sessionCmd(t)
-			cmd.Stdin = bytes.NewReader(specFrame(t, c.spec))
-			var out, errOut bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &out, &errOut
-			err := cmd.Run()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != c.code {
-				t.Fatalf("ended with %v, want %d", err, c.code)
+			d := startSession(t, c.spec)
+			out, errOut, code := d.untilExit()
+			if code != c.code {
+				t.Fatalf("the status is %d, want %d", code, c.code)
 			}
-			if want := SessionReady + "\n" + SessionStart + "\n"; out.String() != want {
-				t.Fatalf("the output is %q, want the two lines only", out.String())
+			if out != "" || !strings.Contains(errOut, c.says) {
+				t.Fatalf("the outputs are %q and %q, want the error output to name %q", out, errOut, c.says)
 			}
-			if !strings.Contains(errOut.String(), c.says) {
-				t.Fatalf("the error output %q does not name %q", errOut.String(), c.says)
+			d.send(FrameExitRead, nil)
+			if got := statusOf(t, d.waitEnd(5*time.Second)); got != c.code {
+				t.Fatalf("the command ended with %d", got)
 			}
 		})
+	}
+}
+
+// A port bridge is the helper itself. The session runs the helper that
+// runs it, whatever the PATH of the sandbox holds.
+func TestASessionRunsTheHelperForACommandOfItsOwn(t *testing.T) {
+	d := startSession(t, SessionSpec{Argv: []string{Path, "version"}, Env: map[string]string{"PATH": "/boxfork/no/such/folder"}})
+	out, errOut, code := d.untilExit()
+	if code != 0 || out != Version+"\n" {
+		t.Fatalf("the helper answered %q and %q with %d, want its version", out, errOut, code)
 	}
 }
 
@@ -155,6 +300,7 @@ func TestASessionRefusesWhatIsNotASpec(t *testing.T) {
 	}{
 		{"a frame of another type", other.Bytes(), "spec frame"},
 		{"a spec with no program", specFrame(t, SessionSpec{Env: map[string]string{"A": "b"}}), "no program"},
+		{"a terminal with no room", specFrame(t, SessionSpec{Argv: []string{"sh"}, Term: &TermSize{Cols: 80}}), "no room"},
 		{"an input that ends before the spec", []byte{FrameSpec, 0, 0}, "spec"},
 		{"no input at all", nil, "spec"},
 	} {
@@ -196,36 +342,19 @@ func TestMainNamesTheSessionCommandInItsUsage(t *testing.T) {
 	}
 }
 
-// A session without a terminal ends when its program ends, also while a
-// job that the program left in the background holds the two outputs: the
-// exec of Kubernetes ends only when the last writer of its output closes
-// it, and that job can run for an hour. The job runs on, as on Docker.
+// A session ends when its program ends, also while a job that the program
+// left in the background holds the two outputs: the exec of Kubernetes
+// ends only when the last writer of its output closes it, and that job can
+// run for an hour. The job runs on, as on Docker.
 func TestASessionEndsWithItsProgramAndNotWithItsBackgroundJob(t *testing.T) {
-	cmd := sessionCmd(t)
-	cmd.Stdin = bytes.NewReader(specFrame(t, SessionSpec{Argv: []string{"sh", "-c", "sleep 30 & echo started; exit 4"}}))
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errOut
 	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 4 {
-			t.Fatalf("the session ended with %v, want the program's status 4", err)
-		}
-	case <-time.After(10 * time.Second):
-		cmd.Process.Kill()
-		t.Fatal("the session waited for the job that its program left in the background")
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "sleep 30 & echo started; exit 4"}})
+	out, _, code := d.untilExit()
+	if code != 4 || out != "started\n" {
+		t.Fatalf("the session ended with %q and %d, want the program's output and status 4", out, code)
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("the session ended after %v", took)
-	}
-	if want := SessionReady + "\n" + SessionStart + "\nstarted\n"; out.String() != want {
-		t.Fatalf("the output is %q, want %q", out.String(), want)
 	}
 }
 
@@ -235,30 +364,14 @@ func TestASessionEndsWithItsProgramAndNotWithItsBackgroundJob(t *testing.T) {
 // once the program ended, as one that a job in the background holds, is
 // let go.
 func TestASessionKeepsTheOutputThatItsReaderHasNotTakenYet(t *testing.T) {
-	cmd := sessionCmd(t)
 	// Less than the pipes on the way hold, so the program ends while its
 	// output still waits for the reader.
 	const size = 128 << 10
-	cmd.Stdin = bytes.NewReader(specFrame(t, SessionSpec{Argv: []string{"sh", "-c", "head -c 131072 /dev/zero; exit 3"}}))
-	outR, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	out := bufio.NewReader(outR)
-	line(t, out)
-	line(t, out)
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "head -c 131072 /dev/zero; exit 3"}})
 	// The program writes its output and ends while nobody reads.
 	time.Sleep(2 * time.Second)
-	got, _ := io.ReadAll(out)
-	err = cmd.Wait()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
-		t.Fatalf("the session ended with %v, want the program's status 3", err)
-	}
-	if len(got) != size {
-		t.Fatalf("the reader got %d bytes of the program's %d", len(got), size)
+	out, _, code := d.untilExit()
+	if code != 3 || len(out) != size {
+		t.Fatalf("the reader got %d bytes of the program's %d and status %d, want 3", len(out), size, code)
 	}
 }

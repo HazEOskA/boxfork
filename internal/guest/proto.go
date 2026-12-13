@@ -10,7 +10,7 @@
 //	guest dial <port>   pipe stdio to a TCP port inside the sandbox
 //	guest listen <port> take connections on a port until stdin ends
 //	guest bridge <port> carry one connection to a loopback port of the sandbox
-//	guest session       start a session's program with the spec on its input
+//	guest session       run a session's program with the spec on its input; framed stdio both ways
 //	guest hangup        end what a session left; the mark on its input
 //
 // That keeps a sandbox controllable with networking disabled, and means an
@@ -39,6 +39,12 @@ const (
 	// FrameClose stops a command of `serve` and everything it started.
 	// Nothing more is reported for it.
 	FrameClose byte = 0x05
+	// FrameResize sets the size of the terminal of a session: JSON
+	// TermSize.
+	FrameResize byte = 0x06
+	// FrameExitRead says that the daemon read the FrameExit of a session,
+	// so the session command may end: see session.go.
+	FrameExitRead byte = 0x07
 
 	// FrameHello is the first frame of `serve`: JSON Hello.
 	FrameHello   byte = 0x10

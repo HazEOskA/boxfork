@@ -1,6 +1,7 @@
 package kubeengine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,7 +20,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/remotecommand"
-	utilexec "k8s.io/client-go/util/exec"
 
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
@@ -29,9 +30,16 @@ import (
 // as long as its client needs it. On Kubernetes it is one exec of the API
 // server over a WebSocket, and that exec runs the helper's session command
 // (internal/guest/session.go). The command takes the program, its
-// environment and its folder from its input, because the exec has neither of
-// the last two, and then becomes the program. The mark of the session is in
-// that environment, so the hangup of the daemon finds what the session left.
+// environment, its folder and the size of its terminal from its input,
+// because the exec has none of them, and runs the program. The mark of the
+// session is in that environment, so the hangup of the daemon finds what
+// the session left.
+//
+// After the start, the engine and the command talk in frames: the bytes of
+// the program, the end of its input, the size of its terminal, and its
+// status. The command ends only once the engine has read the status, as
+// the exec of Kubernetes loses what it still carries when its process
+// ends; see the top of session.go of the helper.
 //
 // The WebSocket and not SPDY. Over SPDY, the end of a stream whose program
 // does not read its input never returns: client-go's close waits for a
@@ -41,9 +49,8 @@ import (
 // cannot take the exec over a WebSocket gives no session at all.
 
 // minSessionMinor is the first minor version of Kubernetes 1 whose API
-// server takes an exec over a WebSocket and passes on the end of its input:
-// the feature gate TranslateStreamCloseWebsocketRequests is on by default
-// from 1.30.
+// server takes an exec over a WebSocket: the feature gate
+// TranslateStreamCloseWebsocketRequests is on by default from 1.30.
 const minSessionMinor = 30
 
 // noWebSocket says why a cluster gives no session.
@@ -59,16 +66,22 @@ const sessionOpen = 30 * time.Second
 // this on its word.
 const maxHandshake = 4 << 10
 
+// DefaultSessionStall is the longest the bytes of a session wait in either
+// direction before the engine cuts the session: output that its client does
+// not take, or input that its program does not take. The bound is client-go's.
+// Its WebSocket sends a heartbeat each 5 seconds and ends the exec when no
+// answer comes in 61 seconds, or when one of its own writes waits for 60
+// seconds; while bytes wait, neither the heartbeat nor its answer moves. An
+// exec that client-go ends that way keeps a goroutine of its heartbeat, a
+// connection to the API server and the memory of both for as long as the API
+// service runs. So the engine ends the session first, with time to spare,
+// and its close ends each of them.
+const DefaultSessionStall = 45 * time.Second
+
 // SessionIO is what a session's exec carries.
 type SessionIO struct {
-	Stdin io.Reader
-	// Stdout and Stderr get what the process writes. A terminal joins the
-	// two, so Stderr is nil with one.
+	Stdin          io.Reader
 	Stdout, Stderr io.Writer
-	// TTY gives the process a terminal, and Sizes the sizes of it, the first
-	// one at once.
-	TTY   bool
-	Sizes remotecommand.TerminalSizeQueue
 }
 
 // Session runs a process for a session over the WebSocket of the exec API,
@@ -77,16 +90,12 @@ type SessionIO struct {
 // wraps engine.ErrUnsupported.
 func (r RemoteExec) Session(ctx context.Context, namespace, pod, container string, argv []string, s SessionIO) error {
 	req := r.REST.Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{Container: container, Command: argv, Stdin: true, Stdout: true, Stderr: !s.TTY, TTY: s.TTY}, scheme.ParameterCodec)
+		VersionedParams(&corev1.PodExecOptions{Container: container, Command: argv, Stdin: true, Stdout: true, Stderr: true}, scheme.ParameterCodec)
 	ws, err := remotecommand.NewWebSocketExecutor(r.Config, "GET", req.URL().String())
 	if err != nil {
 		return err
 	}
-	opts := remotecommand.StreamOptions{Stdin: s.Stdin, Stdout: s.Stdout, Tty: s.TTY, TerminalSizeQueue: s.Sizes}
-	if !s.TTY {
-		opts.Stderr = s.Stderr
-	}
-	err = ws.StreamWithContext(ctx, opts)
+	err = ws.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: s.Stdin, Stdout: s.Stdout, Stderr: s.Stderr})
 	if refusedWebSocket(err) {
 		return fmt.Errorf("%w: %s (%v)", engine.ErrUnsupported, noWebSocket, err)
 	}
@@ -136,16 +145,16 @@ func kubeMinor(v string) (int, bool) {
 
 // ExecTTY starts a session's program on a terminal of cols by rows.
 func (e *Engine) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
-	return e.session(ctx, id, spec, true, cols, rows)
+	return e.session(ctx, id, spec, &guest.TermSize{Cols: cols, Rows: rows})
 }
 
 // ExecPipes starts a session's program without a terminal: a port bridge,
 // or a terminal session of a client whose own input is a pipe.
 func (e *Engine) ExecPipes(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
-	return e.session(ctx, id, spec, false, 0, 0)
+	return e.session(ctx, id, spec, nil)
 }
 
-func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, tty bool, cols, rows uint16) (*engine.ExecStream, error) {
+func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, term *guest.TermSize) (*engine.ExecStream, error) {
 	if why := e.NoSessions(); why != "" {
 		return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
 	}
@@ -159,70 +168,87 @@ func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, t
 	if err != nil {
 		return nil, err
 	}
-	frame, err := sessionFrame(spec)
+	frame, err := sessionFrame(spec, term)
 	if err != nil {
 		return nil, err
 	}
 
 	s := newSessionStream()
 	inR, inW := io.Pipe()
-	sio := SessionIO{Stdin: inR, Stdout: s.writer(false), TTY: tty}
-	var sizes *sizeQueue
-	if tty {
-		sizes = newSizeQueue(cols, rows, s.done)
-		sio.Sizes = sizes
-	} else {
-		sio.Stderr = s.writer(true)
-	}
+	outR, outW := io.Pipe()
+	s.fw = guest.NewFrameWriter(inW)
+	sio := SessionIO{Stdin: sentInput{r: inR, since: &s.sending}, Stdout: heldOutput{w: outW, since: &s.holding}, Stderr: s.stderrSink()}
 	// The process outlives ctx, as the engine's contract has it, and ends
 	// when the stream is closed.
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	go e.watchMove(sctx, sb, p, func(err error) {
+	cut := func(err error) {
 		s.cut(err)
 		cancel()
-	})
+	}
+	go e.watchMove(sctx, sb, p, cut)
+	go s.watch(sctx, e.cfg.SessionStall, cut)
 	go func() {
 		err := e.admitted(sctx, p.Name, func() error {
 			return e.cfg.Exec.Session(sctx, e.cfg.Namespace, p.Name, v1alpha1.ContainerName, []string{guest.Path, "session"}, sio)
 		})
-		s.end(err)
+		s.execEnded(err)
+		// The reader of the output has all of it, and the input goes
+		// nowhere now.
+		outW.Close()
 		inR.CloseWithError(io.ErrClosedPipe)
 		cancel()
 	}()
+	// A close ends the exec, and not its input first. client-go writes the
+	// end of the input with the deadline of its last write of input, 60
+	// seconds after it; that write then times out, and its heartbeat goes
+	// on for as long as the API service runs. The helper sees the end of
+	// its input when the exec ends, and it closes the input of the program
+	// then.
 	closeStream := func() {
-		inW.Close()
 		s.close()
 		time.AfterFunc(e.cfg.CloseGrace, cancel)
 	}
 
+	started := make(chan error, 1)
+	go s.run(outR, inW, frame, started)
 	octx, ocancel := context.WithTimeout(ctx, sessionOpen)
 	defer ocancel()
-	if err := s.handshake(octx, inW, frame); err != nil {
+	select {
+	case err := <-started:
+		if err != nil {
+			closeStream()
+			return nil, err
+		}
+	case <-octx.Done():
 		closeStream()
+		err := fmt.Errorf("the sandbox's helper did not start the session: %w", octx.Err())
+		if s.specSent.Load() {
+			err = fmt.Errorf("%w: %v", engine.ErrSessionStarted, err)
+		}
 		return nil, err
 	}
 
 	stream := &engine.ExecStream{
-		Stdin:  inW,
+		Stdin:  writerFunc(s.input),
 		Stderr: s.stderrSeen,
 		Wait:   s.wait,
 		Closer: closer(func() error { closeStream(); return nil }),
 	}
-	if tty {
+	if term != nil {
 		stream.Stdout = readerFunc(func(p []byte) (int, error) {
 			n, _, err := s.next(p)
 			return n, err
 		})
-		stream.Resize = sizes.resize
+		stream.Resize = s.resize
 	} else {
 		stream.Next = s.next
-		stream.EndInput = inW.Close
+		stream.EndInput = func() error { return s.fw.Write(guest.FrameStdinEOF, nil) }
 	}
 	return stream, nil
 }
 
 // sessionFrame is the spec of a session as the helper reads it.
-func sessionFrame(spec engine.ExecSpec) ([]byte, error) {
+func sessionFrame(spec engine.ExecSpec, term *guest.TermSize) ([]byte, error) {
 	env := make(map[string]string, len(spec.Env))
 	for _, kv := range spec.Env {
 		k, v, ok := strings.Cut(kv, "=")
@@ -231,7 +257,10 @@ func sessionFrame(spec engine.ExecSpec) ([]byte, error) {
 		}
 		env[k] = v
 	}
-	p, err := json.Marshal(guest.SessionSpec{Argv: spec.Argv, Env: env, Cwd: spec.WorkingDir})
+	if term != nil && (term.Cols == 0 || term.Rows == 0) {
+		return nil, fmt.Errorf("%w: a terminal of %dx%d has no room", engine.ErrInvalid, term.Cols, term.Rows)
+	}
+	p, err := json.Marshal(guest.SessionSpec{Argv: spec.Argv, Env: env, Cwd: spec.WorkingDir, Term: term})
 	if err != nil {
 		return nil, err
 	}
@@ -250,19 +279,20 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// sessionStream carries what the process of a session writes to the one
-// reader of the daemon. A writer hands its bytes over only as the reader
-// takes them: a client that reads nothing stops the reading of the exec,
-// and the program waits, as it does on Docker. Nothing is kept in between.
-//
-// The cost is a limit of the exec of client-go: a reader of the WebSocket
-// that has to wait for this one for more than about 61 seconds misses the
-// heartbeat of the connection, and client-go ends the exec. The reader of
-// the daemon then gets an error and not the end of the stream, so its
-// client sees a cut and never an answer with bytes missing.
+// sessionStream carries what the program of a session writes to the one
+// reader of the daemon. A frame of output is handed over only as the reader
+// takes it: a client that reads nothing stops the reading of the exec, and
+// the program waits, as it does on Docker. Nothing is kept in between. The
+// end of the stream is the program's status frame, and nothing else: an
+// exec that ends without it is a cut, and the reader gets an error and not
+// the end of the stream, so its client never sees an answer with bytes
+// missing as a whole one.
 type sessionStream struct {
+	// fw writes frames to the helper, on the input of the exec.
+	fw *guest.FrameWriter
+
 	reqs chan readReq
-	// done is closed once the exec ended; err and code say how.
+	// done is closed once the stream ended; err and code say how.
 	done chan struct{}
 	err  error
 	code int
@@ -271,10 +301,23 @@ type sessionStream struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	endOnce  sync.Once
+	// cutCh is closed by a cut, which frees a frame that waits for the
+	// reader.
+	cutCh   chan struct{}
+	cutOnce sync.Once
+
+	specSent atomic.Bool
+	// holding is when client-go began to wait for the engine to take a
+	// piece of output, and sending when client-go began to send a piece of
+	// input that the exec has not taken, in nanoseconds of the clock; 0
+	// when it waits for neither. While client-go waits, its connection is
+	// not read, and its heartbeat does not move.
+	holding, sending atomic.Int64
 
 	mu       sync.Mutex
 	cutErr   error
-	pending  []byte // what the handshake read past the helper's last line
+	execErr  error
+	execDone bool
 	stderrIn bytes.Buffer
 }
 
@@ -289,46 +332,97 @@ type readResp struct {
 }
 
 func newSessionStream() *sessionStream {
-	return &sessionStream{reqs: make(chan readReq), done: make(chan struct{}), stop: make(chan struct{})}
+	return &sessionStream{
+		reqs:  make(chan readReq),
+		done:  make(chan struct{}),
+		stop:  make(chan struct{}),
+		cutCh: make(chan struct{}),
+	}
 }
 
-// errSessionClosed is what a writer gets once the daemon closed the session.
+// errSessionClosed is what a reader gets once the daemon closed the session.
 var errSessionClosed = errors.New("the session was closed")
 
-// writer is the output of the exec, or its error output.
-func (s *sessionStream) writer(stderr bool) io.Writer {
-	return writerFunc(func(p []byte) (int, error) {
-		written := 0
-		for written < len(p) {
-			select {
-			case req := <-s.reqs:
-				n := copy(req.p, p[written:])
-				written += n
-				req.resp <- readResp{n: n, stderr: stderr}
-			case <-s.stop:
-				return written, errSessionClosed
-			case <-s.done:
-				// A cut: client-go returns before its copies end, and
-				// nothing reads what this one holds.
-				return written, errSessionClosed
-			}
+// run reads what the helper writes: its two lines, with the spec in
+// between, and then its frames, until the stream ends. Where it stops
+// before the end of the exec, client-go reads the rest and drops it.
+func (s *sessionStream) run(out io.Reader, in io.Writer, frame []byte, started chan<- error) {
+	br := bufio.NewReaderSize(out, maxHandshake)
+	if err := s.handshake(br, in, frame); err != nil {
+		started <- err
+		return
+	}
+	started <- nil
+	for {
+		typ, p, err := guest.ReadFrame(br)
+		if err != nil {
+			s.end(s.lost(err), 0)
+			return
 		}
-		return written, nil
-	})
+		switch typ {
+		case guest.FrameStdout, guest.FrameStderr:
+			if !s.deliver(p, typ == guest.FrameStderr) {
+				// The daemon closed the session, or a cut ended it.
+				s.end(s.lost(errSessionClosed), 0)
+				return
+			}
+		case guest.FrameExit:
+			var x guest.Exit
+			if err := json.Unmarshal(p, &x); err != nil {
+				s.end(fmt.Errorf("the sandbox's helper sent a status that cannot be read: %w", err), 0)
+				return
+			}
+			s.end(nil, x.ExitCode)
+			// The helper ends now; until this frame it kept the exec, so
+			// that nothing that the exec carried before the status was lost.
+			go s.fw.Write(guest.FrameExitRead, nil)
+			return
+		default:
+			s.end(fmt.Errorf("the sandbox's helper sent a frame of type 0x%02x, which a session does not have", typ), 0)
+			return
+		}
+	}
 }
 
-// next gives the next piece of what the process wrote, and whether it went
-// to the error output. It ends with io.EOF once the process ended, and with
-// the error of the exec where the exec did not end with its process.
-func (s *sessionStream) next(p []byte) (int, bool, error) {
+// lost says why the stream ended before the status of the program: the
+// cut, the error of the exec, or the end of the exec without the status.
+func (s *sessionStream) lost(err error) error {
 	s.mu.Lock()
-	if len(s.pending) > 0 {
-		n := copy(p, s.pending)
-		s.pending = s.pending[n:]
-		s.mu.Unlock()
-		return n, false, nil
+	defer s.mu.Unlock()
+	switch {
+	case s.cutErr != nil:
+		return s.cutErr
+	case s.execErr != nil:
+		return s.execErr
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("the exec of the session ended before the status of its program: the program, or the sandbox, was ended from outside the session")
 	}
-	s.mu.Unlock()
+	return err
+}
+
+// deliver hands one frame of output to the reader, and reports false where
+// the session was closed or cut first.
+func (s *sessionStream) deliver(p []byte, stderr bool) bool {
+	for len(p) > 0 {
+		select {
+		case req := <-s.reqs:
+			n := copy(req.p, p)
+			p = p[n:]
+			req.resp <- readResp{n: n, stderr: stderr}
+		case <-s.stop:
+			return false
+		case <-s.cutCh:
+			return false
+		}
+	}
+	return true
+}
+
+// next gives the next piece of what the program wrote, and whether it went
+// to the error output. It ends with io.EOF once the program ended and the
+// reader has each byte that it wrote, and with the error of the session
+// where the session ended in another way.
+func (s *sessionStream) next(p []byte) (int, bool, error) {
 	req := readReq{p: p, resp: make(chan readResp, 1)}
 	select {
 	case s.reqs <- req:
@@ -347,7 +441,7 @@ func (s *sessionStream) next(p []byte) (int, bool, error) {
 	}
 }
 
-// ended is the end of the stream once the exec ended.
+// ended is the end of the stream once it ended.
 func (s *sessionStream) ended() error {
 	if s.err != nil {
 		return s.err
@@ -355,41 +449,134 @@ func (s *sessionStream) ended() error {
 	return io.EOF
 }
 
-// end records how the exec ended. A process that ended, with any status, is
-// the end of the stream; anything else is a cut: the error of the exec, or
-// what cut it, such as a move of the sandbox.
-func (s *sessionStream) end(err error) {
+// end records how the stream ended: the status of the program, or an error.
+func (s *sessionStream) end(err error, code int) {
 	s.endOnce.Do(func() {
-		var exited utilexec.ExitError
-		switch {
-		case err == nil:
-		case errors.As(err, &exited):
-			s.code = exited.ExitStatus()
-			err = nil
-		}
-		s.mu.Lock()
-		if s.cutErr != nil {
-			err = s.cutErr
-		}
-		s.mu.Unlock()
-		s.err = err
+		s.err, s.code = err, code
 		close(s.done)
 	})
 }
 
-// cut says why the exec is cut, before the cut ends it.
+// execEnded records the end of the exec, which ends the stream once its
+// output is read.
+func (s *sessionStream) execEnded(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.execDone = true
+	if err != nil && !errors.Is(err, context.Canceled) {
+		s.execErr = err
+	}
+}
+
+// cut says why the session is cut, before the cut ends it, and frees the
+// frame that waits for the reader.
 func (s *sessionStream) cut(err error) {
 	s.mu.Lock()
 	if s.cutErr == nil {
 		s.cutErr = err
 	}
 	s.mu.Unlock()
+	s.cutOnce.Do(func() { close(s.cutCh) })
 }
 
-// close frees a writer that waits for a reader that is gone.
+// close frees a frame that waits for a reader that is gone.
 func (s *sessionStream) close() { s.stopOnce.Do(func() { close(s.stop) }) }
 
-// wait gives the exit status of the process once the exec ended.
+// watch cuts the session once its bytes waited for limit in either
+// direction: see DefaultSessionStall. It ends with the session.
+func (s *sessionStream) watch(ctx context.Context, limit time.Duration, cut func(error)) {
+	tick := time.NewTicker(max(limit/20, 10*time.Millisecond))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-tick.C:
+		}
+		if since := s.holding.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
+			cut(fmt.Errorf("the client of the session left its output waiting for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			return
+		}
+		if since := s.sending.Load(); since != 0 && time.Since(time.Unix(0, since)) >= limit {
+			cut(fmt.Errorf("the program of the session took none of its input for %s, the longest that the bytes of a session on Kubernetes may wait", limit))
+			return
+		}
+	}
+}
+
+// heldOutput is the output of the exec as client-go writes it. A write
+// waits until the engine took the piece, which it does as the reader of
+// the daemon takes the frames; since says from when it waits. A reader that
+// takes a little at a time takes a piece slowly, and client-go waits all
+// that time.
+type heldOutput struct {
+	w     io.Writer
+	since *atomic.Int64
+}
+
+func (o heldOutput) Write(p []byte) (int, error) {
+	o.since.Store(time.Now().UnixNano())
+	defer o.since.Store(0)
+	return o.w.Write(p)
+}
+
+// sentInput is the input of the exec as client-go reads it. Between a read
+// that gave client-go bytes and its next read, client-go sends those bytes;
+// since says from when. With keep, since stays at the last read that gave
+// bytes: when client-go last wrote input.
+type sentInput struct {
+	r     io.Reader
+	since *atomic.Int64
+	keep  bool
+}
+
+func (in sentInput) Read(p []byte) (int, error) {
+	if !in.keep {
+		in.since.Store(0)
+	}
+	n, err := in.r.Read(p)
+	if n > 0 {
+		in.since.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// input sends bytes of the client to the program.
+func (s *sessionStream) input(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		k := min(len(p), 32<<10)
+		if err := s.fw.Write(guest.FrameStdin, p[:k]); err != nil {
+			return n, err
+		}
+		n += k
+		p = p[k:]
+	}
+	return n, nil
+}
+
+// resize sets the size of the program's terminal.
+func (s *sessionStream) resize(ctx context.Context, cols, rows uint16) error {
+	if cols == 0 || rows == 0 {
+		return fmt.Errorf("%w: a terminal of %dx%d has no room", engine.ErrInvalid, cols, rows)
+	}
+	select {
+	case <-s.done:
+		return errors.New("the session has ended")
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	p, err := json.Marshal(guest.TermSize{Cols: cols, Rows: rows})
+	if err != nil {
+		return err
+	}
+	return s.fw.Write(guest.FrameResize, p)
+}
+
+// wait gives the exit status of the program once the stream ended.
 func (s *sessionStream) wait(ctx context.Context) (int, error) {
 	select {
 	case <-s.done:
@@ -402,8 +589,21 @@ func (s *sessionStream) wait(ctx context.Context) (int, error) {
 	}
 }
 
-// stderrSeen is what the helper wrote to its error output while the session
-// started.
+// stderrSink takes the error output of the exec. Only the helper writes
+// there, and only to say why a session did not start; it keeps the start
+// of that and never holds client-go up.
+func (s *sessionStream) stderrSink() io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if room := maxHandshake - s.stderrIn.Len(); room > 0 {
+			s.stderrIn.Write(p[:min(len(p), room)])
+		}
+		return len(p), nil
+	})
+}
+
+// stderrSeen is what the helper wrote to its error output.
 func (s *sessionStream) stderrSeen() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -411,82 +611,51 @@ func (s *sessionStream) stderrSeen() string {
 }
 
 // handshake waits for the helper's first line, sends the spec, and waits for
-// the second line. What came after that line is the program's and the
-// reader gets it first.
+// the second line.
 //
 // A helper of an earlier build does not know the command: it says so and
 // answers no line. That sandbox gets ErrHelperTooOld. A failure after the
 // spec went out is ErrSessionStarted, as the program may run: the manager
 // then ends it with the hangup.
-func (s *sessionStream) handshake(ctx context.Context, in io.Writer, frame []byte) error {
-	var out bytes.Buffer
-	readLine := func(want string) error {
-		buf := make([]byte, 512)
-		for {
-			if i := bytes.IndexByte(out.Bytes(), '\n'); i >= 0 {
-				got := strings.TrimRight(string(out.Bytes()[:i]), "\r")
-				rest := append([]byte(nil), out.Bytes()[i+1:]...)
-				out.Reset()
-				out.Write(rest)
-				if got != want {
-					// A helper of an earlier build on a terminal says that it
-					// does not know the command on the one output there is.
-					return s.notStarted(got, fmt.Errorf("the sandbox's helper answered %q, not %q", got, want))
-				}
-				return nil
-			}
-			if out.Len() > maxHandshake {
-				return fmt.Errorf("the sandbox's helper answered more than %d bytes and no line", maxHandshake)
-			}
-			type piece struct {
-				n      int
-				stderr bool
-				err    error
-			}
-			got := make(chan piece, 1)
-			go func() {
-				n, stderr, err := s.next(buf)
-				got <- piece{n, stderr, err}
-			}()
-			var pc piece
-			select {
-			case pc = <-got:
-			case <-ctx.Done():
-				// The goroutine waits in next, and the close of the caller
-				// frees it.
-				return fmt.Errorf("the sandbox's helper did not start the session: %w", ctx.Err())
-			}
-			if pc.stderr {
-				s.mu.Lock()
-				if s.stderrIn.Len() < maxHandshake {
-					s.stderrIn.Write(buf[:pc.n])
-				}
-				s.mu.Unlock()
-			} else {
-				out.Write(buf[:pc.n])
-			}
-			if pc.err != nil {
-				return s.notStarted(out.String(), pc.err)
-			}
-		}
-	}
-	if err := readLine(guest.SessionReady); err != nil {
+func (s *sessionStream) handshake(out *bufio.Reader, in io.Writer, frame []byte) error {
+	if err := s.readLine(out, guest.SessionReady); err != nil {
 		return err
 	}
+	s.specSent.Store(true)
 	if _, err := in.Write(frame); err != nil {
 		return fmt.Errorf("%w: the spec could not be sent: %v", engine.ErrSessionStarted, err)
 	}
-	if err := readLine(guest.SessionStart); err != nil {
+	if err := s.readLine(out, guest.SessionStart); err != nil {
 		return fmt.Errorf("%w: %v", engine.ErrSessionStarted, err)
 	}
-	s.mu.Lock()
-	s.pending = append([]byte(nil), out.Bytes()...)
-	s.mu.Unlock()
+	return nil
+}
+
+// readLine reads one line of the helper, of at most maxHandshake bytes.
+func (s *sessionStream) readLine(out *bufio.Reader, want string) error {
+	line, err := out.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return fmt.Errorf("the sandbox's helper answered more than %d bytes and no line", maxHandshake)
+	}
+	if err != nil {
+		return s.notStarted(string(line), err)
+	}
+	if got := strings.TrimRight(string(line), "\r\n"); got != want {
+		return s.notStarted(got, fmt.Errorf("the sandbox's helper answered %q, not %q", got, want))
+	}
 	return nil
 }
 
 // notStarted says why the exec ended before the helper's line came.
 func (s *sessionStream) notStarted(out string, err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+		// What the exec ended with says more.
+		s.mu.Lock()
+		if s.execErr != nil {
+			err = s.execErr
+		}
+		s.mu.Unlock()
+	}
 	said := strings.TrimSpace(out + "\n" + s.stderrSeen())
 	switch {
 	case strings.Contains(said, guest.UnknownCommand):
@@ -500,38 +669,4 @@ func (s *sessionStream) notStarted(out string, err error) error {
 		return fmt.Errorf("the sandbox's helper did not start the session (%v); it wrote %q", err, said)
 	}
 	return fmt.Errorf("the sandbox's helper did not start the session: %w", err)
-}
-
-// sizeQueue gives client-go the sizes of a session's terminal: the first
-// one at once, and each resize after it.
-type sizeQueue struct {
-	sizes chan remotecommand.TerminalSize
-	done  <-chan struct{}
-}
-
-func newSizeQueue(cols, rows uint16, done <-chan struct{}) *sizeQueue {
-	q := &sizeQueue{sizes: make(chan remotecommand.TerminalSize, 1), done: done}
-	q.sizes <- remotecommand.TerminalSize{Width: cols, Height: rows}
-	return q
-}
-
-// Next is for client-go. Nil ends its loop.
-func (q *sizeQueue) Next() *remotecommand.TerminalSize {
-	select {
-	case s := <-q.sizes:
-		return &s
-	case <-q.done:
-		return nil
-	}
-}
-
-func (q *sizeQueue) resize(ctx context.Context, cols, rows uint16) error {
-	select {
-	case q.sizes <- remotecommand.TerminalSize{Width: cols, Height: rows}:
-		return nil
-	case <-q.done:
-		return errors.New("the session has ended")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

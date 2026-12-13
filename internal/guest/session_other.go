@@ -1,17 +1,23 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package guest
 
-import "io"
+import (
+	"errors"
+	"os"
+	"syscall"
+)
 
-// sessionTerm stands for a terminal on a machine that is not Linux. A
-// sandbox is Linux, so the helper never runs a session here; the type keeps
-// the package building for the tests of the daemon on other machines.
-type sessionTerm struct{}
+// A sandbox is Linux, so the helper never gives a terminal here. The
+// functions keep the package building for the tests of the daemon on other
+// machines, where a session without a terminal runs as on Linux.
 
-// terminalOf gives no terminal here: every input is read as a stream.
-func terminalOf(io.Reader) *sessionTerm { return nil }
+var errNoTerminal = errors.New("the helper gives a terminal only on Linux and macOS")
 
-func (*sessionTerm) raw() error     { return nil }
-func (*sessionTerm) restore() error { return nil }
-func (*sessionTerm) sized() bool    { return true }
+func openTerminal(TermSize) (master, slave *os.File, err error) {
+	return nil, nil, errNoTerminal
+}
+
+func terminalAttr() *syscall.SysProcAttr { return nil }
+
+func resizeTerminal(*os.File, TermSize) error { return errNoTerminal }
