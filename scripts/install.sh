@@ -380,7 +380,13 @@ half_installed_docker() {
 
 # Docker's script installs packages. Right after a machine's first boot
 # other things do too, and only one can at a time: it is given three goes.
+#
+# The script runs "apt-get update" itself and stops when any source fails.
+# apt_update runs first: where a source that boxfork does not need is
+# broken, the script then reads the needed sources only, as apt does for the
+# rest of this run.
 run_docker_script() {
+	if have apt-get; then apt_update; fi
 	fetch https://get.docker.com "$WORK/get-docker.sh"
 	i=1
 	until sh "$WORK/get-docker.sh"; do
@@ -419,19 +425,82 @@ reload_docker() {
 	return 0
 }
 
-# Package lists are fetched by other things too right after a machine's
-# first boot, and only one fetch runs at a time: try again for a while.
+# The package sources this installer needs, as the names of their files in
+# sources.list.d: the distribution's, Docker's (written by Docker's own
+# script), gVisor's and NVIDIA's. /etc/apt/sources.list is read as always.
+NEEDED_SOURCES="ubuntu.sources debian.sources docker.list docker.sources gvisor.list nvidia-container-toolkit.list"
+
+# Which sources apt reads in this run: "all", or "needed" once a source that
+# boxfork does not need has failed.
+APT_SOURCES=all
+
+# apt_update brings the package lists up to date. When that fails for a
+# source that boxfork does not need, such as a third party's server that
+# refuses, apt is set to read the needed sources only for the rest of this
+# run, Docker's script included, and the lists of the others are kept as
+# they are.
 apt_update() {
+	failed=""
+	if [ "$APT_SOURCES" = all ]; then
+		lists_update && return 0
+		failed="$(failed_sources)"
+		APT_SOURCES=needed
+		# Linked by name, also where the file is not there yet: the
+		# installer and Docker's script write theirs after this.
+		mkdir -p "$WORK/sources.list.d"
+		for f in $NEEDED_SOURCES; do
+			ln -sf "$APT_DIR/$f" "$WORK/sources.list.d/$f"
+		done
+		printf 'Dir::Etc::sourceparts "%s";\nAPT::Get::List-Cleanup "false";\n' "$WORK/sources.list.d" >"$WORK/apt.conf"
+		export APT_CONFIG="$WORK/apt.conf"
+	fi
+	lists_update || die "\"apt-get update\" keeps failing; see its message above. It fails for $(failed_sources), which boxfork needs. Nothing more was installed."
+	[ -n "$failed" ] || return 0
+	warn "\"apt-get update\" failed for $failed$(source_files $failed), which boxfork does not need. The package lists of the sources that boxfork needs were brought up to date without it, and the install goes on. Repair or remove that source later: until then, \"apt-get update\" fails on this machine."
+}
+
+# lists_update runs "apt-get update". Right after a machine's first boot
+# other things fetch the package lists too, and only one fetch runs at a
+# time: that is waited for. A source that fails is not: lists_update then
+# fails at once, and failed_sources names the source.
+lists_update() {
 	i=0
-	until apt-get update -qq; do
+	until apt-get update -qq 2>"$WORK/apt.err"; do
+		cat "$WORK/apt.err" >&2
+		[ -z "$(failed_sources)" ] || return 1
 		i=$((i + 1))
 		[ "$i" -lt 20 ] || die "\"apt-get update\" keeps failing; see its message above. Nothing more was installed."
 		say "The package lists are busy or unreachable; trying again shortly."
 		sleep 6
 	done
+	cat "$WORK/apt.err" >&2
 }
 # Likewise the package database: wait for whoever holds it.
 apt_install() { apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@"; }
+
+# failed_sources prints the address of each source that the last "apt-get
+# update" says it could not fetch or trust, without the path of a file in
+# it, on one line. The lock of the package lists names none.
+failed_sources() {
+	grep -e '^E: .*[a-z]:/' -e '^W: Failed to fetch ' "$WORK/apt.err" | grep -o "[a-z][a-z0-9+.-]*:/[^ ']*" |
+		sed -e 's#/dists/.*##' -e 's#/*$##' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+# source_files <address>...: " (in <file>...)", the files of sources.list.d
+# that name one of the addresses; nothing where none does.
+source_files() {
+	found=""
+	for f in "$APT_DIR"/*.list "$APT_DIR"/*.sources; do
+		[ -f "$f" ] || continue
+		for a in "$@"; do
+			if grep -qF -- "$a" "$f"; then
+				found="$found ${f#"$ROOT"}"
+				break
+			fi
+		done
+	done
+	[ -z "$found" ] || printf ' (in%s)' "$found"
+}
 
 # ------------------------------------------------------------------- NVIDIA
 

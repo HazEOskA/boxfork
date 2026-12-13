@@ -214,6 +214,12 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The async Python client over HTTPS also raises `CloseNotConfirmed` when the program sends while `close()` waits.
   Under Bun over HTTPS, `close()` cannot know that the bytes arrived, so it throws `CloseNotConfirmed` unless the program closed its side first.
   At the end of a Python `with` block that raised, the error of the block goes out, and no error of the close hides it.
+- The installer stopped when `apt-get update` failed for a package source that boxfork does not use ([#180](https://github.com/mvplab-ai/boxfork/issues/180)).
+  It tried again for 2 minutes before it stopped. On a runner of GitHub, the server of Microsoft answered 403, and the job of the provider of OpenEnv failed on `main`.
+
+  Now the installer updates the package lists of only the sources that it needs, and continues. A warning gives each source that failed, with its file.
+  The sources that it needs are those of the distribution, of Docker, of gVisor and of NVIDIA. If one of them fails, the installer stops, and the message names the source.
+  The installer now waits only while a different program holds the package lists. The script of Docker also reads only the needed sources in that case.
 
 ## 0.4.1 - 11 December 2026
 
