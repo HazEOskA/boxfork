@@ -390,17 +390,24 @@ func TestAResetTakesNoContainerFromAPoolOfAnotherLevel(t *testing.T) {
 	}
 	trustedCID, gvisorCID := containerOf(t, e, waitT[0]), containerOf(t, e, waitG[0])
 
+	// Each reset comes while both pools have a sandbox waiting.
+	if _, err := e.m.Reset(ctx, tr.ID, ResetRequest{Snapshot: ts.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cidOf(e, tr.ID); got == gvisorCID || specOf(t, e, tr.ID).Runtime != "runc" {
+		t.Fatalf("the trusted sandbox got container %s (the gVisor pool's is %s)", got, gvisorCID)
+	}
+	e.m.FillPools(ctx)
+	waitT = waitingIDs(e, trustedPool.ID)
+	if len(waitT) != 1 || len(waitingIDs(e, gvisorPool.ID)) != 1 {
+		t.Fatalf("the pools did not fill again: %v", waitT)
+	}
+	trustedCID = containerOf(t, e, waitT[0])
 	if _, err := e.m.Reset(ctx, gv.ID, ResetRequest{Snapshot: ts.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got := cidOf(e, gv.ID); got == trustedCID || specOf(t, e, gv.ID).Runtime != RuntimeGVisor {
 		t.Fatalf("the gVisor sandbox got container %s (the trusted pool's is %s)", got, trustedCID)
-	}
-	if _, err := e.m.Reset(ctx, tr.ID, ResetRequest{Snapshot: ts.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if got := cidOf(e, tr.ID); got == gvisorCID || specOf(t, e, tr.ID).Runtime != "runc" {
-		t.Fatalf("the trusted sandbox got container %s (the gVisor pool's was %s)", got, gvisorCID)
 	}
 }
 

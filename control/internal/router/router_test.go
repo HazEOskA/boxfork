@@ -951,11 +951,13 @@ func TestTrustedSandboxesArePermittedOnlyWhereEveryClusterPermitsThem(t *testing
 		joinAgain(t, d, ctl.addr, cluster, "tok-"+cluster, nil)
 		ctl.waitJoined(t, cluster)
 	}
-	daemon("a", true)
+	daemon("b", true)
 	if info, err := ctl.api.Info(bg); err != nil || !info.AllowTrusted {
 		t.Fatalf("one cluster that permits them: %+v %v", info, err)
 	}
-	daemon("b", false)
+	// The one that does not permit them comes first in the list of
+	// clusters: what the last cluster says does not decide.
+	daemon("a", false)
 	if info, err := ctl.api.Info(bg); err != nil || info.AllowTrusted {
 		t.Fatalf("one cluster of two that permits them: %+v %v", info, err)
 	}
