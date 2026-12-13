@@ -10,6 +10,8 @@ export interface Sock {
   shutdown(halfClose?: boolean): void;
   end(): void;
   terminate(): void;
+  pause(): void;
+  resume(): void;
   data: Record<string, unknown>;
 }
 
@@ -121,10 +123,19 @@ export function countThisManyThenAnswer(count: number): Serve {
   };
 }
 
-/** It counts its whole input and puts the count in `got`, as the client of a test of a close is gone before an answer could reach it. */
+/**
+ * It counts its whole input and puts the count in `got`, as the client of a
+ * test of a close is gone before an answer could reach it. It waits 2 ms on
+ * each piece, so the bytes of a client that sends faster are still on their
+ * way when that client closes: those are the bytes a close can drop.
+ */
 export function countsWhatItGot(got: number[]): Serve {
   return {
-    data: (c, piece) => void (c.data.n = ((c.data.n as number) ?? 0) + piece.length),
+    data(c, piece) {
+      c.data.n = ((c.data.n as number) ?? 0) + piece.length;
+      c.pause();
+      setTimeout(() => c.resume(), 2);
+    },
     end(c) {
       got.push((c.data.n as number) ?? 0);
       c.end();
