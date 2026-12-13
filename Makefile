@@ -17,7 +17,7 @@ RELEASE ?=
 SOURCE_DATE ?= $(shell TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-typescript-linux test-install test-openenv testserver docs-check clean
+.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-typescript-linux test-install test-openenv testserver docs-check clean tree-check
 
 all: build
 
@@ -166,6 +166,10 @@ test-install:
 docs-check:
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/ste_check.py
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/docs_links.py
+
+# No program that a build made is in the repository.
+tree-check:
+	python3 -I scripts/tree_check.py
 
 clean:
 	rm -rf bin dist $(GUEST_OUT)/boxfork-guest-*

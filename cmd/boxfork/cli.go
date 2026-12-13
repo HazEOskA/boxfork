@@ -342,6 +342,11 @@ func init() {
 				}
 			})
 			if err != nil {
+				if ctx.Err() != nil {
+					// The request went with the signal, and the daemon
+					// kills a command whose client went away.
+					return stopped{"the daemon ends the command in the sandbox, with what it started"}
+				}
 				return err
 			}
 			switch {
@@ -932,7 +937,30 @@ func runCommand(name string, args []string) error {
 	catch := append([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}, catchable(syscall.SIGHUP)...)
 	ctx, stop := signal.NotifyContext(context.Background(), catch...)
 	defer stop()
-	return cmd.run(ctx, c, plain, *asJSON)
+	return whenStopped(ctx, name, cmd.run(ctx, c, plain, *asJSON))
+}
+
+// whenStopped gives the one message of a command that a signal stopped:
+// "boxfork <name> was asked to stop", and what happens to its work where the
+// command knows it. The signal and the end of the work it cut can come in
+// either order, and the cancel of a request is not a message for a person.
+// A status of the program in the sandbox, and any other error, stay.
+func whenStopped(ctx context.Context, name string, err error) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	var status exitError
+	if errors.As(err, &status) {
+		return err
+	}
+	var s stopped
+	if errors.As(err, &s) {
+		return fmt.Errorf("boxfork %s was asked to stop; %s", name, s.what)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("boxfork %s was asked to stop", name)
+	}
+	return err
 }
 
 // catchable keeps the signals that this process may catch.

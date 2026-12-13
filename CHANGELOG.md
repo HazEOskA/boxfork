@@ -111,6 +111,10 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- A signal sometimes made `boxfork shell` print `boxfork: context canceled`, when it came before the answer of the daemon.
+  `boxfork exec` and `boxfork run` printed the same after a signal.
+  Now each client command prints `boxfork <command> was asked to stop`, and what happens to its work where it knows it, with status 1.
+  A signal while the session of `boxfork run` opens keeps the sandbox, as a signal during the session does, because the program can already run.
 - On Kubernetes, the helper of a session and its program stayed in the pod after some ends of the session.
   Two of them are a kill of the API service, and a client that was killed while output waited.
   They held tasks of the sandbox for as long as it ran. Now the helper ends the processes of its session and then itself within 5 seconds after its exec ends.

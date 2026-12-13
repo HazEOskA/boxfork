@@ -111,6 +111,9 @@ A flag error in `boxfork serve` gives status 1, not 2.
 An argument that a command does not accept gives status 1 and the syntax of the command.
 
 A client command stops when it gets the `SIGINT` signal or the `SIGTERM` signal.
+It then prints `boxfork: boxfork <command> was asked to stop` and gives status 1. Where the command knows what happens to its work, the message says it.
+The message is the same whether the signal comes before or after the answer of the daemon.
+Two commands are different: `boxfork port-forward` stops with status 0, and a program in the sandbox that ended by itself gives its own status.
 
 ## `boxfork version` and `boxfork help`
 
@@ -601,6 +604,7 @@ The exit status of `boxfork exec`:
 | A different exit code | That exit code | none |
 | The time limit killed the command | 124 | `boxfork: the command was killed when its timeout ran out` |
 | A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
+| You stopped `boxfork exec` with a signal | 1 | `boxfork: boxfork exec was asked to stop; the daemon ends the command in the sandbox, with what it started` |
 | The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
 

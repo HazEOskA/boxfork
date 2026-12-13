@@ -82,6 +82,7 @@ git switch -c <name of your branch>
 - **A clean `make test`.** It runs the Go tests, the tests of the operator, the tests of the two SDKs and the tests of the installer.
 - **A pull request that passes CI.** The workflows `fast` and `e2e` must pass. A maintainer does not merge a pull request with a failed job.
 - **A clean `make docs-check`.** It applies the mechanical rules of [docs/STYLE.md](docs/STYLE.md) to each Markdown file.
+- **A clean `make tree-check`.** The repository tracks no compiled program. Put a program that you build in `bin/`, which Git ignores.
 - **An end-to-end check of the outcome of a new feature.** Add a check to a proof script that CI runs, for example [scripts/proof/journey.sh](scripts/proof/journey.sh). The check reads what a user sees: output, files, ids, exit codes or error codes. [docs/testing.md](docs/testing.md#what-ci-runs) maps each feature to its check.
 - **A break-it check for each new safety rule.** Give the defect that you put in and the test that found it.
 - **A run on a real engine**, when the test engine cannot show the behavior. Give the engine, its version, the isolation, the chip type and the output.

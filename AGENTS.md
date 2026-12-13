@@ -33,6 +33,7 @@ Do not lower this bar to make a change pass:
 | Run one part of the tests | `make test-go`, `make test-control`, `make test-operator`, `make test-python`, `make test-typescript`, `make test-install` |
 | Run the tests of the provider of OpenEnv | `make test-openenv` |
 | Check the documentation | `make docs-check` |
+| Check that the repository tracks no compiled program | `make tree-check` |
 | Build the site | `npm ci` and then `npm run build` in `site/` |
 | Build a release into `dist/` | `make dist VERSION=<version>` |
 
