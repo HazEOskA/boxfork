@@ -34,7 +34,7 @@ new_machine() {
 	: >"$M/calls"
 	# Only these real programs exist on the machine, so that whatever is
 	# installed on the computer running the tests cannot leak in.
-	for t in sh cat sed grep tar mktemp cp mv chmod cut head tr printf mkdir rm id dirname basename wc env ls touch bzip2 gzip shasum sha256sum sha512sum test true false expr sort tee date; do
+	for t in sh cat sed grep tar mktemp cp mv chmod cut head tr printf mkdir rm id dirname basename wc env ls ln touch bzip2 gzip shasum sha256sum sha512sum test true false expr sort tee date; do
 		real="$(command -v "$t" 2>/dev/null || true)"
 		case "$real" in /*) ln -sf "$real" "$M/tools/$t" ;; esac
 	done
@@ -151,16 +151,39 @@ echo keyring >"$out"'
 	# Installing a package puts its programs on the machine.
 	# $M/apt-busy is how many more times "apt-get update" finds the package
 	# lists held by something else.
+	# The sources apt reads are those of /etc/apt/sources.list and of the
+	# files in sources.list.d, or in the folder that a file named by
+	# APT_CONFIG gives instead; each call is recorded with the files it read.
+	# A source whose address is a line of $M/apt-broken fails as Microsoft's
+	# did on a runner of GitHub on 13 December 2026.
 	stub apt-get '
-echo "apt-get $*" >>"$M/calls"
+parts="$M/root/etc/apt/sources.list.d"
+if [ -n "${APT_CONFIG:-}" ]; then
+	p="$(sed -n "s/^Dir::Etc::sourceparts \"\(.*\)\";\$/\1/p" "$APT_CONFIG")"
+	[ -z "$p" ] || parts="$p"
+fi
+seen=""
+for f in "$parts"/*.list "$parts"/*.sources; do [ ! -f "$f" ] || seen="$seen ${f##*/}"; done
+echo "apt-get $* [sources:$seen]" >>"$M/calls"
 case " $* " in
 *" update "*)
 	n="$(cat "$M/apt-busy" 2>/dev/null || echo 0)"
 	if [ "$n" -gt 0 ]; then
 		echo $((n - 1)) >"$M/apt-busy"
 		echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 812 (apt-get)" >&2
+		echo "E: Unable to lock directory /var/lib/apt/lists/" >&2
 		exit 100
-	fi ;;
+	fi
+	q="$(printf "\047")"
+	bad=no
+	while read -r url; do
+		if cat "$M/root/etc/apt/sources.list" "$parts"/*.list "$parts"/*.sources 2>/dev/null | grep -qF "$url"; then
+			echo "E: Failed to fetch $url/dists/noble/InRelease  403  Forbidden [IP: 13.107.246.40 443]" >&2
+			echo "E: The repository ${q}$url noble InRelease${q} is no longer signed." >&2
+			bad=yes
+		fi
+	done <"$M/apt-broken"
+	[ "$bad" = no ] || exit 100 ;;
 esac
 for a in "$@"; do
 	case "$a" in
@@ -169,6 +192,7 @@ for a in "$@"; do
 	esac
 done
 exit 0'
+	: >"$M/apt-broken"
 	mkdir -p "$M/packages"
 	(
 		with_runsc ${RUNSC_DRIVERS:-}
@@ -714,6 +738,90 @@ with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
 echo 1000 >"$M/apt-busy"
 install --from "$M/boxfork"
 refused; says '"apt-get update" keeps failing'; ran 19 "sleep 6"; absent /usr/local/bin/boxfork
+done_t
+
+# The package sources of a runner of GitHub: the distribution's in
+# ubuntu.sources, and Microsoft's, which boxfork does not need.
+UBUNTU=http://archive.ubuntu.com/ubuntu
+MICROSOFT=https://packages.microsoft.com/ubuntu/24.04/prod
+with_sources() {
+	mkdir -p "$M/root/etc/apt/sources.list.d"
+	printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates\nComponents: main universe\n' "$UBUNTU" >"$M/root/etc/apt/sources.list.d/ubuntu.sources"
+	echo "deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] $MICROSOFT noble main" >"$M/root/etc/apt/sources.list.d/microsoft-prod.list"
+}
+# broken <address>: the server of that source refuses.
+broken() { echo "$1" >>"$M/apt-broken"; }
+
+t "a broken source that boxfork does not need: the install goes on, and says which source"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+broken "$MICROSOFT"
+install --from "$M/boxfork"
+status 0; exists /usr/local/bin/boxfork; called "runsc install -- --overlay2=none"
+# gVisor's lists were fetched, with the distribution's, before runsc was installed.
+called "apt-get update -qq [sources: gvisor.list ubuntu.sources]"; called "install -y -qq runsc"
+says "failed for $MICROSOFT (in /etc/apt/sources.list.d/microsoft-prod.list), which boxfork does not need"
+# Said once where it happens, and once more at the end: not again at the next update.
+said 2 "which boxfork does not need"; not_called "sleep 6"
+done_t
+
+t "a broken source of the distribution stops the install, and the message names it"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+broken "$MICROSOFT"; broken "$UBUNTU"
+install --from "$M/boxfork"
+refused; says '"apt-get update" keeps failing'; says "It fails for $UBUNTU, which boxfork needs. Nothing more was installed."
+not_called "install -y -qq"; absent /usr/local/bin/boxfork; not_called "sleep 6"
+done_t
+
+t "a broken source of Docker stops the install, and the message names it"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" >"$M/root/etc/apt/sources.list.d/docker.list"
+broken https://download.docker.com/linux/ubuntu
+install --from "$M/boxfork"
+refused; says "It fails for https://download.docker.com/linux/ubuntu, which boxfork needs."; not_called "install -y -qq"; absent /usr/local/bin/boxfork
+done_t
+
+t "a broken source of gVisor stops the install, and the message names it"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+broken https://storage.googleapis.com/gvisor/releases
+install --from "$M/boxfork"
+refused; says "It fails for https://storage.googleapis.com/gvisor/releases, which boxfork needs."; not_called "install -y -qq runsc"; absent /usr/local/bin/boxfork
+done_t
+
+t "package lists that are busy are waited for, and a broken source after that is not"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+echo 2 >"$M/apt-busy"; broken "$MICROSOFT"
+install --from "$M/boxfork"
+status 0; ran 2 "sleep 6"; says "trying again shortly"; says "which boxfork does not need"; called "install -y -qq runsc"
+done_t
+
+t "no broken source: each update reads every source, and nothing is said about sources"
+with_docker; with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+install --from "$M/boxfork"
+status 0; called "install -y -qq runsc"; says_not "which boxfork does not need"
+[ "$(grep -c 'apt-get update' "$M/calls")" = "$(grep -c 'apt-get update.*microsoft-prod.list' "$M/calls")" ] || fail "an update left out a source: $(grep 'apt-get update' "$M/calls")"
+done_t
+
+t "no Docker, and a broken source that boxfork does not need: Docker's script reads the sources it needs"
+with_systemd; with_apt; with_sources; make_boxfork "$M/boxfork"
+broken "$MICROSOFT"
+# As Docker's script does: it stops at the first command that fails.
+cat >"$M/get-docker.sh" <<EOF
+set -e
+apt-get -qq update >/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" >"$M/root/etc/apt/sources.list.d/docker.list"
+apt-get -qq update >/dev/null
+echo "get-docker ran" >>"$M/calls"
+cat >"$M/bin/docker" <<'EOD'
+#!/bin/sh
+case "\$1" in info) echo " Runtimes: runc runsc" ;; version) echo 27.3.1 ;; esac
+EOD
+chmod +x "$M/bin/docker"
+EOF
+serve https://get.docker.com "$M/get-docker.sh"
+install --from "$M/boxfork"
+status 0; ran 1 "get-docker ran"; says "Docker is running: 27.3.1"; exists /usr/local/bin/boxfork
+# Its second update read the source it had just added, and not Microsoft's.
+called "apt-get -qq update [sources: docker.list ubuntu.sources]"; said 2 "which boxfork does not need"
 done_t
 
 t "files are written for everyone to read, whatever root's umask"

@@ -167,6 +167,40 @@ When you run the installer again, it upgrades boxfork in place: the sandboxes co
 If the service that the installer set up does not answer, the installer gives a warning and still ends with success.
 If a script must know about this condition, add `--require-daemon`: with it, a service that does not answer is a failure.
 
+### When a package source fails
+
+On a system with `apt`, the installer runs `apt-get update` before it installs a package.
+A package source is a line of `/etc/apt/sources.list`, or a file in `/etc/apt/sources.list.d`.
+`apt-get update` fails when the server of one source refuses, for example with the status 403, or when apt cannot trust the source.
+A source that apt cannot connect to does not stop `apt-get update`: apt gives a warning and continues, and the installer also continues.
+
+The installer needs these sources:
+
+- the sources of the distribution: `/etc/apt/sources.list`, `ubuntu.sources` and `debian.sources`
+- the source of Docker: `docker.list` or `docker.sources`
+- the source of gVisor: `gvisor.list`
+- the source of NVIDIA: `nvidia-container-toolkit.list`
+
+If `apt-get update` fails for a different source, the installer does these steps:
+
+1. It runs `apt-get update` again, for the needed sources only. The package lists of the other sources stay as they are.
+2. It gives a warning with the address and the file of each source that failed, for example `"apt-get update" failed for https://packages.microsoft.com/ubuntu/24.04/prod (in /etc/apt/sources.list.d/microsoft-prod.list), which boxfork does not need`.
+3. It continues the install. Until the end of the run, apt reads only the needed sources. The script of Docker also reads only those.
+
+If a needed source fails, the installer stops. The message starts with `"apt-get update" keeps failing` and gives the address of the source.
+If a different program holds the package lists, the installer tries again each 6 seconds, for a maximum of 20 tries. This occurs often right after the first start of a machine.
+
+Repair or remove a source that failed. Until then, `apt-get update` fails on the machine for each other program too.
+
+The installer knows the sources of a distribution only by these file names. A distribution that keeps its sources in a file with a different name is not in the list.
+On such a machine, after a different source fails, apt cannot find the packages of the distribution, and the installer stops.
+
+The installer reads the needed sources only through a file that the environment variable `APT_CONFIG` names.
+The file sets `Dir::Etc::sourceparts` to a temporary directory with links to the needed files, and `APT::Get::List-Cleanup` to `false`.
+Without `List-Cleanup`, apt deletes the package lists of the sources that it does not read.
+The installer does not change the files of a source, because each source belongs to a different program. The cost: the package lists of a source that failed stay old.
+The function is `apt_update` in [scripts/install.sh](../scripts/install.sh).
+
 ## 3. Use it
 
 The API listens only on the machine itself (`127.0.0.1:7070`), and it needs the API key that the daemon wrote to `/var/lib/boxfork/api-key`.
@@ -1011,6 +1045,15 @@ The workflow `release` installs each release with its install command, and verif
 The other parts of this page did not run on x86_64 or on a real cloud account.
 On a system without `apt` (Fedora, RHEL and related systems), the steps of the installer ran only against stand-ins.
 We wrote the cloud guides ([AWS](aws.md), [Google Cloud](gcp.md)) from the documentation of the providers, and the guides say this.
+
+On 13 December 2026, [When a package source fails](#when-a-package-source-fails) ran with the real `apt` in containers of Ubuntu 24.04, Ubuntu 22.04 and Debian 12 (arm64).
+Each container had the source of Microsoft that a runner of GitHub has. A local server then answered 403 for it, with the messages that the runner got.
+
+- The installer of `main` stopped after 20 tries, in 2 to 3 minutes. The installer with the change installed `runsc` from the source of gVisor, and ended with success. The package lists of Microsoft stayed.
+- With the source of the distribution on that server too, the installer stopped in less than 2 seconds, and its message gave that source.
+- On Ubuntu 24.04 without Docker, the script of Docker installed `docker-ce` from the source of Docker. The installer of `main` stopped after 3 tries of that script.
+
+In the other runs, a stand-in answered for Docker, because a container cannot run the engine. No real runner of GitHub is part of this record.
 
 For the client on a Mac, these items ran on 13 December 2026, on a Mac with an Apple chip and macOS 26.5:
 

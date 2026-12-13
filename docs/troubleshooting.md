@@ -237,7 +237,7 @@ For a different condition, it writes a line that starts with `WARNING:` and cont
 | `Docker is not installed and --no-docker was given` | Install Docker, or leave out `--no-docker`. |
 | `Docker's install script failed 3 times` | Read the messages of the script of Docker above the line. |
 | `Docker did not take a reload of its settings, and restarting it would stop the containers that are running` | **Caution:** A restart of Docker stops all containers, also the sandboxes. If that is acceptable, run `systemctl restart docker`. Then run the installer again. |
-| `"apt-get update" keeps failing` | Read the message of `apt-get` above the line. |
+| `"apt-get update" keeps failing` | Read the message of `apt-get` above the line. If the line gives a source, that source is one that boxfork needs: repair it. Else a different program held the package lists for 2 minutes. |
 | `gVisor is not installed, --no-gvisor was given, and --isolation gvisor requires it` | Leave out `--no-gvisor`, or install gVisor. |
 | `the checksum published for the gVisor download is not a SHA-512`, `the gVisor download did not match its checksum`, `the gVisor download holds no "runsc" program` | Run the installer again later. Nothing was installed from that download. |
 | `the gVisor download is a .tar.bz2 and this machine has no bzip2 to unpack it` | Install `bzip2`. |
@@ -245,6 +245,10 @@ For a different condition, it writes a line that starts with `WARNING:` and cont
 | `the service was installed but the daemon does not answer (--require-daemon)` | See [The daemon does not start](#the-daemon-does-not-start). |
 
 Without `--require-daemon`, a daemon that does not answer in one minute gives only the warning `the daemon did not answer within a minute`.
+
+The warning `"apt-get update" failed for <address> (in <file>), which boxfork does not need` tells you that a package source of a different program does not work.
+The installer continued without that source. Repair or remove the source, because `apt-get update` fails on the machine until then.
+[When a package source fails](install.md#when-a-package-source-fails) gives the sources that the installer needs.
 [install.md](install.md) gives the options of the installer. The installer is [scripts/install.sh](../scripts/install.sh).
 
 ## A sandbox does not start
