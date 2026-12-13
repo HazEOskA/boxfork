@@ -272,6 +272,13 @@ func (e *Engine) Info(context.Context) (engine.Info, error) {
 	}, nil
 }
 
+// NoTrusted says why this mode has no trusted level. The two are not the
+// same thing: this is a mode of the whole daemon, and trusted is a level of
+// one container.
+func (e *Engine) NoTrusted() string {
+	return "this daemon is in the process isolation mode, which makes no containers: each sandbox is a folder and a Linux user of its own, without gVisor and without a container. A trusted sandbox is a plain container without gVisor, a level of one sandbox on a daemon with a container engine, so this daemon has no such level. Leave isolation out"
+}
+
 // CheckSnapshots says why a snapshot would not hold what a sandbox wrote.
 // It never does: a snapshot of this engine is a copy of the sandbox's
 // folder, which the daemon makes itself. So the daemon does not have to
@@ -902,6 +909,32 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 	if err != nil {
 		os.RemoveAll(part)
 		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)
+	}
+	return nil
+}
+
+// Tag gives a snapshot's files a second name: in this mode a snapshot is a
+// folder, so the second one is a copy, made beside its place and moved
+// there whole, as Commit does. Either can then be deleted alone.
+func (e *Engine) Tag(_ context.Context, ref, newRef string) error {
+	src := e.root.imagePath(ref)
+	if st, err := os.Stat(src); err != nil || !st.IsDir() {
+		return fmt.Errorf("%w: the saved files of %s are not in %s", engine.ErrNotFound, ref, src)
+	}
+	dest := e.root.imagePath(newRef)
+	part := dest + partialSuffix
+	if err := os.RemoveAll(part); err != nil {
+		return err
+	}
+	err := copyTree(src, part, 0, 0)
+	if err == nil {
+		if err = os.RemoveAll(dest); err == nil {
+			err = os.Rename(part, dest)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(part)
+		return fmt.Errorf("copying the saved files of %s: %w", ref, err)
 	}
 	return nil
 }

@@ -143,6 +143,25 @@ export function countsWhatItGot(got: number[]): Serve {
   };
 }
 
+/**
+ * It counts its whole input as countsWhatItGot does, and answers each piece
+ * with a few bytes while it reads, as an echo or a chat does. On Linux a
+ * client that closes with such bytes unread sends a reset, and the reset
+ * drops the bytes that the system of the client did not send yet.
+ */
+export function countsWhileItAnswers(got: number[]): Serve {
+  return {
+    data(c, piece) {
+      c.data.n = ((c.data.n as number) ?? 0) + piece.length;
+      c.write(piece.subarray(0, 16));
+    },
+    end(c) {
+      got.push((c.data.n as number) ?? 0);
+      c.end();
+    },
+  };
+}
+
 /** It sends `answer`, ends its side, and reads away what the client still sends, as a program that answers and closes politely does. */
 export function answerThenEndItsSide(answer: Uint8Array): Serve {
   return {

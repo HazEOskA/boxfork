@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -150,12 +151,15 @@ func (d *Docker) call(ctx context.Context, method, p string, query url.Values, i
 
 func (d *Docker) Info(ctx context.Context) (Info, error) {
 	var raw struct {
-		Name              string
-		ServerVersion     string
-		Architecture      string
-		OSType            string
-		DefaultRuntime    string
-		Runtimes          map[string]json.RawMessage
+		Name           string
+		ServerVersion  string
+		Architecture   string
+		OSType         string
+		DefaultRuntime string
+		Runtimes       map[string]struct {
+			Path        string `json:"path"`
+			RuntimeType string `json:"runtimeType"`
+		}
 		DiscoveredDevices []struct{ Source, ID string }
 	}
 	if err := d.call(ctx, "GET", "/info", nil, nil, &raw); err != nil {
@@ -165,8 +169,14 @@ func (d *Docker) Info(ctx context.Context) (Info, error) {
 		Name: raw.Name, Version: raw.ServerVersion, Arch: raw.Architecture,
 		OS: raw.OSType, DefaultRuntime: raw.DefaultRuntime,
 	}
-	for name := range raw.Runtimes {
+	for name, rt := range raw.Runtimes {
 		info.Runtimes = append(info.Runtimes, name)
+		if program := cmp.Or(rt.Path, rt.RuntimeType); program != "" {
+			if info.RuntimePaths == nil {
+				info.RuntimePaths = map[string]string{}
+			}
+			info.RuntimePaths[name] = program
+		}
 	}
 	sort.Strings(info.Runtimes)
 	// Podman answers the same API; which one this is matters to a person
@@ -203,13 +213,16 @@ func splitRef(ref string) (name, tag string) {
 func (d *Docker) inspectImage(ctx context.Context, ref string) (Image, error) {
 	var raw struct {
 		Id, Architecture, Os string
-		Config               struct{ Volumes map[string]struct{} }
-		RootFS               struct{ Layers []string }
+		Config               struct {
+			Volumes map[string]struct{}
+			Labels  map[string]string
+		}
+		RootFS struct{ Layers []string }
 	}
 	if err := d.call(ctx, "GET", "/images/"+ref+"/json", nil, nil, &raw); err != nil {
 		return Image{}, err
 	}
-	img := Image{ID: raw.Id, Arch: raw.Architecture, OS: raw.Os, Layers: len(raw.RootFS.Layers)}
+	img := Image{ID: raw.Id, Arch: raw.Architecture, OS: raw.Os, Layers: len(raw.RootFS.Layers), Labels: raw.Config.Labels}
 	for path := range raw.Config.Volumes {
 		img.Volumes = append(img.Volumes, path)
 	}
@@ -335,6 +348,11 @@ func (d *Docker) Create(ctx context.Context, spec CreateSpec) (string, error) {
 		// Raw sockets allow spoofing on the shared bridge; device nodes and
 		// audit records are nothing a sandbox needs to create.
 		"CapDrop": []string{"NET_RAW", "MKNOD", "AUDIT_WRITE"},
+	}
+	if spec.NoCapabilities {
+		// The engine's default seccomp profile stays: nothing here names
+		// another one.
+		host["CapDrop"] = []string{"ALL"}
 	}
 	if spec.CPUs > 0 {
 		host["NanoCpus"] = int64(spec.CPUs * 1e9)
@@ -527,6 +545,11 @@ func (d *Docker) Commit(ctx context.Context, id, ref string) error {
 	repo, tag := splitRef(ref)
 	query := url.Values{"container": {id}, "repo": {repo}, "tag": {tag}, "pause": {"true"}}
 	return d.call(ctx, "POST", "/commit", query, map[string]any{}, nil)
+}
+
+func (d *Docker) Tag(ctx context.Context, ref, newRef string) error {
+	repo, tag := splitRef(newRef)
+	return d.call(ctx, "POST", "/images/"+ref+"/tag", url.Values{"repo": {repo}, "tag": {tag}}, nil, nil)
 }
 
 func (d *Docker) RemoveImage(ctx context.Context, ref string) error {

@@ -203,11 +203,14 @@ It removes the headers `Authorization` and `X-API-Key` before it sends a request
 ### A create
 
 1. `readBody` reads the JSON body as a map of fields. Thus a field that the control service does not know goes to the daemon unchanged.
-   The daemon finds the name of a field in all cases of letters, for example `Placement`. `readBody` does the same for the fields that the control service reads. A body with two names for one field, for example `placement` and `Placement`, gets `invalid_request`.
+   The daemon finds the name of a field in all cases of letters, for example `Placement`. `readBody` does the same for the fields that the control service reads (`ownFields`).
+   - A body that gives one field more than one time gets `invalid_request` from `api.OneName`. The daemon calls the same function, so it gives the same answer.
+   - The reason: the daemon takes the last value of a field, in any case of letters. A map keeps `isolation` and `Isolation` apart, and the router writes the map again in a different sequence. Without the check, the daemon behind the control service can read a different value than the control service read.
 2. `takePlacement` removes `placement` from the body. Thus a daemon of an earlier version, which refuses unknown fields, also takes the request.
 3. `need` finds the cluster of the snapshot, if the body has one. `volumeOwners` finds the clusters of the volumes.
 4. `place` gives the clusters that can take the object, in sequence. [../clusters.md](../clusters.md) gives the rules.
 5. `tryEach` sends the request to the first cluster. If that cluster does not connect in the wait, or answers `gpu_unavailable`, it tries the next one.
+   For a request with `isolation`, it also tries the next one after `not_permitted` or `unsupported` (`levelRefused`).
 6. When a daemon answers 201, `put` records the new object in the file. Then the router sends the answer to the client.
 
 If the client closed its connection before step 6, `unheard` kills the new sandbox. No client knows its id. A daemon does the same for a direct client.
@@ -216,6 +219,9 @@ A fork and a snapshot go to the cluster of the sandbox (`onSandbox`). The router
 
 A daemon changes the size of a pool that exists for the same start and shape, and makes no second pool. Thus `createPool` asks each cluster for its pools first.
 `poolFirst` puts first the cluster that has a pool with each field of the shape that the request gives. A field that the request does not give is the default of the daemon. The control service does not know that default, so all values agree with it.
+
+The isolation is the exception. A request for a trusted pool agrees only with a trusted pool.
+A request without `isolation` agrees with each pool that is not trusted.
 
 ### A request for an object that exists
 

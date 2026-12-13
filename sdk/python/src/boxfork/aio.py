@@ -33,7 +33,7 @@ from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
-from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, CloseNotConfirmed, LeftBehind, NotFound, StepFailed
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
            "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
@@ -202,13 +202,15 @@ class AsyncPool(PoolFields):
     @classmethod
     async def create(cls, image: Optional[str] = None, *, size: int,
                      snapshot: Union[None, str, AsyncSnapshot] = None,
+                     isolation: Optional[str] = None,
                      cpus: Optional[float] = None, memory_mb: Optional[int] = None, network: bool = True,
                      placement: Optional[Mapping[str, str]] = None,
                      url: Optional[str] = None, api_key: Optional[str] = None) -> "AsyncPool":
-        """Keep ``size`` sandboxes ready, of an image or a snapshot."""
+        """Keep ``size`` sandboxes ready, of an image or a snapshot.
+        As :meth:`boxfork.sandbox.Pool.create`."""
         conn = AsyncConnection(url, api_key)
-        req = _api.create_pool(image=image, size=size, snapshot=snapshot, cpus=cpus, memory_mb=memory_mb,
-                               network=network, placement=placement)
+        req = _api.create_pool(image=image, size=size, snapshot=snapshot, isolation=isolation, cpus=cpus,
+                               memory_mb=memory_mb, network=network, placement=placement)
         return cls._from(await conn.send(req), conn)
 
     @classmethod
@@ -255,6 +257,11 @@ class AsyncPortStream:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader, self._writer = reader, writer
         self._ended = False
+        # Whether sendall gave the bridge a byte: only then can a close lose one.
+        self._sent = False
+        # Whether recv already raised the BridgeCut of this bridge.
+        self._cut_said = False
+        self._closed = False
 
     @property
     def raw(self) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -271,12 +278,15 @@ class AsyncPortStream:
         try:
             return await self._reader.read(size)
         except _api.BRIDGE_CUT_ERRORS as e:
+            self._cut_said = True
             raise _api.bridge_cut(e) from None
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
         if self._ended:
             raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
+        if data:
+            self._sent = True
         self._writer.write(data)
         await self._writer.drain()
 
@@ -292,23 +302,66 @@ class AsyncPortStream:
             self._ended = True
 
     async def close(self) -> None:
-        """End the connection.
+        """End the connection. It comes back when every byte that
+        :meth:`sendall` took is with the daemon, or it raises.
 
-        What the caller already sent leaves first: the close of a stream
-        of asyncio sends what asyncio still holds and closes the
-        connection after it. This waits a maximum of
-        :data:`._api.CLOSE_LINGER` seconds for that to be done, and
-        asyncio finishes the rest of it in the background.
+        Over an http:// daemon it does what close() of the sync client
+        does: the end of the input after the last byte, and a wait for the
+        program in the sandbox to close its side, a maximum of
+        :data:`._api.CLOSE_LINGER` seconds, while it reads and drops what
+        the port sends.
+
+        Over HTTPS asyncio has no end of an input but its close: that close
+        sends what asyncio holds and the goodbye of TLS, and it completes
+        when the daemon's own goodbye arrives, which the daemon sends when
+        the program closes its side. So a close that completes in the time
+        is the program's close of its side, and close() comes back. Bytes
+        of the program in that time make asyncio end the close at once, and
+        bytes on their way go with it: :class:`~boxfork.CloseNotConfirmed`.
+
+        A cut raises :class:`~boxfork.BridgeCut`, and a program that does
+        not close its side in time raises
+        :class:`~boxfork.CloseNotConfirmed`, as in the sync client.
         """
-        with contextlib.suppress(OSError, RuntimeError):
-            self._writer.close()
-        await _wait_closed(self._writer, _api.CLOSE_LINGER)
+        if self._closed:
+            return
+        self._closed = True
+        writer = self._writer
+        if not self._sent:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            await _wait_closed(writer, _api.CLOSE_LINGER)
+            return
+        if writer.can_write_eof():
+            if not self._ended:
+                self._ended = True
+                with contextlib.suppress(OSError, RuntimeError):
+                    writer.write_eof()
+            end = await _drop_until_end(self._reader)
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            await _wait_closed(writer, _api.CLOSE_LINGER)
+        else:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            end = await _closed_how(writer)
+            if isinstance(end, Exception) and not isinstance(end, _api.BRIDGE_CUT_ERRORS):
+                raise CloseNotConfirmed(f"{_api.CLOSE_NOT_KNOWN_ASYNC_TLS} ({end})")
+        if end is _STILL_OPEN:
+            raise CloseNotConfirmed(_api.CLOSE_NOT_KNOWN)
+        if end is not None and not self._cut_said:
+            raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
 
     async def __aenter__(self) -> "AsyncPortStream":
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
-        await self.close()
+    async def __aexit__(self, exc_type: Any, *exc: Any) -> None:
+        if exc_type is None:
+            await self.close()
+            return
+        # The block's own error goes out, as in the sync client.
+        with contextlib.suppress(BridgeCut, CloseNotConfirmed):
+            await self.close()
 
     def __repr__(self) -> str:
         return f"AsyncPortStream({self._writer!r})"
@@ -491,6 +544,48 @@ def _end_input(writer: asyncio.StreamWriter) -> None:
     writer.write_eof()
 
 
+#: What _drop_until_end gives for a connection that the daemon did not end in time.
+_STILL_OPEN = object()
+
+
+async def _drop_until_end(reader: asyncio.StreamReader) -> Any:
+    """Read and drop what the port sends until the daemon ends the
+    connection, a maximum of :data:`._api.CLOSE_LINGER` seconds: None for
+    an ordinary end, the error for a cut, and :data:`_STILL_OPEN` when it
+    did not end in time. See ``_drop_until_end`` of the sync client."""
+    async def drop() -> None:
+        while await reader.read(_api.PORT_PIECE):
+            pass
+
+    try:
+        await asyncio.wait_for(drop(), _api.CLOSE_LINGER)
+    except asyncio.TimeoutError:
+        return _STILL_OPEN
+    except OSError as e:
+        return e
+    return None
+
+
+async def _closed_how(writer: asyncio.StreamWriter) -> Any:
+    """Wait a maximum of :data:`._api.CLOSE_LINGER` seconds for a stream
+    that is closing to be closed: None when the close completed, its error
+    when it failed, and :data:`_STILL_OPEN` when it did not end in time.
+
+    The wait is a task, as in ``_wait_closed``, so a close that ends after
+    the bound leaves no failure for asyncio to report to nobody.
+    """
+    async def outcome() -> Any:
+        try:
+            await writer.wait_closed()
+        except Exception as e:  # the outcome of the close, for the caller
+            return e
+        return None
+
+    task = asyncio.ensure_future(outcome())
+    done, _ = await asyncio.wait([task], timeout=_api.CLOSE_LINGER)
+    return task.result() if done else _STILL_OPEN
+
+
 async def _wait_closed(writer: asyncio.StreamWriter, seconds: float) -> None:
     """Wait a bounded time for a stream that is closing to be closed.
 
@@ -611,6 +706,7 @@ class AsyncSandbox:
 
     @classmethod
     def create(cls, image: Optional[str] = None, *, snapshot: Union[None, str, AsyncSnapshot] = None,
+               isolation: Optional[str] = None,
                gpu: int = 0, cpus: Optional[float] = None, memory_mb: Optional[int] = None,
                timeout: Optional[float] = None, env: Optional[Mapping[str, str]] = None,
                metadata: Optional[Mapping[str, str]] = None, network: bool = True,
@@ -620,8 +716,8 @@ class AsyncSandbox:
                url: Optional[str] = None, api_key: Optional[str] = None) -> _Starting:
         """Start a sandbox. Await the result, or use it in ``async with``.
         The arguments are those of :meth:`boxfork.sandbox.Sandbox.create`."""
-        req = _api.create_sandbox(image=image, snapshot=snapshot, gpu=gpu, cpus=cpus, memory_mb=memory_mb,
-                                  timeout=timeout, env=env, metadata=metadata, network=network,
+        req = _api.create_sandbox(image=image, snapshot=snapshot, isolation=isolation, gpu=gpu, cpus=cpus,
+                                  memory_mb=memory_mb, timeout=timeout, env=env, metadata=metadata, network=network,
                                   suspend_after=suspend_after, volumes=volumes, placement=placement)
         conn = AsyncConnection(url, api_key)
 
@@ -664,9 +760,11 @@ class AsyncSandbox:
         return AsyncSnapshot._from(await self._conn.send(_api.snapshot(self.id, metadata)), self._conn)
 
     async def fork(self, count: int = 1, *, gpu: Optional[int] = None, timeout: Optional[float] = None,
-                   metadata: Optional[Mapping[str, str]] = None) -> List["AsyncSandbox"]:
-        """Make copies of the sandbox, each a new sandbox with the same files."""
-        d = await self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata))
+                   metadata: Optional[Mapping[str, str]] = None,
+                   isolation: Optional[str] = None) -> List["AsyncSandbox"]:
+        """Make copies of the sandbox, each a new sandbox with the same files.
+        As :meth:`boxfork.sandbox.Sandbox.fork`."""
+        d = await self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata, isolation))
         return [AsyncSandbox(info, self._conn) for info in _api.forked(d)]
 
     async def reset(self, snapshot: Union[str, AsyncSnapshot], *, env: Optional[Mapping[str, str]] = None) -> None:
@@ -727,7 +825,7 @@ async def gpus(*, url: Optional[str] = None, api_key: Optional[str] = None) -> L
 
 async def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
     """What the daemon runs on. See :func:`boxfork.sandbox.host_info`."""
-    return await AsyncConnection(url, api_key).send(_api.INFO)
+    return _api.host_info(await AsyncConnection(url, api_key).send(_api.INFO))
 
 
 async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,

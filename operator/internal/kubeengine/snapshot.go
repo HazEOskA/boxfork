@@ -73,6 +73,14 @@ func (e *Engine) LocalImage(ctx context.Context, ref string) (engine.Image, erro
 	return engine.Image{ID: s.Status.Image, Arch: runtime.GOARCH, OS: "linux", Layers: int(s.Status.Layers)}, nil
 }
 
+// Tag would give a snapshot's files a second name. A snapshot here is a
+// SandboxSnapshot with an image in a registry, and nothing makes a second
+// one of the same image yet, so the daemon wakes a suspended sandbox for a
+// snapshot instead, as it did before.
+func (e *Engine) Tag(context.Context, string, string) error {
+	return unsupported("a second name for a snapshot's files")
+}
+
 // Commit makes a SandboxSnapshot of the sandbox and waits until the node
 // agent of its node has saved its files in the registry, or has failed to.
 func (e *Engine) Commit(ctx context.Context, id, ref string) error {

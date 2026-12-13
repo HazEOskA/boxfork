@@ -88,7 +88,7 @@ A waiting sandbox does not count for `--max-sandboxes`. `Manager.owned` leaves o
 2. It refuses an image reference that names a snapshot image (`isSnapshotImage`).
 3. It fills in the defaults: the default image, `DefaultCPUs`, `DefaultMemoryMB`, and network on.
 4. For a snapshot, it refuses a snapshot that is missing, `dying` or temporary.
-5. `poolLike` looks for a pool with the same image, snapshot, CPUs, memory and network.
+5. `poolLike` looks for a pool with the same image, snapshot, isolation, CPUs, memory and network.
 6. `sizeAllowed` does the check of the size against `--max-pooled`.
 7. If such a pool exists, `resize` changes its size. The API answers 200.
 8. If not, `SetPool` makes a record, saves the state file and calls `kickPools`. The API answers 201.
@@ -159,12 +159,13 @@ A pool never serves a create that has one of these:
 - The internal marks of a fork copy or of a fill job (`fork`, `pool`, `volumesFinal`).
 
 For each other create, `take` makes a `Pool` value from the request after the defaults and calls `poolLike`.
-All five values must be equal:
+All six values must be equal:
 
 | Value | Rule |
 |---|---|
 | Image | The same text. `ubuntu` and `ubuntu:24.04` are different pools. A request without an image uses the default image. |
 | Snapshot | The same snapshot id. For a snapshot request the image is not compared. |
+| Isolation | The same level. `poolLevel` keeps `trusted`, and an empty value for the isolation of the daemon. |
 | CPUs | The same number, after the default. |
 | Memory | The same number, after the default. |
 | Network | The same value. The default is on. |
@@ -335,6 +336,7 @@ It records no error when the context of the daemon ended, because a daemon that 
 | Its pool is not in `Manager.pools`, or is `dying` | A client deleted the pool. |
 | Its `Setup` is not `m.setup` | The daemon restarted with a different build or different settings. |
 | Its state is not `running` | For example, `Reconcile` found the container paused. |
+| It is trusted, and the daemon does not permit trusted sandboxes now (`unpermitted`) | The daemon restarted without `--allow-trusted`. The fill of the pool then fails with `not_permitted`, and `LastError` names the flag. |
 | It is after the first `Size` waiting sandboxes of its pool | A client made the pool smaller. |
 
 `drainPools` sets `draining` under `m.mu`, the same lock under which `take` runs.

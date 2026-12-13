@@ -4,9 +4,10 @@
 // standard input is closed. With --join it also joins a control service, as
 // boxfork serve does. With --tls-cert and --tls-key it serves HTTPS exactly
 // as the daemon does, so that a client's TLS is tested against the TLS of
-// the daemon and not against a stand-in. With --like-0.4.1 its tools take no
-// metadata, as those of release 0.4.1 did, for the tests of a client of this
-// build against an older daemon.
+// the daemon and not against a stand-in. With --like-0.4.1 it answers as a
+// daemon of release 0.4.1 did: its tools take no metadata, and no route
+// takes isolation. That is for the tests of a client of this build against
+// an older daemon.
 //
 // Its sandboxes are NOT isolated: commands run as ordinary processes of this
 // machine. Never point anything but a test at it.
@@ -33,7 +34,8 @@ func main() {
 	gpus := flag.Int("gpus", 1, "how many pretend GPUs the host has")
 	tlsCert := flag.String("tls-cert", "", "certificate file (PEM) to serve the API over HTTPS; needs --tls-key")
 	tlsKey := flag.String("tls-key", "", "private key file (PEM) for --tls-cert")
-	like041 := flag.Bool("like-0.4.1", false, "answer the tool routes as a daemon of 0.4.1 does: the tools take no metadata")
+	allowTrusted := flag.Bool("allow-trusted", false, "permit trusted sandboxes, as the daemon's flag of that name does")
+	like041 := flag.Bool("like-0.4.1", false, "answer as a daemon of 0.4.1 does: the tools take no metadata, and no route takes isolation")
 	joinFlags := join.AddFlags(flag.CommandLine)
 	flag.Parse()
 	joinConf, err := joinFlags.Config("test")
@@ -45,7 +47,7 @@ func main() {
 		fail(err)
 	}
 	defer os.RemoveAll(dir)
-	d, err := apitest.New(dir, *gpus)
+	d, err := apitest.NewWith(dir, apitest.Options{GPUs: *gpus, AllowTrusted: *allowTrusted})
 	if err != nil {
 		fail(err)
 	}

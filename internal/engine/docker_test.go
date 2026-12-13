@@ -114,7 +114,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case p == "/info":
 		io.WriteString(w, `{"Name":"fake","ServerVersion":"29.1.0","Architecture":"aarch64","OSType":"linux",
-			"DefaultRuntime":"runc","Runtimes":{"runc":{},"runsc":{"path":"/usr/bin/runsc"}},
+			"DefaultRuntime":"runc","Runtimes":{"runc":{},"runsc":{"path":"/usr/bin/runsc"},"fast":{"path":"/opt/gvisor/runsc"},"gv":{"runtimeType":"io.containerd.runsc.v1"},"crun":{"path":"/usr/bin/crun"}},
 			"DiscoveredDevices":[{"Source":"cdi","ID":"nvidia.com/gpu=0"},{"Source":"other","ID":"x"}]}`)
 
 	case strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/json"):
@@ -126,6 +126,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		if !present {
 			f.fail(w, 404, "No such image: "+ref)
+			return
+		}
+		if strings.HasPrefix(ref, "boxfork-snapshot:") {
+			// Saved from a container: the image has the container's labels.
+			io.WriteString(w, `{"Id":"sha256:def","Architecture":"arm64","Os":"linux","Config":{"Labels":{"boxfork.managed":"true","boxfork.id":"sbx_a"}}}`)
 			return
 		}
 		io.WriteString(w, `{"Id":"sha256:abc","Architecture":"arm64","Os":"linux"}`)
@@ -144,6 +149,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if pullErr != "" {
 			io.WriteString(w, `{"error":"`+pullErr+`"}`+"\n")
 		}
+
+	case strings.HasPrefix(p, "/images/") && strings.HasSuffix(p, "/tag") && r.Method == "POST":
+		ref := strings.TrimSuffix(strings.TrimPrefix(p, "/images/"), "/tag")
+		f.mu.Lock()
+		present := f.images[ref]
+		if present {
+			f.images[r.URL.Query().Get("repo")+":"+r.URL.Query().Get("tag")] = true
+		}
+		f.mu.Unlock()
+		if !present {
+			f.fail(w, 404, "No such image: "+ref)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
 
 	case strings.HasPrefix(p, "/images/") && r.Method == "DELETE":
 		switch strings.TrimPrefix(p, "/images/") {
@@ -441,6 +460,12 @@ func TestInfo(t *testing.T) {
 	if !info.HasRuntime("runsc") || info.HasRuntime("kata") {
 		t.Fatalf("runtimes = %v", info.Runtimes)
 	}
+	// gVisor is known by its program, whatever name the engine gives it.
+	for name, gvisor := range map[string]bool{"runsc": true, "fast": true, "gv": true, "runc": false, "crun": false} {
+		if info.GVisor(name) != gvisor {
+			t.Errorf("runtime %s (%q) is gVisor: %v, want %v", name, info.RuntimePaths[name], info.GVisor(name), gvisor)
+		}
+	}
 	if !reflect.DeepEqual(info.CDIDevices, []string{"nvidia.com/gpu=0"}) {
 		t.Fatalf("cdi devices = %v", info.CDIDevices)
 	}
@@ -513,6 +538,34 @@ func TestCreateSendsLimitsHardeningAndGPUs(t *testing.T) {
 	if !reflect.DeepEqual(f.created, want) {
 		got, _ := json.MarshalIndent(f.created, "", " ")
 		t.Fatalf("create body:\n%s", got)
+	}
+}
+
+// A container that shares the kernel of the host gets no capability of it,
+// cannot gain privileges, and keeps the engine's default seccomp profile:
+// nothing asks for another one or for none.
+func TestACreateWithoutCapabilitiesDropsThemAllAndKeepsTheRest(t *testing.T) {
+	f, d := startFakeAPI(t)
+	if _, err := d.Create(context.Background(), CreateSpec{Image: "ubuntu:24.04", Runtime: "runc", NoCapabilities: true, PidsLimit: 64, MemoryMB: 256}); err != nil {
+		t.Fatal(err)
+	}
+	host := f.created["HostConfig"].(map[string]any)
+	if got := host["CapDrop"]; !reflect.DeepEqual(got, []any{"ALL"}) {
+		t.Fatalf("CapDrop = %v, want [ALL]", got)
+	}
+	if _, set := host["CapAdd"]; set {
+		t.Fatalf("CapAdd sent: %v", host["CapAdd"])
+	}
+	if got := host["SecurityOpt"]; !reflect.DeepEqual(got, []any{"no-new-privileges"}) {
+		t.Fatalf("SecurityOpt = %v, want only no-new-privileges (the default seccomp profile stays)", got)
+	}
+	if host["Runtime"] != "runc" || host["PidsLimit"] != float64(64) || host["Memory"] != float64(256<<20) {
+		t.Fatalf("the runtime or a limit is missing: %v", host)
+	}
+	for _, key := range []string{"Privileged", "Devices", "Binds"} {
+		if _, set := host[key]; set {
+			t.Fatalf("%s sent: %v", key, host[key])
+		}
 	}
 }
 
@@ -780,6 +833,38 @@ func TestLocalImageNeverPulls(t *testing.T) {
 	}
 	if len(f.pulls) != 0 {
 		t.Fatalf("a pull was attempted: %v", f.pulls)
+	}
+}
+
+// A second name for a snapshot's files is one call of the engine, with the
+// repository and the tag apart; a name that is not there is not found.
+func TestTagGivesAnImageASecondName(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.images["boxfork-snapshot:disk"] = true
+	ctx := context.Background()
+	if err := d.Tag(ctx, "boxfork-snapshot:disk", "boxfork-snapshot:copy"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.images["boxfork-snapshot:copy"] {
+		t.Fatalf("the engine has %v", f.images)
+	}
+	want := "POST /images/boxfork-snapshot:disk/tag?repo=boxfork-snapshot&tag=copy"
+	if got := f.requests[len(f.requests)-1]; got != want {
+		t.Fatalf("request %q, want %q", got, want)
+	}
+	if err := d.Tag(ctx, "boxfork-snapshot:gone", "boxfork-snapshot:x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a tag of an image that is not there: %v", err)
+	}
+}
+
+// The labels of an image are read: an image that boxfork saved from a
+// sandbox is known by them, whatever name a request gives it.
+func TestAnImageSavedFromASandboxHasItsLabels(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.images["boxfork-snapshot:x"] = true
+	img, err := d.LocalImage(context.Background(), "boxfork-snapshot:x")
+	if err != nil || img.ID != "sha256:def" || img.Labels["boxfork.managed"] != "true" {
+		t.Fatalf("the saved image: %+v, %v", img, err)
 	}
 }
 

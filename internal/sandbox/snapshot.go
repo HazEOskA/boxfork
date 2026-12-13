@@ -34,6 +34,10 @@ type Snapshot struct {
 	// ExcludedPaths are the directories of the sandbox that are not in the
 	// snapshot: its image keeps them in volumes of their own.
 	ExcludedPaths []string `json:"excluded_paths,omitempty"`
+	// Isolation is the level of the sandbox it was taken from. Only a
+	// snapshot of a trusted sandbox can start a trusted one; see startsFrom.
+	// A snapshot that a build before levels took has none.
+	Isolation string `json:"isolation,omitempty"`
 }
 
 type snapRecord struct {
@@ -43,6 +47,34 @@ type snapRecord struct {
 	refs int
 	// dying is set while the snapshot's files are being deleted.
 	dying bool
+	// imageID is the engine's id of the image that holds the snapshot's
+	// files, read when they were saved or at the daemon's start. A request
+	// that names that image is refused (fromSnapshot).
+	imageID string
+}
+
+// fromSnapshot says why an image that a request names as an image, and
+// not as a snapshot, may not start a sandbox: it holds the files of a
+// snapshot. Started that way a sandbox would not count as a user of the
+// snapshot, and a trusted one would get what a sandbox of another level
+// wrote. The engine finds an image by its id, by the start of it and by
+// a tag, so the name alone does not tell; the image's id does, and so does
+// the label that a container of boxfork gives the image saved from it.
+// The caller does not hold m.mu.
+func (m *Manager) fromSnapshot(ref string, img engine.Image) error {
+	m.mu.Lock()
+	known := false
+	for _, snap := range m.snaps {
+		if snap.imageID != "" && snap.imageID == img.ID {
+			known = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !known && img.Labels[LabelManaged] != "true" {
+		return nil
+	}
+	return invalid("image %q holds the files of a sandbox: a snapshot, or an image made from one. Start a sandbox from a snapshot with the snapshot option, not as an image", ref)
 }
 
 // ErrSnapshotNotFound means no snapshot has that id.
@@ -160,19 +192,39 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	if !held {
 		rec.opMu.Lock()
 	}
-	// A suspended sandbox comes back first; one being suspended has been
-	// waited for. Only under opMu is its container known to stay.
+	// A suspended sandbox's files are saved already, in its disk: the
+	// snapshot gets them under a name of its own, and the sandbox is not
+	// woken. So it needs no container, no GPU and no permission that the
+	// daemon may not give now. One being suspended has been waited for.
+	// Only under opMu is its container, or its disk, known to stay.
 	var commitErr, wakeErr error
+	var imageID string
+	tagged := false
 	if !held {
-		wakeErr = m.wakeLocked(cctx, rec)
-		commitErr = wakeErr
+		m.mu.Lock()
+		disk := ""
+		if rec.State == StateSuspended && rec.ContainerID == "" {
+			disk = rec.Disk
+			snap.Image, snap.Isolation = rec.Image, rec.Isolation
+			snap.ExcludedPaths = excluded(rec.UnsavedPaths, rec.Volumes)
+		}
+		m.mu.Unlock()
+		if disk != "" {
+			commitErr = m.cfg.Engine.Tag(cctx, snapshotRef(disk), snapshotRef(snap.ID))
+			// An engine without second names gets a wake, as before.
+			tagged = !errors.Is(commitErr, engine.ErrUnsupported)
+		}
+		if !tagged {
+			wakeErr = m.wakeLocked(cctx, rec)
+			commitErr = wakeErr
+		}
 	}
-	if commitErr == nil {
+	if commitErr == nil && !tagged {
 		m.mu.Lock()
 		// Read here, under opMu: a reset that ran meanwhile changed them
 		// with the container.
 		containerID := rec.ContainerID
-		snap.Image = rec.Image
+		snap.Image, snap.Isolation = rec.Image, rec.Isolation
 		// Neither what the image keeps in volumes of its own nor what is on
 		// the sandbox's mounted volumes is among a container's own files.
 		snap.ExcludedPaths = excluded(rec.UnsavedPaths, rec.Volumes)
@@ -183,6 +235,12 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 		m.mu.Lock()
 		rec.thawLocked()
 		m.mu.Unlock()
+	}
+	if commitErr == nil {
+		// An engine that cannot say leaves the label as the only mark.
+		if img, err := m.cfg.Engine.LocalImage(cctx, snapshotRef(snap.ID)); err == nil {
+			imageID = img.ID
+		}
 	}
 	if !held {
 		rec.opMu.Unlock()
@@ -202,6 +260,7 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	err := commitErr
 	if err == nil {
 		snap.CreatedAt = m.cfg.Now().UTC()
+		snap.imageID = imageID
 		if temporary {
 			snap.refs = 1 // the fork's own hold, until it has handed the snapshot out
 		}
@@ -564,6 +623,9 @@ type ForkRequest struct {
 	GPU *gpu.Request
 	// Metadata replaces the original's metadata on the copies when not nil.
 	Metadata map[string]string
+	// Isolation is the level of the copies, as CreateRequest has it. Empty:
+	// the original's.
+	Isolation string
 }
 
 // Fork is the result of forking a sandbox.
@@ -596,11 +658,28 @@ func (m *Manager) Fork(ctx context.Context, id string, req ForkRequest) (Fork, e
 		return Fork{}, ErrNotFound
 	}
 	base := CreateRequest{
-		CPUs:     rec.CPUs,
-		MemoryMB: rec.MemoryMB,
-		Timeout:  req.Timeout,
-		Metadata: maps.Clone(rec.Metadata),
-		GPU:      req.GPU,
+		CPUs:      rec.CPUs,
+		MemoryMB:  rec.MemoryMB,
+		Timeout:   req.Timeout,
+		Metadata:  maps.Clone(rec.Metadata),
+		GPU:       req.GPU,
+		Isolation: req.Isolation,
+	}
+	if base.Isolation == "" && rec.Isolation == IsolationTrusted {
+		// A copy is what its original is, unless the request says. Any
+		// other original has the daemon's own level, which is what a copy
+		// gets when nothing is named.
+		base.Isolation = IsolationTrusted
+	}
+	// Refused before any file is saved. The copies start from a snapshot of
+	// the original, which has the original's level.
+	level, err := m.level(base.Isolation)
+	if err == nil {
+		err = startsFrom(level, Snapshot{SandboxID: id, Isolation: rec.Isolation})
+	}
+	if err != nil {
+		m.mu.Unlock()
+		return Fork{}, err
 	}
 	network := rec.Network
 	base.Network = &network

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -24,9 +26,20 @@ type Info struct {
 	OS             string
 	Runtimes       []string
 	DefaultRuntime string
+	// RuntimePaths is the program of each runtime that the engine names
+	// one for: its path, or the type of its containerd shim.
+	RuntimePaths map[string]string
 	// CDIDevices are the device names the engine can inject through the
 	// Container Device Interface, such as "nvidia.com/gpu=0".
 	CDIDevices []string
+}
+
+// GVisor reports whether a runtime of the engine is gVisor's, by whatever
+// name the engine gives it: "runsc", or a name of its own whose program is
+// runsc or the containerd shim of runsc, such as "runsc-kvm".
+func (i Info) GVisor(name string) bool {
+	program := i.RuntimePaths[name]
+	return name == "runsc" || path.Base(program) == "runsc" || strings.Contains(program, "runsc")
 }
 
 // HasRuntime reports whether the engine offers an OCI runtime by that name.
@@ -51,6 +64,9 @@ type Image struct {
 	// Layers is how many layers the image is made of. An engine refuses to
 	// stack them without end.
 	Layers int
+	// Labels are the image's own labels. An image that an engine saved
+	// from a container has the labels of that container.
+	Labels map[string]string
 }
 
 // Volume is storage the engine keeps apart from any container: it is there
@@ -90,6 +106,11 @@ type CreateSpec struct {
 	PidsLimit  int64
 	// Runtime is the OCI runtime, such as "runsc"; empty is the engine default.
 	Runtime string
+	// NoCapabilities takes every Linux capability from the container, not
+	// only the few that no sandbox needs. A container that shares the
+	// kernel of the host gets it: under gVisor a capability is one of
+	// gVisor's own kernel, but in a plain container it is one of the host's.
+	NoCapabilities bool
 	// Network is "none" or a network name; empty is the engine default.
 	Network string
 	GPU     *GPURequest
@@ -217,6 +238,10 @@ type Engine interface {
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.
 	Commit(ctx context.Context, id, ref string) error
+	// Tag gives a local image of saved files a second name, newRef: the
+	// same files, which stay as long as one of the two names does. An
+	// engine that cannot returns an error that wraps ErrUnsupported.
+	Tag(ctx context.Context, ref, newRef string) error
 	// RemoveImage deletes a local image. A missing image is not an error; an
 	// image still used by a container is ErrInUse.
 	RemoveImage(ctx context.Context, ref string) error
@@ -240,6 +265,15 @@ type Engine interface {
 type NoReset interface {
 	// NoReset says why, in words for the client.
 	NoReset() string
+}
+
+// NoTrusted is an engine that has no trusted level: it makes no plain
+// container beside the isolation of its sandboxes. The daemon refuses a
+// request for a trusted sandbox on it as unsupported, with this reason,
+// whatever it was started with.
+type NoTrusted interface {
+	// NoTrusted says why, in words for the client.
+	NoTrusted() string
 }
 
 // NoSessions is an engine that can hold no terminal session at all. The

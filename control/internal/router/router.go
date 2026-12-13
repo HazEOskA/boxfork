@@ -476,13 +476,15 @@ func (s *Server) remove(kind store.Kind) http.HandlerFunc {
 }
 
 // ownFields are the fields of a create that the control service reads.
-var ownFields = []string{"placement", "gpu", "volumes", "snapshot", "name"}
+var ownFields = []string{"placement", "gpu", "volumes", "snapshot", "name", "isolation"}
 
 // readBody reads a JSON object body into its fields. An empty body is {}.
+// The fields are written out again for the daemon, in another order, and a
+// map keeps apart two names that the daemon takes as one: a body that
+// names a field more than one time is refused, as the daemon refuses it
+// (api.OneName). So the daemon reads the same as from the body itself.
 // The daemon matches the name of a field in any case, as encoding/json
-// does, so readBody gives each of ownFields the name it is looked up by. A
-// body with two names for one of them is refused: the daemon takes the
-// last, which a map does not keep.
+// does, so readBody gives each of ownFields the name it is looked up by.
 func readBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	if err != nil {
@@ -492,23 +494,18 @@ func readBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessag
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return fields, nil
 	}
+	if err := api.OneName(raw); err != nil {
+		return nil, invalid("invalid JSON body: %s", err)
+	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, invalid("invalid JSON body: %s", strings.TrimPrefix(err.Error(), "json: "))
 	}
 	for _, name := range ownFields {
-		var names []string
-		for k := range fields {
-			if strings.EqualFold(k, name) {
-				names = append(names, k)
+		for k, v := range fields {
+			if k != name && strings.EqualFold(k, name) {
+				fields[name] = v
+				delete(fields, k)
 			}
-		}
-		switch {
-		case len(names) > 1:
-			slices.Sort(names)
-			return nil, invalid("the body has the field %s more than one time: %s", name, strings.Join(names, ", "))
-		case len(names) == 1 && names[0] != name:
-			fields[name] = fields[names[0]]
-			delete(fields, names[0])
 		}
 	}
 	return fields, nil
@@ -571,6 +568,13 @@ func (s *Server) tryEach(ctx context.Context, order []string, path string, body 
 
 func gpuBusy(a answer) bool { return a.status == http.StatusConflict && a.code() == "gpu_unavailable" }
 
+// levelRefused reads, for a request that names an isolation, an answer
+// that refuses it: the cluster does not permit trusted sandboxes, or has
+// no such level. A cluster after it can have it.
+func levelRefused(asked bool, code string) bool {
+	return asked && (code == "not_permitted" || code == "unsupported")
+}
+
 func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 	fields, err := readBody(w, r)
 	if err != nil {
@@ -604,7 +608,10 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := json.Marshal(fields)
-	cluster, a, err := s.tryEach(r.Context(), order, "/v1/sandboxes", body, gpuBusy)
+	isolation := stringField(fields, "isolation") != ""
+	cluster, a, err := s.tryEach(r.Context(), order, "/v1/sandboxes", body, func(a answer) bool {
+		return gpuBusy(a) || levelRefused(isolation, a.code())
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -776,7 +783,8 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	order = poolFirst(order, body, pools)
-	cluster, a, err := s.tryEach(r.Context(), order, "/v1/pools", body, func(answer) bool { return false })
+	isolation := stringField(fields, "isolation") != ""
+	cluster, a, err := s.tryEach(r.Context(), order, "/v1/pools", body, func(a answer) bool { return levelRefused(isolation, a.code()) })
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -797,16 +805,29 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 // a pool with any value of it matches.
 func poolFirst(order []string, body []byte, pools []item) []string {
 	var want struct {
-		Image    string  `json:"image"`
-		Snapshot string  `json:"snapshot"`
-		CPUs     float64 `json:"cpus"`
-		MemoryMB int     `json:"memory_mb"`
-		Network  *bool   `json:"network"`
+		Image     string  `json:"image"`
+		Snapshot  string  `json:"snapshot"`
+		Isolation string  `json:"isolation"`
+		CPUs      float64 `json:"cpus"`
+		MemoryMB  int     `json:"memory_mb"`
+		Network   *bool   `json:"network"`
 	}
 	json.Unmarshal(body, &want)
+	// A pool keeps sandboxes of one isolation. Left out, the isolation is
+	// the daemon's own, which any pool but a trusted one has; a daemon of a
+	// build before levels says none, and has no trusted pool.
+	level := func(p sandbox.Pool) bool {
+		switch {
+		case want.Isolation == sandbox.IsolationTrusted, p.Isolation == sandbox.IsolationTrusted:
+			return p.Isolation == want.Isolation
+		case want.Isolation == "", p.Isolation == "":
+			return true
+		}
+		return p.Isolation == want.Isolation
+	}
 	same := func(p sandbox.Pool) bool {
 		start := p.Snapshot == want.Snapshot && (want.Snapshot != "" || want.Image == "" || p.Image == want.Image)
-		return start && (want.CPUs == 0 || p.CPUs == want.CPUs) && (want.MemoryMB == 0 || p.MemoryMB == want.MemoryMB) &&
+		return start && level(p) && (want.CPUs == 0 || p.CPUs == want.CPUs) && (want.MemoryMB == 0 || p.MemoryMB == want.MemoryMB) &&
 			p.Network == (want.Network == nil || *want.Network)
 	}
 	for _, c := range order {
@@ -1051,7 +1072,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if answered == 0 {
-			out.NetworkIsolated, out.MetadataBlocked, out.Snapshots = true, true, true
+			out.NetworkIsolated, out.MetadataBlocked, out.Snapshots, out.AllowTrusted = true, true, true, true
 		}
 		answered++
 		if out.Isolation != sandbox.IsolationContainer {
@@ -1060,6 +1081,8 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		out.NetworkIsolated = out.NetworkIsolated && i.NetworkIsolated
 		out.MetadataBlocked = out.MetadataBlocked && i.MetadataBlocked
 		out.Snapshots = out.Snapshots && i.Snapshots
+		// A request for a trusted sandbox can go to any cluster.
+		out.AllowTrusted = out.AllowTrusted && i.AllowTrusted
 		out.GPUs += i.GPUs
 		out.Sandboxes += i.Sandboxes
 	}

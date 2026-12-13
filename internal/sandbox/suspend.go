@@ -267,8 +267,9 @@ const MaxLayers = 100
 func (m *Manager) idle(rec *record, now time.Time) bool {
 	after := time.Duration(rec.SuspendAfterSeconds) * time.Second
 	// A suspension would not save what is in a volume of the image's, and
-	// would delete it with the container.
-	return after > 0 && len(rec.UnsavedPaths) == 0 && rec.State == StateRunning && !rec.hidden() && len(rec.leases) == 0 && now.Sub(rec.lastUsed) >= after
+	// would delete it with the container. Nor is a sandbox suspended that
+	// would get no container to come back in (noNewContainer).
+	return after > 0 && len(rec.UnsavedPaths) == 0 && rec.State == StateRunning && !rec.hidden() && len(rec.leases) == 0 && now.Sub(rec.lastUsed) >= after && !m.noNewContainer(rec)
 }
 
 // Reclaim suspends the sandboxes that have sat idle for as long as they

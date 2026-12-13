@@ -192,6 +192,8 @@ Then the control service puts these clusters in a sequence and tries them one af
 2. For a sandbox with a GPU, the cluster with the most free GPUs comes first.
 3. For a sandbox without a GPU, the cluster with the fewest GPUs comes first. Then the cluster with the fewest sandboxes.
 4. If a cluster does not connect in the wait or has no free GPU, the next cluster gets the request.
+5. A request for the trusted level goes to the next cluster if a cluster does not permit the level.
+   It also goes to the next cluster if a cluster has no such level. The tool `sandbox_create` does the same.
 
 A fork stays in the cluster of its sandbox, because the fork needs the files of that sandbox.
 If no cluster agrees with the rules, the answer is `no_cluster`, or `gpu_unavailable` for a GPU.

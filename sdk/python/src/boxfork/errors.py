@@ -60,6 +60,16 @@ class BridgeCut(BoxforkError):
     """
 
 
+class CloseNotConfirmed(BoxforkError):
+    """close() of a port bridge could not confirm that the program in the
+    sandbox has every byte that sendall took, so bytes can be lost.
+
+    The program did not close its side in time, or over HTTPS the async
+    client's close failed because the program sent while it waited. The
+    connection is closed.
+    """
+
+
 class CommandError(BoxforkError):
     """A command run with check=True ended with a non-zero exit code, a signal or a timeout."""
 

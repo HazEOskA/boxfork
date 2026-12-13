@@ -164,6 +164,7 @@ The driver sends no registry credentials.
 |---|---|---|
 | always | `SecurityOpt` | `no-new-privileges` |
 | always | `CapDrop` | `NET_RAW`, `MKNOD`, `AUDIT_WRITE` |
+| `NoCapabilities` | `CapDrop` | `ALL`, in place of the three above. A trusted sandbox gets it. |
 | `CPUs` | `NanoCpus` | `CPUs` multiplied by 1e9 |
 | `MemoryMB` | `Memory` | The value in bytes |
 | `MemoryMB` | `MemorySwap` | The same value, thus the container gets no swap |
@@ -180,6 +181,7 @@ The reasons for the security options:
 - `no-new-privileges`: a process in the sandbox cannot get privileges that it did not start with.
 - `NET_RAW`: raw sockets let a container send packets with a false address on the shared bridge.
 - `MKNOD` and `AUDIT_WRITE`: a sandbox does not need to make device nodes or audit records.
+- `ALL` for a trusted sandbox: it runs without gVisor, so a capability is one of the host kernel. The driver names no seccomp profile, so the engine applies its default profile.
 
 A mount always has the type `volume` and never `bind`.
 Thus the source is a volume name and cannot be a path on the host.
@@ -342,8 +344,9 @@ If the daemon stops during the trial, the next start removes the container as on
 | `Inspect` gives a different runtime name | A reason. |
 
 The daemon does the same check for each sandbox.
-When `Config.Runtime` is not empty, `Manager.boot` calls `Inspect` after `Start`.
-If `Container.Runtime` is not equal to `Config.Runtime`, `boot` removes the container and the create operation fails.
+When the runtime of the sandbox is not empty, `Manager.boot` calls `Inspect` after `Start`.
+That runtime is `Config.Runtime`, or `Config.TrustedRuntime` for a trusted sandbox.
+If `Container.Runtime` is not equal to it, `boot` removes the container and the create operation fails.
 Thus the field `isolation` of a sandbox is `gvisor` only for a container that the engine reports with `runsc`.
 
 When the isolation is `container`, the daemon writes a warning: sandboxes share the kernel of the host.

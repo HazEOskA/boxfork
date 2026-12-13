@@ -166,8 +166,9 @@ A sandbox runs code that nobody trusts. This is what stands between that code an
 
 - **gVisor is a kernel in user space, not a virtual machine.** Each sandbox has a kernel of its own that runs as a program. That kernel takes each system call of the sandbox, and no call goes directly to the kernel of your machine.
 - **A way out needs more than one defect.** Code that breaks the kernel of gVisor is in a process that gVisor limits to a small set of system calls. To get further, such code needs a second defect, in the kernel of your machine. [The security model of gVisor](https://gvisor.dev/docs/architecture_guide/security/) gives the design.
-- **boxfork adds limits of its own.** A sandbox gets no path of the host, no published port and no privileged mode. The daemon checks for each sandbox that the engine used gVisor. On Docker on Linux, a sandbox cannot reach a different sandbox.
+- **boxfork adds limits of its own.** A sandbox gets no path of the host, no published port and no privileged mode. The daemon checks for each sandbox that the engine used the runtime that it asked for. That runtime is gVisor, except for a trusted sandbox. On Docker on Linux, a sandbox cannot reach a different sandbox.
 - **Without gVisor, a sandbox is a plain container.** This is the case on macOS, and on Linux when `runsc` is not installed. A defect in the kernel is then a way out. Start the daemon with `--isolation gvisor`, and it refuses to run without gVisor.
+- **A trusted sandbox has no gVisor, and it is off by default.** Where the administrator starts the daemon with `--allow-trusted`, a request can ask for one plain container without gVisor and without Linux capabilities. A model that has the tools can ask for one too. A defect in the kernel is then a way out, so it is for your own code only ([docs/security.md](docs/security.md#the-trusted-level-of-one-sandbox)).
 - **On a machine where no container can be made, `--isolation process` makes none.** A sandbox is then a folder and a Linux user of its own, kept apart by that user, Landlock and a seccomp filter. It is for your own code, `--isolation auto` never selects it, and [docs/security.md](docs/security.md#the-process-isolation-mode) gives each gap of it.
 - **Some things are not protected.** gVisor does not stop an attack through a side channel of the hardware. A sandbox with a GPU sends calls to the NVIDIA driver in the kernel of your machine. A sandbox with a network can reach the internet, and the API has one key for all clients.
 - **For code that nobody trusts on a machine with other tenants,** give each tenant a machine of its own. A microVM backend with a kernel for each sandbox on virtual hardware is planned and not built ([#37](https://github.com/mvplab-ai/boxfork/issues/37)).
@@ -339,7 +340,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Now** | Security hardening: people try to break a sandbox, and they do not get through ([#124](https://github.com/mvplab-ai/boxfork/issues/124)). It starts with a plain statement of the isolation ([#105](https://github.com/mvplab-ai/boxfork/issues/105)), safe defaults ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) and an attack suite in CI ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) |
 | **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
-| **Next** | A trusted isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)), and one GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) |
+| **Next** | One GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)). The trusted isolation level for your own code is built ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) |
 | **Next** | A plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)), and an OpenAPI file of the API ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
@@ -463,6 +464,7 @@ The settings stay in `/etc/boxfork/boxfork.env`.
 | `--volume` | none | Mount a volume in each new sandbox, for example `models:/models:ro` for model weights. |
 | `--block-metadata` | `auto` | Keep sandboxes from the metadata service of the cloud. With `require`, the daemon does not start without that block. |
 | `--dns` | the name servers of Docker | A name server for the sandboxes. |
+| `--allow-trusted` | off | Permit a request, and a model that has the tools, to ask for a trusted sandbox without gVisor. For your own code only. |
 
 [Settings for hosting](docs/self-hosting.md#settings-for-hosting) gives more rows, and [docs/reference/configuration.md](docs/reference/configuration.md) gives each flag.
 

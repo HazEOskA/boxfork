@@ -47,6 +47,7 @@ A value of zero in the request means "never", also on a host with a default. `Cr
 | A client owns the sandbox, and no kill is in progress. | `!hidden()` | A waiting sandbox and a copy of a fork in progress are not idle. |
 | No command and no file operation is in progress. | `len(leases) == 0` | See "The count of uses" in [manager.md](manager.md). |
 | The last use was a full idle time before now. | `now - lastUsed >= SuspendAfterSeconds` | |
+| The daemon can give the sandbox a container again. | `!unpermitted(rec)` | A trusted sandbox on a daemon that does not permit trusted sandboxes now cannot wake. |
 
 `idle` does not ask the sandbox. Three more checks in `suspend` come after it:
 

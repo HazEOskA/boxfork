@@ -1,17 +1,19 @@
-// The tool kit against a daemon of 0.4.1, whose tools refuse metadata: the
-// test server with --like-0.4.1 answers as that release did. And against a
-// daemon of this build, which keeps the marks.
+// The tool kit against a daemon of 0.4.1, whose tools refuse metadata and
+// which has no trusted level: the test server with --like-0.4.1 answers as
+// that release did. Behind it the daemon permits trusted sandboxes, so a
+// refusal of the level is that of 0.4.1. And against a daemon of this build,
+// which keeps the marks.
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
-import { Sandbox, Snapshot, Toolkit } from "../src/index.ts";
+import { APIError, hostInfo, Pool, Sandbox, Snapshot, Toolkit } from "../src/index.ts";
 import { startServer, type TestServer } from "./server.ts";
 
 let old: TestServer;
 let current: TestServer;
 
 beforeAll(async () => {
-  old = await startServer(undefined, ["--like-0.4.1"]);
+  old = await startServer(undefined, ["--like-0.4.1", "--allow-trusted"]);
   current = await startServer();
 });
 
@@ -50,6 +52,26 @@ test("a toolkit works on a daemon of 0.4.1 and keeps to its own", async () => {
   } finally {
     warn.mockRestore();
   }
+});
+
+test("a trusted sandbox is refused on a daemon of 0.4.1", async () => {
+  // A clear refusal, in the words of 0.4.1, and no sandbox of another level in place of the one
+  // asked for.
+  const at = { url: old.url, apiKey: old.key };
+  for (const ask of [() => Sandbox.create({ ...at, isolation: "trusted" }), () => Pool.create({ ...at, size: 1, isolation: "trusted" })]) {
+    const refused = await ask().then(() => undefined, (e: unknown) => e);
+    expect(refused).toBeInstanceOf(APIError);
+    const e = refused as APIError;
+    expect([e.status, e.code, e.message.includes('unknown field "isolation"')]).toEqual([400, "invalid_request", true]);
+  }
+  const k = new Toolkit({ ...at, session: "agent-2" });
+  const r = await k.runTool("sandbox_create", { isolation: "trusted" });
+  expect([r.isError, r.code, r.text.includes('unknown field "isolation"')]).toEqual([true, "invalid_request", true]);
+  await k.close();
+  expect(await Sandbox.list(at)).toEqual([]);
+  expect(await Pool.list(at)).toEqual([]);
+  // The daemon does not say; the SDK says that it does not permit it.
+  expect((await hostInfo(at)).allow_trusted).toBe(false);
 });
 
 test("on a daemon of this build the mark is put and nothing is said", async () => {

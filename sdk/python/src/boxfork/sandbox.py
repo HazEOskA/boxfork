@@ -17,7 +17,7 @@ from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, CloseNotConfirmed, LeftBehind, NotFound, StepFailed
 
 
 class Commands:
@@ -160,6 +160,11 @@ class PortStream:
     def __init__(self, sock: socket.socket):
         self._sock = sock
         self._ended = False
+        # Whether sendall gave the bridge a byte: only then can a close lose one.
+        self._sent = False
+        # Whether recv already raised the BridgeCut of this bridge.
+        self._cut_said = False
+        self._closed = False
 
     @property
     def raw(self) -> socket.socket:
@@ -178,12 +183,15 @@ class PortStream:
         try:
             return self._sock.recv(size)
         except _api.BRIDGE_CUT_ERRORS as e:
+            self._cut_said = True
             raise _api.bridge_cut(e) from None
 
     def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
         if self._ended:
             raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
+        if data:
+            self._sent = True
         self._sock.sendall(data)
 
     def end_input(self) -> None:
@@ -197,14 +205,53 @@ class PortStream:
             end_write(self._sock)
 
     def close(self) -> None:
-        """End the connection."""
-        self._sock.close()
+        """End the connection. It comes back when every byte that
+        :meth:`sendall` took is with the daemon, or it raises.
+
+        The end of the input follows the last byte, as :meth:`end_input`
+        gives it, and close() then waits for the program in the sandbox to
+        close its side, a maximum of :data:`._api.CLOSE_LINGER` seconds. It
+        reads and drops what the port sends meanwhile: on Linux a close
+        while input is unread is a reset, and a reset drops the bytes that
+        the system did not send yet. The program would then read an
+        ordinary end of an input that is not whole.
+
+        A cut while it waits raises :class:`~boxfork.BridgeCut`, unless
+        :meth:`recv` raised it already. A program that does not close its
+        side in time raises :class:`~boxfork.CloseNotConfirmed`. The connection
+        is closed either way. A bridge that sendall gave no byte has
+        nothing to lose, so its close comes back at once.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        if not self._sent:
+            self._sock.close()
+            return
+        try:
+            if not self._ended:
+                self._ended = True
+                with contextlib.suppress(OSError):
+                    end_write(self._sock)
+            end = _drop_until_end(self._sock)
+        finally:
+            self._sock.close()
+        if end is _STILL_OPEN:
+            raise CloseNotConfirmed(_api.CLOSE_NOT_KNOWN)
+        if end is not None and not self._cut_said:
+            raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
 
     def __enter__(self) -> "PortStream":
         return self
 
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
+    def __exit__(self, exc_type: Any, *exc: Any) -> None:
+        if exc_type is None:
+            self.close()
+            return
+        # The block's own error goes out. A close that cannot confirm the
+        # bytes says less than that error does, and would hide it.
+        with contextlib.suppress(BridgeCut, CloseNotConfirmed):
+            self.close()
 
     def __repr__(self) -> str:
         return f"PortStream({self._sock!r})"
@@ -419,6 +466,33 @@ class PortForward(PortForwardFields):
         self.close()
 
 
+#: What _drop_until_end gives for a connection that the daemon did not end in time.
+_STILL_OPEN = object()
+
+
+def _drop_until_end(sock: socket.socket) -> Any:
+    """Read and drop what the port sends until the daemon ends the
+    connection, a maximum of :data:`._api.CLOSE_LINGER` seconds.
+
+    It gives None for an ordinary end, which the daemon gives when the
+    program in the sandbox closed its side; the error for a cut; and
+    :data:`_STILL_OPEN` when the connection did not end in time.
+    """
+    deadline = time.monotonic() + _api.CLOSE_LINGER
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return _STILL_OPEN
+            sock.settimeout(left)
+            if not sock.recv(_api.PORT_PIECE):
+                return None
+    except socket.timeout:
+        return _STILL_OPEN
+    except OSError as e:
+        return e
+
+
 def _join(worker: threading.Thread, seconds: float) -> None:
     """Wait for a worker of a forward, whatever state it is in.
 
@@ -534,8 +608,8 @@ class Pool(PoolFields):
         pool = Pool.create("python:3.12", size=8).wait()
         sbx = Sandbox.create("python:3.12")      # already running
 
-    "That kind" is the image or snapshot together with ``cpus``,
-    ``memory_mb`` and ``network``. A request with a GPU, with ``env`` or with
+    "That kind" is the image or snapshot together with ``isolation``,
+    ``cpus``, ``memory_mb`` and ``network``. A request with a GPU, with ``env`` or with
     ``volumes`` is never served from a pool: it is started the ordinary way.
     When the pool is empty a request is started the ordinary way too, so a
     pool never makes a create fail.
@@ -549,16 +623,19 @@ class Pool(PoolFields):
 
     @classmethod
     def create(cls, image: Optional[str] = None, *, size: int, snapshot: Union[None, str, Snapshot] = None,
+               isolation: Optional[str] = None,
                cpus: Optional[float] = None, memory_mb: Optional[int] = None, network: bool = True,
                placement: Optional[Mapping[str, str]] = None,
                url: Optional[str] = None, api_key: Optional[str] = None) -> "Pool":
         """Keep ``size`` sandboxes ready, of an image or a snapshot.
 
         It returns at once; the sandboxes are started in the background
-        (:meth:`wait` waits for them). Left out, ``image``, ``cpus`` and
-        ``memory_mb`` are the host's defaults, exactly as for
+        (:meth:`wait` waits for them). Left out, ``image``, ``isolation``,
+        ``cpus`` and ``memory_mb`` are the host's defaults, exactly as for
         ``Sandbox.create``, so that a pool made with no arguments serves a
-        create made with none.
+        create made with none. ``isolation="trusted"`` keeps trusted
+        sandboxes ready, which the host refuses as :meth:`Sandbox.create`
+        does.
 
         Asking again for a pool of the same kind does not make a second one:
         it changes the size of the first. Through a control service that is
@@ -566,8 +643,8 @@ class Pool(PoolFields):
         :meth:`Sandbox.create`) picks it.
         """
         conn = Connection(url, api_key)
-        req = _api.create_pool(image=image, size=size, snapshot=snapshot, cpus=cpus, memory_mb=memory_mb,
-                               network=network, placement=placement)
+        req = _api.create_pool(image=image, size=size, snapshot=snapshot, isolation=isolation, cpus=cpus,
+                               memory_mb=memory_mb, network=network, placement=placement)
         return cls._from(conn.send(req), conn)
 
     @classmethod
@@ -623,6 +700,7 @@ class Sandbox:
 
     @classmethod
     def create(cls, image: Optional[str] = None, *, snapshot: Union[None, str, Snapshot] = None,
+               isolation: Optional[str] = None,
                gpu: int = 0, cpus: Optional[float] = None, memory_mb: Optional[int] = None,
                timeout: Optional[float] = None, env: Optional[Mapping[str, str]] = None,
                metadata: Optional[Mapping[str, str]] = None, network: bool = True,
@@ -638,6 +716,16 @@ class Sandbox:
         not free. ``timeout`` is its lifetime in seconds: left out, the
         host's default; 0, it never expires. ``network=False`` cuts it off
         from the network.
+
+        ``isolation`` left out gives the host's own isolation: gVisor on a
+        host that has it. ``"trusted"`` starts a plain container without
+        gVisor instead, for your own code only: the code in it talks to the
+        kernel of the host directly, and a defect in that kernel lets it take
+        over the machine. The host refuses it with :class:`APIError` whose
+        ``code`` is ``"not_permitted"`` (status 403) unless its daemon was
+        started with ``--allow-trusted``. A trusted sandbox starts from an
+        image, or from a snapshot of a trusted sandbox. ``"gvisor"`` asks
+        for gVisor, and a host without it refuses that.
 
         ``suspend_after`` is how many seconds the sandbox may sit idle, with
         no command or file operation and nothing left running in it, before
@@ -658,8 +746,8 @@ class Sandbox:
         :class:`APIError` with the code ``"no_cluster"``. A single host
         ignores it.
         """
-        req = _api.create_sandbox(image=image, snapshot=snapshot, gpu=gpu, cpus=cpus, memory_mb=memory_mb,
-                                  timeout=timeout, env=env, metadata=metadata, network=network,
+        req = _api.create_sandbox(image=image, snapshot=snapshot, isolation=isolation, gpu=gpu, cpus=cpus,
+                                  memory_mb=memory_mb, timeout=timeout, env=env, metadata=metadata, network=network,
                                   suspend_after=suspend_after, volumes=volumes, placement=placement)
         conn = Connection(url, api_key)
         return cls(SandboxInfo._from(conn.send(req)), conn)
@@ -695,15 +783,21 @@ class Sandbox:
         return Snapshot._from(self._conn.send(_api.snapshot(self.id, metadata)), self._conn)
 
     def fork(self, count: int = 1, *, gpu: Optional[int] = None, timeout: Optional[float] = None,
-             metadata: Optional[Mapping[str, str]] = None) -> List["Sandbox"]:
+             metadata: Optional[Mapping[str, str]] = None, isolation: Optional[str] = None) -> List["Sandbox"]:
         """Make copies of the sandbox, each a new sandbox with the same files.
 
         The copies have none of its running processes, and a change in one
         does not reach the others. ``gpu`` left out gives each copy as many
         GPUs as this sandbox has, each its own; ``gpu=0`` makes copies
         without one. It is all or nothing: if a copy cannot be made, none is.
+
+        ``isolation`` left out gives each copy the isolation of this
+        sandbox: a copy of a trusted sandbox is trusted, and the host refuses
+        it as :meth:`create` does. ``"gvisor"`` makes copies under gVisor,
+        also of a trusted sandbox. A copy of a sandbox under gVisor cannot be
+        ``"trusted"``.
         """
-        d = self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata))
+        d = self._conn.send(_api.fork(self.id, count, gpu, timeout, metadata, isolation))
         return [Sandbox(info, self._conn) for info in _api.forked(d)]
 
     def reset(self, snapshot: Union[str, Snapshot], *, env: Optional[Mapping[str, str]] = None) -> None:
@@ -775,13 +869,15 @@ def gpus(*, url: Optional[str] = None, api_key: Optional[str] = None) -> List[GP
 
 def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
     """What the daemon runs on: version, isolation, engine, GPU count, whether snapshots work,
-    whether sandboxes are kept apart from each other (``network_isolated``) and from the
-    cloud's metadata service (``metadata_blocked``), the name servers a new sandbox gets
+    whether a request can ask for a trusted sandbox, a plain container without gVisor
+    (``allow_trusted``: the daemon was started with ``--allow-trusted``; False from a daemon
+    that does not say), whether sandboxes are kept apart from each other (``network_isolated``)
+    and from the cloud's metadata service (``metadata_blocked``), the name servers a new sandbox gets
     (``name_servers``, ``name_servers_from``), and in the process isolation mode what the
     kernel holds a sandbox to, as the daemon measured it at its start (``kernel``: its
     ``release``, its ``landlock_abi``, ``ports``, where ports is false ``ports_why``, and ``ports_from`` and ``ports_to``, the
     window each sandbox's range of ports comes from)."""
-    return Connection(url, api_key).send(_api.INFO)
+    return _api.host_info(Connection(url, api_key).send(_api.INFO))
 
 
 def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,

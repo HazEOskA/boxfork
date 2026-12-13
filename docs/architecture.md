@@ -279,18 +279,22 @@ Source: `Manager.Create` and `Manager.boot` in [internal/sandbox/manager.go](../
 
 1. The client sends `POST /v1/sandboxes`. `Server.create` calls `Manager.Create`.
 2. `Create` does the checks on the request: timeout, names of environment variables, image name, mounts, idle time.
+   `level` gives the isolation of the sandbox from the field `isolation`. It refuses `trusted` with `not_permitted` where the daemon runs without `--allow-trusted`.
 3. `Create` makes a record with a new ID from `newID`. The record is not in `Manager.boxes` at this time.
 4. With `Manager.mu` locked, `Create` compares the number of sandboxes with `Config.MaxSandboxes`.
+   For a sandbox from a snapshot, `startsFrom` refuses a trusted sandbox from a snapshot of another level.
 5. `fromPool` finds no waiting sandbox for this request.
 6. `Create` adds 1 to `Manager.pending`, counts the volumes with `holdVolumes` and releases the lock.
-7. `boot` gets the image with `Engine.EnsureImage`. The engine pulls the image if it is not local.
+7. `boot` asks `containerRefused` if the sandbox can get a container. A trusted sandbox gets one only while the daemon permits it.
+   `boot` selects the runtime: `Config.Runtime`, or `Config.TrustedRuntime` for a trusted sandbox.
+   Then `boot` gets the image with `Engine.EnsureImage`. The engine pulls the image if it is not local.
 8. `boot` makes sure with `engineMounts` that each volume exists. It gets the helper binary for the architecture of the image.
 9. For a sandbox with networking, `boot` calls `Engine.EnsureNetwork` and then `Config.NetworkReady`.
-10. `boot` calls `Engine.Create`. The entrypoint is `/.boxfork/guest init`. The labels carry the ID of the sandbox.
+10. `boot` calls `Engine.Create`. The entrypoint is `/.boxfork/guest init`. The labels carry the ID of the sandbox. A trusted sandbox gets `NoCapabilities`.
 11. `boot` copies the helper into the container with `Engine.CopyIn`. Then it calls `Engine.Start`.
-12. If the daemon uses a runtime such as `runsc`, `boot` gets the runtime of the container from `Engine.Inspect`. A different runtime is an error.
+12. If `boot` selected a runtime, it reads the runtime of the container from `Engine.Inspect`. A different runtime is an error.
 13. `Manager.probe` runs `guest version` in the container. An answer shows that the helper works.
-14. `setDNS` runs `guest dns` if the sandbox has networking and the isolation is gVisor or `--dns` is set.
+14. `setDNS` runs `guest dns` if the sandbox has networking and runs under gVisor, or if `--dns` is set.
 15. `giveVolumes` runs `guest own` for the volumes that are not read-only.
 16. `Create` sets `CreatedAt` and `ExpiresAt`. It puts the record in `Manager.boxes` and writes the state file.
 17. `Server.create` calls `Server.unheard`. If the client is gone, the daemon kills the new sandbox.
@@ -307,6 +311,7 @@ The container of a sandbox always has these properties (`Docker.Create` in [inte
 - The environment variable `NVIDIA_VISIBLE_DEVICES` is `void` for a sandbox without a GPU.
 - The memory limit and the swap limit are the same value, and the size of `/dev/shm` is half of the memory.
 - The container has the security option `no-new-privileges`, and it does not have the capabilities `NET_RAW`, `MKNOD` and `AUDIT_WRITE`.
+- The container of a trusted sandbox has no capability at all (`CapDrop` `ALL`), and the plain runtime of the engine. See [security.md](security.md#the-trusted-level-of-one-sandbox).
 
 ```mermaid
 sequenceDiagram
@@ -345,7 +350,7 @@ Source: `take`, `fromPool` in [internal/sandbox/pool.go](../internal/sandbox/poo
 Steps 1 to 4 are the same as without a pool. Then:
 
 1. `take` returns nothing if the request has a GPU, environment variables or volumes of its own.
-2. `poolLike` looks for a pool with the same image or snapshot, CPUs, memory and network value.
+2. `poolLike` looks for a pool with the same image or snapshot, isolation, CPUs, memory and network value.
 3. `waiting` gives the waiting sandboxes of that pool, oldest first. A waiting sandbox must have the `Setup` mark of this daemon.
 4. `fromPool` sets `claimed` on the record, adds 1 to `pending` and releases `Manager.mu`.
 5. `fromPool` calls `Engine.Inspect`. Then it locks `Manager.mu` again.
@@ -604,11 +609,14 @@ Source: `Manager.snapshot` in [internal/sandbox/snapshot.go](../internal/sandbox
 2. With `Manager.mu` locked, `snapshot` refuses if `Manager.noSnapshots` is set or if the limit `Config.MaxSnapshots` is full.
 3. `snapshot` makes an ID with the prefix `snap_`. It puts the ID in `Manager.trash` with the zero time and in `Manager.committing`.
 4. `snapshot` writes the state file. This write is before the engine call.
-5. `snapshot` locks `record.opMu`. `wakeLocked` wakes the sandbox if it is suspended.
-6. `Engine.Commit` saves the files of the container as the image `boxfork-snapshot:<ID>`. The engine pauses the container during the commit.
+5. `snapshot` locks `record.opMu`. If the sandbox is suspended, `Engine.Tag` names the image of its `Disk` snapshot `boxfork-snapshot:<ID>` also. The sandbox stays suspended, and step 6 does not occur.
+6. Else `Engine.Commit` saves the files of the container as the image `boxfork-snapshot:<ID>`. The engine pauses the container during the commit.
 7. `snapshot` unlocks `record.opMu`.
 8. On success, `snapshot` removes the ID from `trash`, adds the record to `Manager.snaps` and writes the state file.
 9. On failure, `snapshot` sets the time of the `trash` entry to the current time. `emptyTrash` then deletes the image.
+
+An engine that has no `Tag` returns `ErrUnsupported`; the engine of Kubernetes is an example. Then `wakeLocked` wakes the sandbox, and step 6 saves its files.
+Step 5 is why a snapshot of a suspended sandbox needs no container, no GPU and no permission that the daemon does not give now.
 
 Step 3 is a defence against lost files. If the daemon stops during the commit, the next start finds the ID in `discarded` and deletes the image.
 The engine can complete a commit after the daemon stopped to wait, so `emptyTrash` deletes the image again on each pass for `trashGrace` (one hour).
@@ -703,7 +711,7 @@ If the removal in step 9 fails, the sandbox stays suspended and the container go
 
 The wake starts a new container from the saved files when a client uses the sandbox again:
 
-1. A command, a file operation, a snapshot, a fork, a pause or a resume arrives for the suspended sandbox.
+1. A command, a file operation, a pause or a resume arrives for the suspended sandbox. A snapshot and a fork do not wake it (see [Snapshot](#snapshot)).
 2. `use` calls `wake`. `wake` locks `record.opMu`, and thus waits for a suspend that is in progress.
 3. `wakeLocked` returns an error if an old container of the sandbox is in `Manager.orphans`.
 4. `wakeLocked` calls `boot` with the image of the `Disk` snapshot and with the GPU request in `record.Want`.
@@ -835,7 +843,7 @@ In the diagram, `waiting` is `running` with the `Pool` mark and `copy` is `runni
 | `paused` | `running` | A client resumes the sandbox. | `Manager.Resume`, `setPaused`, `markResumed` |
 | `running` or `paused` | the state of the container | The record and the engine disagree about pause. The engine wins. | `syncPaused`, and `New` at the start |
 | `running` | `suspended` | The reclaim loop finds the sandbox idle with no processes. | `Reclaim`, `suspend` |
-| `suspended` | `running` | A client uses the sandbox: command, file operation, snapshot, fork, pause or resume. | `use`, `wake`, `wakeLocked` |
+| `suspended` | `running` | A client uses the sandbox: command, file operation, pause or resume. | `use`, `wake`, `wakeLocked` |
 | `suspended` | `paused` | A client pauses a suspended sandbox. The daemon wakes it and then pauses it. | `setPaused` |
 | `suspended` with a container | `running` | The daemon stopped during a suspend, before the record lost its container. | `New` |
 | `running`, `paused` or `suspended` | removed | A client kills the sandbox. | `Manager.Kill`, `remove`, `forget` |
@@ -854,7 +862,7 @@ The `Manager` keeps three maps of records in memory ([internal/sandbox/manager.g
 
 | Record | Map | Fields in the state file | Fields only in memory |
 |---|---|---|---|
-| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`, `workdir`. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
+| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`, `workdir`. `stuck` is empty in the record: `view` finds it at each read. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
 | snapshot (`snapRecord`) | `Manager.snaps` | `id`, `sandbox_id`, `image`, `metadata`, `created_at`, `temporary`, `excluded_paths` | `refs`, `dying` |
 | pool (`poolRecord`) | `Manager.pools` | `id`, `image`, `snapshot`, `size`, `cpus`, `memory_mb`, `network`, `created_at`, `ready`, `last_error` | `filling`, `retryAt`, `dying` |
 
@@ -967,6 +975,7 @@ At its start, the daemon compares the state file with the engine. It keeps the r
 Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
 1. `serve` reads the flags and the TLS files. `engine.NewDocker` makes the engine client, and `Engine.Info` makes sure that the engine answers.
+   With `--allow-trusted`, `sandbox.DetectTrusted` selects the plain runtime of a trusted sandbox, and a trial container proves it.
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
 3. `gpu.NewAllocator` reads the GPUs one time with `nvidia-smi`. With zero GPUs, the daemon has no GPU allocator.
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.
@@ -986,6 +995,7 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 18. `New` removes each boxfork container that no kept record owns.
 19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
 20. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
+    If the daemon does not permit trusted sandboxes now, `New` writes a warning with the trusted sandboxes that stay. It does not drop them.
 21. `Manager.CheckNetwork` makes the network `boxfork` and reads if the engine blocks traffic between sandboxes.
 22. `metadataGuard.start` sets the firewall rules. `Manager.CheckSnapshots` does a snapshot of a trial container.
 23. `serve` starts `Manager.Watch` and then the HTTP server.
@@ -1240,7 +1250,7 @@ The other defences protect the machine, the API and the records:
 - **Network.** The network `boxfork` has traffic between containers off. `Docker.EnsureNetwork` reads the option back from the engine, and `boxfork info` shows the result.
 - **Metadata service.** `hostfw.Block` puts rules in the `DOCKER-USER` chain. The rules reject traffic from the sandbox network to the metadata addresses, but port 53 stays open ([hostfw.go](../internal/hostfw/hostfw.go)).
 - **API key.** `Server.auth` compares in constant time. `loadKey` refuses a key file that other users can read. The Go client follows no redirect, thus the key goes to no other address.
-- **Requests.** `decode` refuses unknown fields and large bodies.
+- **Requests.** `decode` refuses unknown fields and large bodies. `OneName` refuses a body that gives one field more than one time, in any case of letters.
 - **Clients that go away.** `Server.unheard` kills a sandbox when its client is gone before the answer.
 - **State file.** `save` writes a temporary file, calls `Sync` and renames.
 - **Plain HTTP.** `serve` writes a warning when the API listens on an address that is not loopback without TLS.
@@ -1290,7 +1300,7 @@ Source: [internal/sandbox/state.go](../internal/sandbox/state.go).
 
 ### Snapshots as images of the engine, files only
 
-- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot.
+- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot. A snapshot of a suspended sandbox is the result of `Engine.Tag`: a second name for the image of its saved files.
 - **Reason.** Each engine with the Docker API has the commit, and the engine shares the layers that did not change between the copies. The daemon needs no storage system of its own.
 - **Cost.** A snapshot has no processes and no memory, so a wake or a fork starts with the files only.
 - **Cost.** The directories that an image keeps in volumes of its own are not in a snapshot. The daemon never suspends a sandbox that has such a directory with no volume mounted on it.
@@ -1307,6 +1317,7 @@ Source: [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go), [intern
 - **Reason for the trial.** An engine can list a runtime that is not installed, or can run the container with a different runtime. Thus `tryRuntime` and `boot` read the runtime back from `Engine.Inspect`.
 - **Cost.** A plain container shares the kernel of the machine, so it is safe only for code that you trust.
 - **Mark of the fallback.** Each sandbox has the field `isolation` with `gvisor` or `container`, and `GET /v1/info` has the same field. The daemon writes a warning at its start.
+- **One sandbox without gVisor.** A request can ask for the trusted level for one sandbox, where the administrator started the daemon with `--allow-trusted`. That sandbox reports `trusted`. Decision 29 in [decisions.md](decisions.md) gives the reason and the cost.
 - **Cost under gVisor.** The sandbox cannot get to the name server of the engine at `127.0.0.11`, so `setDNS` writes other name servers. The runtime also needs the correct overlay option for snapshots.
 
 Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), [internal/guest/resolv.go](../internal/guest/resolv.go).

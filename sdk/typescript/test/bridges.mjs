@@ -72,8 +72,7 @@ const checks = {
     const stream = await sbx.openPort(ports.echo);
     await stream.sendAll("0123456789");
     const got = await recvAtLeast(stream, 10);
-    await stream.close();
-    return got;
+    return { got, closed: await stream.close().then(() => "closed", failure) };
   },
   async endInput(sbx) {
     const stream = await sbx.openPort(ports.readAll);
@@ -83,8 +82,7 @@ const checks = {
     } catch (e) {
       // Refused: the bridge is as it was, so more input still goes.
       await stream.sendAll("more");
-      await stream.close();
-      return failure(e);
+      return { ...failure(e), closed: await stream.close().then(() => "closed", failure) };
     }
     return answerOf(stream);
   },
@@ -94,11 +92,21 @@ const checks = {
     for (let i = 0; i < (2 << 20) / piece.length; i++) await stream.sendAll(piece);
     return answerOf(stream);
   },
-  async closeKeeps(sbx) {
-    const stream = await sbx.openPort(ports.counts);
-    await stream.sendAll(new Uint8Array(4 << 20));
-    await stream.close();
-    return "closed";
+  async closeKeeps() {
+    // Each round kills its sandbox as soon as close() comes back, so a byte
+    // that is not with the daemon then is lost. One program answers while it
+    // reads, so a close with that answer unread is a reset on Linux.
+    const closes = [];
+    for (let round = 0; round < 3; round++) {
+      for (const port of [ports.counts, ports.answers]) {
+        const sbx = await sdk.Sandbox.create();
+        const stream = await sbx.openPort(port);
+        await stream.sendAll(new Uint8Array(4 << 20));
+        closes.push(await stream.close().then(() => "closed", failure));
+        await sbx.kill();
+      }
+    }
+    return closes;
   },
   async cut() {
     const sbx = await sdk.Sandbox.create();

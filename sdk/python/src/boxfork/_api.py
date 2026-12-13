@@ -191,6 +191,8 @@ class SandboxInfo:
     id: str
     image: str
     state: str
+    #: "gvisor", "container" or "process": the host's own isolation; or
+    #: "trusted": a plain container without gVisor.
     isolation: str
     cpus: float
     memory_mb: int
@@ -219,6 +221,12 @@ class SandboxInfo:
     #: a file can be written, and it changes when the sandbox is reset. ""
     #: from a daemon that does not say.
     workdir: str = ""
+    #: Why this daemon cannot bring the sandbox back: it gives it no new
+    #: container, so a wake or a reset is refused. The sentence says what to
+    #: do. "" when it can. The daemon works it out each time from how it
+    #: runs now, for example a trusted sandbox after a start without
+    #: --allow-trusted.
+    stuck: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any]) -> "SandboxInfo":
@@ -234,7 +242,7 @@ class SandboxInfo:
             unsaved_paths=tuple(d.get("unsaved_paths") or ()),
             volumes=tuple(Mount(name=v["name"], path=v["path"], read_only=bool(v.get("read_only", False)))
                           for v in d.get("volumes") or ()),
-            workdir=d.get("workdir", ""))
+            workdir=d.get("workdir", ""), stuck=d.get("stuck", ""))
 
 
 def sandbox_list(d: Mapping[str, Any]) -> List[SandboxInfo]:
@@ -289,12 +297,16 @@ class SnapshotFields:
     #: Directories of the sandbox that are not in the snapshot: where it had
     #: volumes mounted, and what its image keeps in volumes of its own.
     excluded_paths: Tuple[str, ...] = ()
+    #: The isolation of the sandbox it was taken of, such as "gvisor" or
+    #: "trusted"; "" from a daemon that does not say. Only a snapshot of a
+    #: trusted sandbox can start a trusted one.
+    isolation: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any], conn: Any):
         return cls(id=d["id"], sandbox_id=d.get("sandbox_id", ""), image=d.get("image", ""),
                    metadata=dict(d.get("metadata") or {}), created_at=_time(d.get("created_at")), _conn=conn,
-                   excluded_paths=tuple(d.get("excluded_paths") or ()))
+                   excluded_paths=tuple(d.get("excluded_paths") or ()), isolation=d.get("isolation", ""))
 
 
 @dataclass(frozen=True)
@@ -339,13 +351,16 @@ class PoolFields:
     #: last one could. The host tries again every half minute.
     last_error: str
     _conn: Any = field(repr=False, compare=False)
+    #: The isolation of its sandboxes: the host's own, or "trusted"; "" from
+    #: a daemon that does not say.
+    isolation: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any], conn: Any):
         return cls(id=d["id"], image=d.get("image", ""), snapshot=d.get("snapshot", ""), size=d.get("size", 0),
                    cpus=d.get("cpus", 0), memory_mb=d.get("memory_mb", 0), network=d.get("network", False),
                    created_at=_time(d.get("created_at")), ready=d.get("ready", 0),
-                   last_error=d.get("last_error", ""), _conn=conn)
+                   last_error=d.get("last_error", ""), _conn=conn, isolation=d.get("isolation", ""))
 
 
 # ---- requests ----
@@ -354,13 +369,17 @@ def _snapshot_id(snapshot: Any) -> str:
     return snapshot.id if isinstance(snapshot, SnapshotFields) else snapshot
 
 
-def create_sandbox(*, image=None, snapshot=None, gpu=0, cpus=None, memory_mb=None, timeout=None, env=None,
-                   metadata=None, network=True, suspend_after=None, volumes=None, placement=None) -> Request:
+def create_sandbox(*, image=None, snapshot=None, isolation=None, gpu=0, cpus=None, memory_mb=None, timeout=None,
+                   env=None, metadata=None, network=True, suspend_after=None, volumes=None,
+                   placement=None) -> Request:
     body: Dict[str, Any] = {}
     if image:
         body["image"] = image
     if snapshot:
         body["snapshot"] = _snapshot_id(snapshot)
+    # Sent only when given: a daemon of a build before levels refuses a field it does not know.
+    if isolation:
+        body["isolation"] = isolation
     if gpu:
         body["gpu"] = int(gpu)
     if cpus:
@@ -396,12 +415,19 @@ GPUS = Request("GET", "/v1/gpus")
 INFO = Request("GET", "/v1/info")
 
 
+def host_info(d: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer to :data:`INFO`, with ``allow_trusted`` False where a
+    daemon of a build before trusted sandboxes leaves it out."""
+    d.setdefault("allow_trusted", False)
+    return d
+
+
 def snapshot(sandbox_id: str, metadata: Optional[Mapping[str, str]]) -> Request:
     return Request("POST", sandbox_path(sandbox_id, "/snapshot"), json_body={"metadata": dict(metadata)} if metadata else {})
 
 
 def fork(sandbox_id: str, count: int, gpu: Optional[int], timeout: Optional[float],
-         metadata: Optional[Mapping[str, str]]) -> Request:
+         metadata: Optional[Mapping[str, str]], isolation: Optional[str]) -> Request:
     body: Dict[str, Any] = {"count": count}
     if gpu is not None:
         body["gpu"] = int(gpu)
@@ -409,6 +435,8 @@ def fork(sandbox_id: str, count: int, gpu: Optional[int], timeout: Optional[floa
         body["timeout_seconds"] = timeout
     if metadata:
         body["metadata"] = dict(metadata)
+    if isolation:
+        body["isolation"] = isolation
     return Request("POST", sandbox_path(sandbox_id, "/fork"), json_body=body)
 
 
@@ -462,13 +490,15 @@ def delete_volume(name: str) -> Request:
     return Request("DELETE", "/v1/volumes/" + _quote(name))
 
 
-def create_pool(*, image=None, size, snapshot=None, cpus=None, memory_mb=None, network=True,
+def create_pool(*, image=None, size, snapshot=None, isolation=None, cpus=None, memory_mb=None, network=True,
                 placement=None) -> Request:
     body: Dict[str, Any] = {"size": int(size)}
     if image:
         body["image"] = image
     if snapshot:
         body["snapshot"] = _snapshot_id(snapshot)
+    if isolation:
+        body["isolation"] = isolation
     if cpus:
         body["cpus"] = cpus
     if memory_mb:
@@ -950,13 +980,31 @@ MAX_HEAD = 16 << 10
 #: a reset on the other side, and a reset drops the last of the answer.
 FORWARD_LINGER = 10.0
 
-#: How long close() of a bridge of the async client waits for the close to be
-#: done. The close sends what asyncio still holds and then says the goodbye
-#: of TLS, which waits for the daemon's own; the daemon sends that when the
-#: program in the sandbox closes its side. So a program that holds its side
-#: open is what reaches this bound, and asyncio finishes the close in the
-#: background after it.
+#: How long close() of a bridge waits for the program in the sandbox to close
+#: its side after the end of its input. The close of the async client also
+#: waits this long for asyncio to send what it still holds and the goodbye of
+#: TLS, which waits for the daemon's own.
 CLOSE_LINGER = 2.0
+
+#: What close() raises as BridgeCut for a bridge that was cut while it waited.
+CLOSE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
+             "so bytes that sendall took can be lost: the sandbox was killed or reset, it reached its timeout, "
+             "the daemon stopped, or the program reset its connection")
+
+#: What close() raises when the program did not close its side in time.
+CLOSE_NOT_KNOWN = (f"the program in the sandbox did not close its side of the connection in {CLOSE_LINGER:g} seconds "
+                   "after the end of its input, so it is not known that every byte that sendall took reached it, and "
+                   "bytes that were still on their way can be lost. The connection is closed. To know that the program "
+                   "has every byte, call end_input() and read the answer to its end with recv()")
+
+#: What close() of the async client raises over HTTPS when the program sends
+#: while the close waits. The close of asyncio is the end of the input there,
+#: and bytes of the program in that time end it at once.
+CLOSE_NOT_KNOWN_ASYNC_TLS = (
+    "over HTTPS the program in the sandbox sent bytes while close() of the async client waited for it to close its "
+    "side. The close of asyncio is the end of the input there, and such bytes end that close at once, so bytes that "
+    "sendall took and that were still on their way can be lost. The connection is closed. Read the answer to its end "
+    "before close(), so that the program closes its side first, or use the sync client or an http:// daemon")
 
 
 #: What a client knows of a bridge that did not end on its own. The daemon

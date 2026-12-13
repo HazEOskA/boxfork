@@ -112,8 +112,8 @@ A `Sandbox` is a context manager. At the end of a `with` block, it kills the san
 ### `Sandbox.create`
 
 ```python
-Sandbox.create(image=None, *, snapshot=None, gpu=0, cpus=None, memory_mb=None,
-               timeout=None, env=None, metadata=None, network=True,
+Sandbox.create(image=None, *, snapshot=None, isolation=None, gpu=0, cpus=None,
+               memory_mb=None, timeout=None, env=None, metadata=None, network=True,
                suspend_after=None, volumes=None, placement=None,
                url=None, api_key=None) -> Sandbox
 ```
@@ -124,6 +124,7 @@ This class method creates a sandbox and returns when the sandbox runs.
 |---|---|---|---|
 | `image` | `Optional[str]` | The default image of the daemon | The image to start from. |
 | `snapshot` | `str`, `Snapshot` or `None` | `None` | A snapshot, or its identifier, to start from. Do not give `image` with it. |
+| `isolation` | `Optional[str]` | The isolation of the daemon | `"trusted"` for a trusted sandbox: a plain container without gVisor, for your own code only. The daemon refuses it unless it runs with `--allow-trusted`. See [Trusted sandboxes](#trusted-sandboxes). |
 | `gpu` | `int` | `0` | The number of full GPUs to attach. |
 | `cpus` | `Optional[float]` | The default of the daemon | CPU cores. |
 | `memory_mb` | `Optional[int]` | The default of the daemon | Memory in MiB. |
@@ -143,6 +144,7 @@ Exceptions:
 | `GPUCheckFailed` | A container does not see the GPUs it was given, or its GPU driver fails. A create or fork makes no sandbox, a reset keeps the sandbox as it was, and a failed wake leaves it suspended with its files. |
 | `NotFound` | The snapshot or a volume does not exist. |
 | `APIError` | The daemon refused the request. `code` is, for example, `invalid_request`, `limit_reached` or `unsupported`. |
+| `APIError` with the code `not_permitted` | `isolation="trusted"`, and the daemon runs without `--allow-trusted`. The status is 403. |
 | `ValueError` | A string in `volumes` does not have the correct form. |
 | `TypeError` | An item of `volumes` is not a `Mount` or a string. Or `placement` is not a mapping of strings to strings. |
 | `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
@@ -158,6 +160,28 @@ sbx.kill()
 
 A suspended sandbox has the state `"suspended"`. The next command or file operation wakes it.
 The sandbox then has its files. It does not have the processes that ran before.
+
+#### Trusted sandboxes
+
+**Caution:** A trusted sandbox has no gVisor, and the kernel of the machine is open to the code in it. Run only your own code in it.
+The page [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
+
+```python
+import boxfork
+from boxfork import APIError, Sandbox
+
+if boxfork.host_info()["allow_trusted"]:
+    with Sandbox.create("python:3.12", isolation="trusted") as sbx:
+        print(sbx.info.isolation)  # trusted
+else:
+    try:
+        Sandbox.create("python:3.12", isolation="trusted")
+    except APIError as e:
+        print(e.status, e.code)  # 403 not_permitted
+```
+
+A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox.
+A different snapshot raises `APIError` with the code `invalid_request`.
 
 ### `Sandbox.connect`
 
@@ -191,7 +215,7 @@ for info in Sandbox.list():
 |---|---|---|
 | `run(cmd, **options)` | `CommandResult` | Run a command. The same as `commands.run`. |
 | `snapshot(*, metadata=None)` | `Snapshot` | Save the files of the sandbox. The snapshot does not contain the processes. |
-| `fork(count=1, *, gpu=None, timeout=None, metadata=None)` | `List[Sandbox]` | Make new sandboxes with the same files. |
+| `fork(count=1, *, gpu=None, timeout=None, metadata=None, isolation=None)` | `List[Sandbox]` | Make new sandboxes with the same files. |
 | `reset(snapshot, *, env=None)` | `None` | Put the sandbox back to the files of a snapshot. The ID stays. |
 | `pause()` | `None` | Pause the sandbox. The timeout clock stops. |
 | `resume()` | `None` | Resume a paused sandbox. |
@@ -208,6 +232,7 @@ The parameters of `fork`:
 | `gpu` | `Optional[int]` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` asks for none. |
 | `timeout` | `Optional[float]` | The default timeout of the daemon | The life of each fork in seconds. |
 | `metadata` | `Optional[Mapping[str, str]]` | The metadata of this sandbox | Metadata for the forks. |
+| `isolation` | `Optional[str]` | The isolation of this sandbox | `"gvisor"` gives forks under gVisor, also of a trusted sandbox. `"trusted"` works only for a trusted sandbox, and only on a daemon with `--allow-trusted`. |
 
 A fork is all or nothing. If the daemon cannot create one fork, it creates none and the method raises an exception.
 A fork has the files of the sandbox. It has none of its processes.
@@ -482,7 +507,7 @@ The rules of a forward:
   A local client that reads to the end of a stream thus reads the end of its stream and not a cut.
   You asked for the close, and a reset drops the bytes that the local client did not read yet.
   What a local client sent, and the program in the sandbox did not read yet, can go with the close as well.
-  `close()` of one bridge, which is `AsyncPortStream.close()`, waits for those bytes; a forward that is closing does not wait for each of its connections.
+  `close()` of one bridge waits for those bytes, as [What `close()` of a bridge does](#what-close-of-a-bridge-does) says. A forward that is closing does not wait for each of its connections.
 - A local port that is taken makes `forward` raise `OSError`.
 
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
@@ -522,7 +547,7 @@ with sbx.open_port(8000) as stream:
 | `recv(size=65536)` | `bytes` | Up to `size` bytes of what the port sent. `b""` at its end. |
 | `sendall(data)` | `None` | Send every byte of `data` to the port. |
 | `end_input()` | `None` | Say that nothing more follows. The program can still answer. |
-| `close()` | `None` | End the connection. |
+| `close()` | `None` | End the connection. It comes back when the program in the sandbox has every byte that `sendall` took, or it raises. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). |
 | `raw` | `socket.socket` | The socket under the stream, for code that takes one. |
 
 `end_input()` of the sync client works over an HTTPS daemon as well.
@@ -559,6 +584,47 @@ with sbx.open_port(8000) as stream:
     except BridgeCut as cut:
         print("the answer is not whole:", cut)
 ```
+
+#### What `close()` of a bridge does
+
+`close()` comes back when every byte that `sendall` took is with the program in the sandbox, or it raises an error.
+
+1. It ends the input after the last byte, as `end_input()` does.
+2. It reads what the port sends and drops it.
+3. It waits a maximum of 2 seconds for the program in the sandbox to close its side. Then it closes the connection.
+
+| What occurs | What `close()` does |
+|---|---|
+| The program closes its side. | It comes back. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It raises `BridgeCut`, because bytes on their way can be lost. If `recv` raised that `BridgeCut` before, `close()` does not raise it again. |
+| The program does not close its side in 2 seconds. | It raises `CloseNotConfirmed`, because it is not known that the bytes arrived. |
+| `sendall` sent no byte. | It closes the connection at once. No byte can be lost. |
+
+What `close()` gives for each client and each daemon, after a `sendall`:
+
+| Client and daemon | The program closes its side at the end of its input | The program sends while `close()` waits | The program holds its side open | The bridge is cut |
+|---|---|---|---|---|
+| Sync, `http://` or `https://` | It comes back. | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Async, `http://` | It comes back. | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Async, `https://` | It comes back. | `CloseNotConfirmed`: bytes can be lost | `CloseNotConfirmed` | `BridgeCut` |
+
+So no client raises on an ordinary close, where the program reads its input to the end and then closes its side.
+
+At the end of a `with` or `async with` block that raised, the bridge closes and the error of the block goes out.
+The close then raises no `BridgeCut` and no `CloseNotConfirmed` over it.
+At the end of a block that did not raise, the block raises what `close()` raises.
+
+The reason is Linux.
+On Linux, a close of a socket with unread bytes of the port is a reset.
+A reset drops the bytes that the system did not send yet.
+After `sendall` comes back, the system of the client can hold 4 MiB or more.
+
+The daemon reads the reset as a client that went away.
+The program in the sandbox then reads an ordinary end of an input that is not whole.
+A kill of the sandbox right after a `close()` that did not wait also cuts those bytes.
+Issue [#176](https://github.com/mvplab-ai/boxfork/issues/176) gives the measurements.
+
+To know that the program has every byte, with no limit of time, call `end_input()` and read the answer to its end with `recv`.
 
 A port that nothing listens on raises `APIError` with the code `port_closed`.
 The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
@@ -622,24 +688,25 @@ The transport under it holds records that the TLS layer did not give it yet, so 
 The program in the sandbox then reads a clean end of an input that is short of its last bytes, and nothing says so.
 The async client writes no such end, so it cuts no input short.
 
-#### What `close()` of a bridge waits for
+#### `close()` of a bridge in the async client
 
-`asyncio` holds bytes after `sendall` comes back, and `close()` sends them before it closes the connection.
-So the bytes of a client that sends and then closes, without a read, reach the program in the sandbox.
+Over an `http://` daemon, `close()` does what [`close()` of the sync client](#what-close-of-a-bridge-does) does.
 
-`close()` waits a maximum of 2 seconds for the close to be done, and `asyncio` finishes it in the background after that.
+Over HTTPS, `asyncio` has no end of an input but its close.
+That close sends what `asyncio` holds and the goodbye of TLS.
+It completes when the goodbye of the daemon arrives, and the daemon sends that when the program closes its side.
+So a close that completes in 2 seconds is the close of the program, and `close()` comes back.
+
+If the program sends while the close waits, `asyncio` ends the close at once with an `SSLError`, and bytes on their way go with it.
+`close()` then raises `CloseNotConfirmed`.
+To prevent this, read the answer of the port to its end before `close()`, or use the sync client.
+We measured the three cases on Linux with Python 3.9.25, 3.10.22, 3.12.16 and 3.15.3, and each version gave the same result.
+
+`close()` closes the connection in all cases: `asyncio` sends what it still holds, and then the goodbye of TLS.
+`close()` waits a maximum of 2 seconds for that, and `asyncio` finishes it in the background after that.
 On Python 3.11 and later, `asyncio` gives up the goodbye of TLS after 30 seconds and closes the socket.
 On Python 3.9 and 3.10, the socket stays open until the program in the sandbox closes its side.
 Until then, the bridge, the helper and the lease of the sandbox stay too, and the timeout of the sandbox is the last bound.
-
-The goodbye of TLS is what can take longer.
-It waits for the daemon's own, and the daemon sends that when the program in the sandbox closes its side.
-A program that holds its side open, as a server of a WebSocket does, is thus what makes `close()` wait the 2 seconds.
-`close()` of the sync client is one system call and waits for nothing.
-
-A close while bytes of the port are unread is a reset of the connection, as it is for any client of TCP.
-A reset drops what was still to send.
-Read the answer of the port to its end, or `close()` while nothing of it is unread.
 
 ### Limits of the two calls
 
@@ -670,7 +737,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `id` | `str` | The identifier of the sandbox. |
 | `image` | `str` | The image. |
 | `state` | `str` | `"running"`, `"paused"` or `"suspended"`. |
-| `isolation` | `str` | `"gvisor"`, `"container"` or `"process"`. |
+| `isolation` | `str` | `"gvisor"`, `"container"` or `"process"`, as the daemon gives it. `"trusted"` for a trusted sandbox, which runs without gVisor. |
 | `cpus` | `float` | The CPU limit, in cores. `0` means no limit, which is the value with the isolation `"process"`. |
 | `memory_mb` | `int` | The memory limit, in MiB. `0` means no limit, which is the value with the isolation `"process"`. |
 | `gpus` | `List[GPU]` | The GPUs of the sandbox. |
@@ -684,6 +751,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `unsaved_paths` | `Tuple[str, ...]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Tuple[Mount, ...]` | The mounted volumes: those of the request and the default volumes of the daemon. |
 | `workdir` | `str` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox, the one place besides its writable volumes where a file can be written. It changes at a reset and at a wake. `""` from a daemon of an earlier build. |
+| `stuck` | `str` | Why this daemon cannot bring the sandbox back: it refuses a wake and a reset. The text tells what to do. `""` when the daemon can bring it back, and from a daemon of an earlier build. See the field `stuck` in [the HTTP API](http-api.md#the-sandbox-object). |
 
 ## `Snapshot`
 
@@ -695,6 +763,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `metadata` | `Dict[str, str]` | The metadata. |
 | `created_at` | `Optional[datetime]` | The time of creation. |
 | `excluded_paths` | `Tuple[str, ...]` | The directories of the sandbox that the snapshot does not contain. |
+| `isolation` | `str` | The isolation of the sandbox that the snapshot came from, for example `"gvisor"` or `"trusted"`. Only a snapshot with `"trusted"` can start a trusted sandbox. `""` from a daemon of an earlier build. |
 
 | Method | Returns | Meaning |
 |---|---|---|
@@ -758,7 +827,7 @@ data.delete()
 ## `Pool`
 
 A pool keeps sandboxes started for one image or one snapshot.
-A `Sandbox.create` call for the same image or snapshot, `cpus`, `memory_mb` and `network` gets a waiting sandbox.
+A `Sandbox.create` call for the same image or snapshot, `isolation`, `cpus`, `memory_mb` and `network` gets a waiting sandbox.
 A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon creates that sandbox in the usual way.
 
 | Field | Type | Meaning |
@@ -766,6 +835,7 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 | `id` | `str` | The identifier of the pool. |
 | `image` | `str` | The image of the sandboxes. `""` for a pool of a snapshot. |
 | `snapshot` | `str` | The snapshot of the sandboxes. `""` for a pool of an image. |
+| `isolation` | `str` | The isolation of the sandboxes: the isolation of the daemon, or `"trusted"`. `""` from a daemon of an earlier build. |
 | `size` | `int` | The number of sandboxes that the pool keeps. |
 | `cpus` | `float` | The CPU limit of each sandbox. |
 | `memory_mb` | `int` | The memory limit of each sandbox, in MiB. |
@@ -777,18 +847,20 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 ### `Pool.create`
 
 ```python
-Pool.create(image=None, *, size, snapshot=None, cpus=None, memory_mb=None,
-            network=True, placement=None, url=None, api_key=None) -> Pool
+Pool.create(image=None, *, size, snapshot=None, isolation=None, cpus=None,
+            memory_mb=None, network=True, placement=None, url=None,
+            api_key=None) -> Pool
 ```
 
 This class method creates a pool. It returns immediately, and the daemon starts the sandboxes after that.
-If a pool for the same image or snapshot, `cpus`, `memory_mb` and `network` exists, the call changes its size.
+If a pool for the same image or snapshot, `isolation`, `cpus`, `memory_mb` and `network` exists, the call changes its size.
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | `Optional[str]` | The default image of the daemon | The image of the sandboxes. |
 | `size` | `int` | necessary | The number of sandboxes to keep. The minimum is 1. |
 | `snapshot` | `str`, `Snapshot` or `None` | `None` | A snapshot to start from. Do not give `image` with it. |
+| `isolation` | `Optional[str]` | The isolation of the daemon | `"trusted"` for a pool of trusted sandboxes, on a daemon with `--allow-trusted`. Only `Sandbox.create(..., isolation="trusted")` gets a sandbox from it. |
 | `cpus` | `Optional[float]` | The default of the daemon | CPU cores of each sandbox. |
 | `memory_mb` | `Optional[int]` | The default of the daemon | Memory of each sandbox in MiB. |
 | `network` | `bool` | `True` | `False` gives sandboxes without networking. |
@@ -833,7 +905,8 @@ boxfork.host_info(*, url=None, api_key=None) -> Dict[str, Any]
 ```
 
 `gpus()` lists the GPUs of the host. On a host without a GPU, the list is empty.
-`host_info()` returns the answer of `GET /v1/info` as a dictionary. [http-api.md](http-api.md) describes its fields.
+`host_info()` returns the answer of `GET /v1/info` as a dictionary. [http-api.md](http-api.md#get-v1info) describes its fields.
+`allow_trusted` is `True` if the daemon permits trusted sandboxes. It is `False` from a daemon of an earlier build, which does not give the field.
 
 | Field of `GPU` | Type | Meaning |
 |---|---|---|
@@ -1026,6 +1099,7 @@ BoxforkError
 │   ├── GPUUnavailable
 │   └── SandboxReset
 ├── BridgeCut
+├── CloseNotConfirmed
 ├── CommandError
 │   └── StepFailed
 ├── TooManyRestarts
@@ -1042,6 +1116,7 @@ BoxforkError
 | `GPUUnavailable` | The code is `gpu_unavailable`. | The same as `APIError`. |
 | `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. Run it again if necessary. | The same as `APIError`. |
 | `BridgeCut` | A connection to a port of a sandbox ended before the program in the sandbox closed its side. What was read is not a whole answer. | none |
+| `CloseNotConfirmed` | `close()` of a bridge could not confirm that the program in the sandbox has every byte that `sendall` took, so bytes can be lost. The connection is closed. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). | none |
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
 | `StepFailed` | A step of [`run_steps`](#the-helper-for-a-long-task) failed for a reason of its own. | `step` (`int`), `command`, `completed`, and the fields of `CommandError` |
 | `TooManyRestarts` | The sandbox of a [`run_steps`](#the-helper-for-a-long-task) task ended again after `max_restarts` new sandboxes. | `step` (`int`), `command`, `restarts` (`int`), `reason` (`BoxforkError`), `completed` |

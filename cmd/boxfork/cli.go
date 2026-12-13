@@ -80,16 +80,37 @@ func gpuNames(sb sandbox.Sandbox) string {
 // names no directory; in the process isolation mode it is the sandbox's
 // folder, the one place a file can be written besides its volumes.
 func printSandboxes(list []sandbox.Sandbox) {
-	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES\tWORKDIR", func(w io.Writer) {
+	table("ID\tIMAGE\tSTATE\tISOLATION\tGPUS\tEXPIRES\tWORKDIR", func(w io.Writer) {
 		for _, sb := range list {
 			workDir := sb.WorkDir
 			if workDir == "" {
 				workDir = "-"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb), workDir)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, orDash(sb.Isolation), gpuNames(sb), expires(sb), workDir)
 		}
 	})
+	// Why the daemon cannot bring a sandbox back is a sentence, too long
+	// for a column. It follows the table on the error output, so that the
+	// table stays as a program reads it.
+	for _, sb := range list {
+		if sb.Stuck != "" {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", sb.ID, sb.Stuck)
+		}
+	}
 }
+
+// orDash is a value of a column, or "-" where there is none: a daemon of a
+// build before the field leaves it out.
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// isolationUsage is the help of the --isolation flag of create, fork and
+// pool.
+const isolationUsage = "the level of %s: trusted for a plain container without gVisor, for your own code only, which the daemon refuses unless it was started with --allow-trusted; or gvisor (default: %s)"
 
 func need(args []string, n int, what string) error {
 	if len(args) < n {
@@ -150,6 +171,7 @@ func (e *envFlag) Set(v string) error {
 // Flag values, set while a command's flags are parsed.
 var opt struct {
 	image, snapshot, cwd string
+	isolation            string
 	gpu, memoryMB, count int
 	forkGPU              int
 	size                 int
@@ -237,6 +259,7 @@ func init() {
 			opt.env = newEnvFlag("--env")
 			fl.StringVar(&opt.image, "image", "", "image to start from (default: the daemon's)")
 			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot to start from instead of an image")
+			fl.StringVar(&opt.isolation, "isolation", "", fmt.Sprintf(isolationUsage, "the sandbox", "the daemon's own"))
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")
@@ -250,7 +273,7 @@ func init() {
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env.vars, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement.vars}
+			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, Isolation: opt.isolation, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env.vars, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -463,9 +486,9 @@ func init() {
 			if asJSON {
 				return printJSON(list)
 			}
-			table("ID\tFROM\tIMAGE\tCREATED", func(w io.Writer) {
+			table("ID\tFROM\tIMAGE\tISOLATION\tCREATED", func(w io.Writer) {
 				for _, s := range list {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.ID, s.SandboxID, s.Image, s.CreatedAt.Local().Format("2006-01-02 15:04"))
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.ID, s.SandboxID, s.Image, orDash(s.Isolation), s.CreatedAt.Local().Format("2006-01-02 15:04"))
 				}
 			})
 			return nil
@@ -496,12 +519,13 @@ func init() {
 			fl.IntVar(&opt.count, "count", 1, "the same as -n")
 			fl.IntVar(&opt.forkGPU, "gpu", 0, "GPUs for each copy (default: as many as the original; 0 for none)")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of each copy (default: the daemon's)")
+			fl.StringVar(&opt.isolation, "isolation", "", fmt.Sprintf(isolationUsage, "each copy", "the original's"))
 		},
 		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
 			if err := need(args, 1, "a sandbox id"); err != nil {
 				return err
 			}
-			o := client.ForkOptions{Count: opt.count, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout)}
+			o := client.ForkOptions{Count: opt.count, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), Isolation: opt.isolation}
 			parsed.Visit(func(f *flag.Flag) {
 				if f.Name == "gpu" {
 					o.GPU = &opt.forkGPU
@@ -605,6 +629,7 @@ func init() {
 		flags: func(fl *flag.FlagSet) {
 			fl.StringVar(&opt.image, "image", "", "image the sandboxes start from (default: the daemon's)")
 			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot they start from instead of an image")
+			fl.StringVar(&opt.isolation, "isolation", "", fmt.Sprintf(isolationUsage, "the sandboxes", "the daemon's own"))
 			fl.IntVar(&opt.size, "size", 0, "how many to keep ready; asking again for the same pool changes it")
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores of each")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory of each in MiB")
@@ -613,7 +638,7 @@ func init() {
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement.vars}
+			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Isolation: opt.isolation, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -639,7 +664,7 @@ func init() {
 			if asJSON {
 				return printJSON(list)
 			}
-			table("ID\tFROM\tCPUS\tMEMORY\tNETWORK\tREADY\tPROBLEM", func(w io.Writer) {
+			table("ID\tFROM\tISOLATION\tCPUS\tMEMORY\tNETWORK\tREADY\tPROBLEM", func(w io.Writer) {
 				for _, p := range list {
 					from, network, problem := p.Image, "yes", "-"
 					if p.Snapshot != "" {
@@ -651,7 +676,7 @@ func init() {
 					if p.LastError != "" {
 						problem = p.LastError
 					}
-					fmt.Fprintf(w, "%s\t%s\t%g\t%d MiB\t%s\t%d/%d\t%s\n", p.ID, from, p.CPUs, p.MemoryMB, network, p.Ready, p.Size, problem)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%g\t%d MiB\t%s\t%d/%d\t%s\n", p.ID, from, orDash(p.Isolation), p.CPUs, p.MemoryMB, network, p.Ready, p.Size, problem)
 				}
 			})
 			return nil
@@ -724,6 +749,7 @@ func init() {
 				fmt.Fprintf(w, "daemon\t%s (version %s)\n", c.URL, info.Version)
 				fmt.Fprintf(w, "engine\t%s %s\n", info.Engine, info.EngineVersion)
 				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
+				fmt.Fprintf(w, "trusted sandboxes, without gVisor\t%s\n", map[bool]string{true: "permitted (--allow-trusted)", false: "not permitted"}[info.AllowTrusted])
 				if k := info.Kernel; k != nil {
 					fmt.Fprintf(w, "kernel\t%s (Landlock ABI %d)\n", k.Release, k.LandlockABI)
 					fmt.Fprintf(w, "sandboxes held to their own ports\t%s\n", yes[k.Ports])

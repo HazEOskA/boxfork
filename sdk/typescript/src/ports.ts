@@ -15,7 +15,7 @@ import { Buffer } from "node:buffer";
 import * as net from "node:net";
 import * as tls from "node:tls";
 
-import { BoxforkError, BridgeCut, DaemonUnreachable, fromResponse } from "./errors.js";
+import { BoxforkError, BridgeCut, CloseNotConfirmed, DaemonUnreachable, fromResponse } from "./errors.js";
 import { type Connection, sandboxPath, trimSlashes } from "./http.js";
 
 /** The bytes of a port that a forward carries at one time, and that `recv` gives at most by default. */
@@ -32,12 +32,28 @@ const MAX_HEAD = 16 << 10;
  */
 const FORWARD_LINGER = 10_000;
 
-/** How long `close()` of a bridge waits for what was sent to leave, in milliseconds. */
+/** How long `close()` of a bridge waits for the program in the sandbox to close its side, in milliseconds. */
 const CLOSE_LINGER = 2_000;
 
 const BRIDGE_CUT =
   "the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
   "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, or the daemon stopped";
+
+const CLOSE_CUT =
+  "the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
+  "so bytes that sendAll took can be lost: the sandbox was killed or reset, it reached its timeout, the daemon stopped, " +
+  "or the program reset its connection";
+
+const CLOSE_NOT_KNOWN =
+  `the program in the sandbox did not close its side of the connection in ${CLOSE_LINGER / 1000} seconds after the end of its input, ` +
+  "so it is not known that every byte that sendAll took reached it, and bytes that were still on their way can be lost. " +
+  "The connection is closed. To know that the program has every byte, call endInput() and read the answer to its end with recv()";
+
+const CLOSE_NOT_KNOWN_BUN_TLS =
+  "under Bun over HTTPS close() cannot know that every byte that sendAll took reached the program in the sandbox: " +
+  "Bun cannot end the write side of a connection under TLS and go on reading it, and its close of such a connection " +
+  "drops the bytes still on their way when the program sends while it reads. The connection is closed. " +
+  "Read the answer to its end before close(), so that the program closes its side first, or use Node or an http:// daemon";
 
 const onBun = Boolean((process.versions as Record<string, string | undefined>).bun);
 
@@ -49,6 +65,10 @@ abstract class Wire {
   private pieces: Uint8Array[] = [];
   private end?: { cut?: Error };
   private waiting?: () => void;
+  /** Set by `dropUntilEnd`: what arrives is read and dropped. */
+  private dropping = false;
+  private endSeen!: () => void;
+  private readonly whenEnded = new Promise<void>((ok) => (this.endSeen = ok));
 
   /** The socket of the runtime. */
   abstract readonly raw: unknown;
@@ -67,6 +87,7 @@ abstract class Wire {
 
   /** For the runtime: bytes arrived. */
   protected got(data: Uint8Array): void {
+    if (this.dropping) return;
     this.pieces.push(data);
     this.pauseReading();
     this.wake();
@@ -76,7 +97,28 @@ abstract class Wire {
   protected ended(cut?: Error): void {
     if (this.end) return;
     this.end = { cut };
+    this.endSeen();
     this.wake();
+  }
+
+  /**
+   * Drops what the other side sends from now on, and waits for it to end the
+   * connection, a maximum of `CLOSE_LINGER`. It reads all the time it waits:
+   * on Linux a close while input is unread is a reset, and a reset drops the
+   * bytes that the system did not send yet. What comes back is the end, or
+   * undefined when the other side did not end in that time.
+   */
+  async dropUntilEnd(): Promise<{ cut?: Error } | undefined> {
+    this.dropping = true;
+    this.pieces = [];
+    this.resumeReading();
+    await bounded(this.whenEnded);
+    return this.end;
+  }
+
+  /** Whether the other side ended the connection. */
+  get over(): boolean {
+    return this.end !== undefined;
   }
 
   /** Puts bytes back in front of what arrived, for the bytes read past the head of an answer. */
@@ -458,6 +500,11 @@ export class PortStream {
   #wire: Wire;
   private rest?: Uint8Array;
   private inputEnded = false;
+  /** Whether sendAll gave the bridge a byte: only then can a close lose one. */
+  private sent = false;
+  /** Whether recv already threw the BridgeCut of this bridge. */
+  private cutSaid = false;
+  private closing?: Promise<void>;
 
   /** @internal */
   constructor(wire: Wire) {
@@ -480,6 +527,7 @@ export class PortStream {
       try {
         this.rest = await this.#wire.read();
       } catch (e) {
+        this.cutSaid = true;
         throw bridgeCut(e);
       }
       if (!this.rest) return new Uint8Array(0);
@@ -492,7 +540,9 @@ export class PortStream {
   /** Sends every byte of `data` to the port. It comes back when the runtime took them. */
   async sendAll(data: Uint8Array | string): Promise<void> {
     if (this.inputEnded) throw new BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox");
-    await this.#wire.write(typeof data === "string" ? new TextEncoder().encode(data) : data);
+    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    if (bytes.length) this.sent = true;
+    await this.#wire.write(bytes);
   }
 
   /**
@@ -516,12 +566,52 @@ export class PortStream {
   }
 
   /**
-   * Ends the connection. What the caller already sent leaves first: this
-   * waits a maximum of 2 seconds for that, and the runtime finishes the rest
-   * of it in the background.
+   * Ends the connection. It comes back when every byte that sendAll took is
+   * with the daemon, or it throws.
+   *
+   * The end of the input follows the last byte, as endInput gives it, and
+   * close() then waits for the program in the sandbox to close its side, a
+   * maximum of 2 seconds. It reads and drops what the port sends meanwhile:
+   * on Linux a close while input is unread is a reset, and a reset drops the
+   * bytes that the system did not send yet. The program then reads an
+   * ordinary end of an input that is not whole, and nothing says so.
+   *
+   * - The program closes its side: close() comes back.
+   * - The bridge is cut before that: BridgeCut, because bytes on their way
+   *   can be lost. A cut that recv already threw is not thrown again.
+   * - The program does not close its side in 2 seconds: CloseNotConfirmed,
+   *   as bytes can be lost. The connection is closed all the same.
+   *
+   * Under Bun over HTTPS the end of the input is a close of Bun, which drops
+   * the bytes on their way when the program sends while it reads, and which
+   * reads as the program's own close. close() then throws CloseNotConfirmed
+   * unless the program closed its side before close() began.
+   * A bridge that sendAll gave no byte has nothing to lose, so its close
+   * comes back at once.
    */
   close(): Promise<void> {
-    return this.#wire.close();
+    return (this.closing ??= this.end());
+  }
+
+  private async end(): Promise<void> {
+    const wire = this.#wire;
+    if (!this.sent) return wire.close();
+    const known = wire.canEndWrite || wire.over;
+    // What arrives is dropped from before the end of the input goes, so that
+    // no byte of the answer is unread when it does.
+    const ending = wire.dropUntilEnd();
+    if (!this.inputEnded) {
+      this.inputEnded = true;
+      wire.endWrite();
+    }
+    const end = await ending;
+    await wire.close();
+    if (!end) throw new CloseNotConfirmed(CLOSE_NOT_KNOWN);
+    if (end.cut) {
+      if (!this.cutSaid) throw new BridgeCut(`${CLOSE_CUT} (${end.cut.message})`);
+      return;
+    }
+    if (!known) throw new CloseNotConfirmed(CLOSE_NOT_KNOWN_BUN_TLS);
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

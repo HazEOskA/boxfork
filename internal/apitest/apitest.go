@@ -88,16 +88,36 @@ func New(dir string, gpus int) (*Daemon, error) { return NewLimited(dir, gpus, 0
 // NewLimited is New with a longest sandbox life, as --max-timeout gives a
 // daemon one. Zero means no limit.
 func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error) {
-	return build(dir, gpus, maxTimeout, 0)
+	return NewWith(dir, Options{GPUs: gpus, MaxTimeout: maxTimeout})
 }
 
 // NewSuspending is New for a daemon that suspends a sandbox with GPUs once
 // it has sat idle that long, as --gpu-idle-suspend makes the daemon do.
 func NewSuspending(dir string, gpus int, idle time.Duration) (*Daemon, error) {
-	return build(dir, gpus, 0, idle)
+	return NewWith(dir, Options{GPUs: gpus, GPUIdleSuspend: idle})
 }
 
-func build(dir string, gpus int, maxTimeout, gpuIdle time.Duration) (*Daemon, error) {
+// Options are the settings of a test daemon that a test can choose.
+type Options struct {
+	GPUs int
+	// MaxTimeout is the longest sandbox life; zero means no limit.
+	MaxTimeout time.Duration
+	// GPUIdleSuspend is what --gpu-idle-suspend sets; zero, the test daemon
+	// suspends only when its test asks.
+	GPUIdleSuspend time.Duration
+	// AllowTrusted is --allow-trusted: a request can ask for a trusted
+	// sandbox.
+	AllowTrusted bool
+	// Engine is the engine of a daemon before this one on the same
+	// folder: with it, the daemon is that daemon started again, and finds
+	// its sandboxes. Nil gives a new engine.
+	Engine *enginetest.Fake
+}
+
+// NewWith builds a daemon with those settings, keeping its state and
+// scratch files under dir.
+func NewWith(dir string, o Options) (*Daemon, error) {
+	gpus, maxTimeout := o.GPUs, o.MaxTimeout
 	var alloc *gpu.Allocator
 	driver := &Prober{}
 	if gpus > 0 {
@@ -109,18 +129,21 @@ func build(dir string, gpus int, maxTimeout, gpuIdle time.Duration) (*Daemon, er
 			return nil, err
 		}
 	}
-	eng := enginetest.New(Image, "python:3.12")
-	// One that keeps its data in a volume of its own, as database images do.
-	eng.SetImage("postgres:17", engine.Image{Volumes: []string{"/var/lib/postgresql/data"}, Layers: 14})
+	eng := o.Engine
+	if eng == nil {
+		eng = enginetest.New(Image, "python:3.12")
+		// One that keeps its data in a volume of its own, as database
+		// images do.
+		eng.SetImage("postgres:17", engine.Image{Volumes: []string{"/var/lib/postgresql/data"}, Layers: 14})
+	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &Daemon{Engine: eng, GPUs: alloc, Driver: driver}
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:     eng,
-		GPUs:       alloc,
-		MaxTimeout: maxTimeout,
-		// What --gpu-idle-suspend sets; the test daemon suspends only when
-		// its test asks.
-		GPUIdleSuspend: gpuIdle,
+		Engine:         eng,
+		GPUs:           alloc,
+		MaxTimeout:     maxTimeout,
+		GPUIdleSuspend: o.GPUIdleSuspend,
+		AllowTrusted:   o.AllowTrusted,
 		Helper:         func(string) ([]byte, error) { return []byte("helper"), nil },
 		StatePath:      filepath.Join(dir, "state.json"),
 		Log:            log,
@@ -134,7 +157,7 @@ func build(dir string, gpus int, maxTimeout, gpuIdle time.Duration) (*Daemon, er
 	tools.ScratchDir = dir
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: Key, Log: log, MetadataBlocked: d.MetadataBlocked.Load,
-		Info: api.Info{Version: "test", Isolation: sandbox.IsolationContainer, NetworkIsolated: true, Snapshots: true, Engine: "fake", EngineVersion: "0", GPUs: gpus},
+		Info: api.Info{Version: "test", Isolation: sandbox.IsolationContainer, NetworkIsolated: true, Snapshots: true, Engine: "fake", EngineVersion: "0", GPUs: gpus, AllowTrusted: o.AllowTrusted},
 	}
 	d.Server, d.Manager = srv, mgr
 	return d, nil

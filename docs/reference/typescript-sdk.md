@@ -130,6 +130,7 @@ This static method creates a sandbox and returns when the sandbox runs.
 |---|---|---|---|
 | `image` | `string` | The default image of the daemon | The image to start from. |
 | `snapshot` | `string` or `Snapshot` | none | A snapshot, or its identifier, to start from. Do not give `image` with it. |
+| `isolation` | `string` | The isolation of the daemon | `"trusted"` for a trusted sandbox: a plain container without gVisor, for your own code only. The daemon refuses it with `APIError` with the code `not_permitted` (status 403) unless it runs with `--allow-trusted`. A trusted sandbox starts from an image, or from a snapshot of a trusted sandbox. See [../security.md](../security.md#the-trusted-level-of-one-sandbox). |
 | `gpu` | `number` | `0` | The number of full GPUs to attach. |
 | `cpus` | `number` | The default of the daemon | CPU cores. |
 | `memoryMb` | `number` | The default of the daemon | Memory in MiB. |
@@ -207,6 +208,7 @@ The options of `fork`:
 | `gpu` | `number` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` asks for none. |
 | `timeout` | `number` | The default timeout of the daemon | The life of each fork in seconds. |
 | `metadata` | `Record<string, string>` | The metadata of this sandbox | Metadata for the forks. |
+| `isolation` | `string` | The isolation of this sandbox | `"gvisor"` gives forks under gVisor, also of a trusted sandbox. A fork of a sandbox under gVisor cannot be `"trusted"`. |
 
 A fork is all or nothing. If the daemon cannot create one fork, it creates none and the method throws.
 A fork has the files of the sandbox. It has none of its processes.
@@ -460,7 +462,7 @@ console.log(new TextDecoder().decode(Buffer.concat(pieces)));
 | `recv(size = 65536)` | `Promise<Uint8Array>` | Up to `size` bytes of what the port sent. An empty array at its end. |
 | `sendAll(data)` | `Promise<void>` | Send every byte of `data`, a `Uint8Array` or a `string`, to the port. |
 | `endInput()` | `void` | Say that nothing more follows. The program can still answer. |
-| `close()` | `Promise<void>` | End the connection. |
+| `close()` | `Promise<void>` | End the connection. It comes back when the program in the sandbox has every byte that `sendAll` took, or it throws. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). |
 | `raw` | `unknown` | The socket of the runtime under the stream: a `net.Socket` or a `tls.TLSSocket` of Node, or a socket of Bun. |
 
 `recv` gives an empty array at the end of the stream of the program in the sandbox.
@@ -469,12 +471,49 @@ A bridge that did not end on its own throws `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
 
 `sendAll` after `endInput()` throws `BoxforkError`: the write side is gone, and the bytes reach nothing.
-`close()` sends what `sendAll` took before it closes the connection. It waits a maximum of 2 seconds for that.
 
 A port that nothing listens on throws `APIError` with the code `port_closed`.
 The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
 A port number that is not a whole number from 1 to 65535 throws `BoxforkError` before any request.
 A sandbox of a build before this route throws `APIError` with the code `helper_too_old`.
+
+### What `close()` of a bridge does
+
+`close()` comes back when every byte that `sendAll` took is with the program in the sandbox, or it throws an error.
+
+1. It ends the input after the last byte, as `endInput()` does.
+2. It reads what the port sends and drops it.
+3. It waits a maximum of 2 seconds for the program in the sandbox to close its side. Then it closes the connection.
+
+| What occurs | What `close()` does |
+|---|---|
+| The program closes its side. | It comes back. |
+| The bridge is cut before that: a kill, a reset, the timeout of the sandbox, a daemon that stopped, or a program that reset its connection. | It throws `BridgeCut`, because bytes on their way can be lost. If `recv` threw that `BridgeCut` before, `close()` does not throw it again. |
+| The program does not close its side in 2 seconds. | It throws `CloseNotConfirmed`, because it is not known that the bytes arrived. |
+| `sendAll` sent no byte. | It closes the connection at once. No byte can be lost. |
+
+What `close()` gives for each runtime and each daemon, after a `sendAll`:
+
+| Runtime and daemon | The program closes its side at the end of its input | The program holds its side open | The bridge is cut |
+|---|---|---|---|
+| Node, `http://` or `https://` | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Bun, `http://` | It comes back. | `CloseNotConfirmed` | `BridgeCut` |
+| Bun, `https://` | `CloseNotConfirmed`, also when every byte arrived | `CloseNotConfirmed` | `BridgeCut` |
+
+So only Bun over HTTPS throws on an ordinary close. A program that sends while `close()` waits changes nothing in this table: `close()` reads and drops those bytes.
+
+The reason is Linux.
+On Linux, a close of a socket with unread bytes of the port is a reset.
+A reset drops the bytes that the system did not send yet.
+After `sendAll` comes back, the system of the client can hold 4 MiB or more.
+
+The daemon reads the reset as a client that went away.
+The program in the sandbox then reads an ordinary end of an input that is not whole.
+A kill of the sandbox right after a `close()` that did not wait also cuts those bytes.
+Issue [#176](https://github.com/mvplab-ai/boxfork/issues/176) gives the measurements.
+
+To know that the program has every byte, with no limit of time, call `endInput()` and read the answer to its end with `recv`.
+Under Bun over an HTTPS daemon, `close()` cannot know. See the next section.
 
 ### The end of an input over HTTPS
 
@@ -483,6 +522,10 @@ Bun cannot do this: a shutdown of the write side of a TLS socket of Bun loses th
 So under Bun over an HTTPS daemon:
 
 - `PortStream.endInput()` throws `BoxforkError`, and the bridge stays as it was. The message says what to use instead.
+- `PortStream.close()` throws `CloseNotConfirmed` after a `sendAll`, unless the program in the sandbox closed its side before `close()` began.
+  Its end of the input is a close of Bun, which drops the bytes on their way when the program sends while it reads.
+  And nothing tells that close from the program's own.
+  It closes the connection all the same. Read the answer to its end before `close()`, so that the program closes its side first.
 - `PortForward` does not pass the end of the input of a local client on.
   It stops reading that local client and keeps the bridge open.
   The bytes that arrived are all out, and the answer of the port still reaches the local client.
@@ -513,7 +556,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `id` | `string` | The identifier of the sandbox. |
 | `image` | `string` | The image. |
 | `state` | `string` | `"running"`, `"paused"` or `"suspended"`. |
-| `isolation` | `string` | `"gvisor"`, `"container"` or `"process"`. |
+| `isolation` | `string` | `"gvisor"`, `"container"` or `"process"`, as the daemon gives it. `"trusted"` for a trusted sandbox, which runs without gVisor. |
 | `cpus` | `number` | The CPU limit, in cores. `0` means no limit, which is the value with the isolation `"process"`. |
 | `memoryMb` | `number` | The memory limit, in MiB. `0` means no limit, which is the value with the isolation `"process"`. |
 | `gpus` | `GPU[]` | The GPUs of the sandbox. |
@@ -527,6 +570,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `unsavedPaths` | `string[]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Mount[]` | The mounted volumes: those of the request and the default volumes of the daemon. |
 | `workdir` | `string` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox. `""` from a daemon of an earlier build. |
+| `stuck` | `string` | Why this daemon cannot bring the sandbox back: it refuses a wake and a reset. The text tells what to do. `""` when the daemon can bring it back, and from a daemon of an earlier build. See the field `stuck` in [the HTTP API](http-api.md#the-sandbox-object). |
 
 ## `Snapshot`
 
@@ -538,6 +582,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 | `metadata` | `Record<string, string>` | The metadata. |
 | `createdAt` | `Date` | The time of creation. |
 | `excludedPaths` | `string[]` | The directories of the sandbox that the snapshot does not contain. |
+| `isolation` | `string` | The isolation of the sandbox that the snapshot came from. Only a snapshot with `"trusted"` can start a trusted sandbox. `""` from a daemon of an earlier build. |
 
 | Method | Returns | Meaning |
 |---|---|---|
@@ -616,21 +661,23 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 | `createdAt` | `Date` or `undefined` | The time of creation. |
 | `ready` | `number` | The number of waiting sandboxes at the time of the read. |
 | `lastError` | `string` | The reason why the daemon did not start the last sandbox of the pool. `""` for none. |
+| `isolation` | `string` | The isolation of the sandboxes: the isolation of the daemon, or `"trusted"`. `""` from a daemon of an earlier build. |
 
 ### `Pool.create`
 
 ```text
-Pool.create({ image, size, snapshot, cpus, memoryMb, network, placement, url, apiKey }): Promise<Pool>
+Pool.create({ image, size, snapshot, isolation, cpus, memoryMb, network, placement, url, apiKey }): Promise<Pool>
 ```
 
 This static method creates a pool. It returns immediately, and the daemon starts the sandboxes after that.
-If a pool for the same image or snapshot, `cpus`, `memoryMb` and `network` exists, the call changes its size.
+If a pool for the same image or snapshot, `isolation`, `cpus`, `memoryMb` and `network` exists, the call changes its size.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | `string` | The default image of the daemon | The image of the sandboxes. |
 | `size` | `number` | Necessary | The number of sandboxes to keep. The minimum is 1. |
 | `snapshot` | `string` or `Snapshot` | none | A snapshot to start from. Do not give `image` with it. |
+| `isolation` | `string` | The isolation of the daemon | `"trusted"` for a pool of trusted sandboxes, on a daemon with `--allow-trusted`. Only `Sandbox.create` with `isolation: "trusted"` gets a sandbox from it. |
 | `cpus` | `number` | The default of the daemon | CPU cores of each sandbox. |
 | `memoryMb` | `number` | The default of the daemon | Memory of each sandbox in MiB. |
 | `network` | `boolean` | `true` | `false` gives sandboxes without networking. |
@@ -675,7 +722,9 @@ hostInfo({ url, apiKey } = {}): Promise<HostInfo>
 
 `gpus()` lists the GPUs of the host. On a host without a GPU, the list is empty.
 `hostInfo()` returns the answer of `GET /v1/info`, with the names of the fields of the HTTP API.
-[http-api.md](http-api.md#get-v1info) describes the fields: `version`, `isolation`, `network_isolated`, `metadata_blocked`, `snapshots`, `engine`, `engine_version`, `gpus`, `sandboxes`, `name_servers`, `name_servers_from` and `kernel`.
+[http-api.md](http-api.md#get-v1info) describes the fields: `version`, `isolation`, `network_isolated`, `metadata_blocked`, `snapshots`, `engine`, `engine_version`, `gpus`, `sandboxes`, `name_servers`, `name_servers_from`, `kernel` and `allow_trusted`.
+
+`allow_trusted` is `true` if the daemon permits trusted sandboxes. It is `false` from a daemon of an earlier build, which does not give the field.
 `kernel` is there only with the isolation `process`. Its type is `KernelInfo`.
 
 | Field of `GPU` | Type | Meaning |
@@ -839,6 +888,7 @@ BoxforkError
 │   ├── GPUCheckFailed
 │   └── SandboxReset
 ├── BridgeCut
+├── CloseNotConfirmed
 ├── CommandError
 │   └── StepFailed
 ├── TooManyRestarts
@@ -856,6 +906,7 @@ BoxforkError
 | `GPUCheckFailed` | The code is `gpu_check_failed`. A container does not see its GPUs, or its GPU driver fails. A create or a fork makes no sandbox, a reset keeps the sandbox as it was, and a failed wake leaves it suspended. | The same as `APIError`. |
 | `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. | The same as `APIError`. |
 | `BridgeCut` | A connection to a port of a sandbox ended before the program in the sandbox closed its side. What was read is not a whole answer. | none |
+| `CloseNotConfirmed` | `PortStream.close()` could not confirm that the program in the sandbox has every byte that `sendAll` took, so bytes can be lost. The connection is closed. See [What `close()` of a bridge does](#what-close-of-a-bridge-does). | none |
 | `CommandError` | A command with `check: true` failed. | `result` (`CommandResult`) |
 | `StepFailed` | A step of [`runSteps`](#the-helper-for-a-long-task) failed for a reason of its own. | `step` (`number`), `command`, `completed`, and `result` |
 | `TooManyRestarts` | The sandbox of a [`runSteps`](#the-helper-for-a-long-task) task ended again after `maxRestarts` new sandboxes. | `step`, `command`, `restarts`, `reason` (`BoxforkError`), `completed` |
@@ -975,7 +1026,12 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
 - The GPU options ran only against stand-ins, not against a real GPU.
-- The tests of the port bridge ran on macOS with Node 26 and Bun 1.3. Other versions of Node and Bun are not proven.
+- The tests of the port bridge ran on macOS with Node 26 and Bun 1.3.11.
+  They also ran on Linux on arm64 in a container with Node 22.23.5 and Bun 1.3.11.
+  CI runs them on Linux on x86_64. Other versions of Node and Bun are not proven.
+- Under Bun over HTTPS, `close()` throws `CloseNotConfirmed` after a `sendAll` when the program did not close its side first, also when every byte arrived.
+  On Bun 1.3.11 a close that completed and a close that dropped bytes look the same.
+  No byte of the program arrives in either, and no error comes.
 - The rule that a request that changes something goes one time is measured on macOS with Bun 1.3.11 and Node 26.14.0.
   It uses the option `keepalive: false` of `fetch`. Bun reads that option as "no kept connection", and Node reads it as the default. Another version of a runtime can read it differently.
 - No test ends a daemon with `SIGKILL` under an open bridge. Over HTTPS, the TLS stream then ends without the goodbye of TLS.

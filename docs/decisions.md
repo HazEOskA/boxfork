@@ -41,6 +41,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
 | 32 | An MCP session keeps to its own sandboxes, with its name in their metadata | Accepted on 13 December 2026 |
 | 33 | A limit of GPUs for one session, in which a suspended sandbox keeps its share | Accepted on 13 December 2026 |
+| 34 | A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit | Accepted on 6 December 2026. Built on 13 December 2026, on a daemon only. For your own code only. |
+| 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 | 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Not through a control service yet. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
@@ -970,6 +972,14 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   The daemon reads it and drops it until the client closes its own side or 10 seconds pass, as a terminal session does (decision 24).
   A close while input is unread is a reset on the other side.
   That reset drops the last of an answer that the client did not read yet.
+- **The close of a client waits for the end of the bridge** ([#176](https://github.com/mvplab-ai/boxfork/issues/176)).
+  `close()` of an SDK ends the input after the last byte, and reads and drops what the port sends.
+  It waits a maximum of 2 seconds for the end of the bridge.
+  A cut while the close waits is an error, and so is a program that does not close its side in time.
+  Nothing then says that the bytes arrived.
+
+  The other way loses bytes on Linux. A close with unread input is a reset there, and a reset drops the bytes that the system did not send yet.
+  The daemon then reads a client that went away, and the program reads an ordinary end of a short input.
 - **The end of an input goes under TLS, and the async client of Python has none.**
   A client of HTTPS shuts the write side of the socket under TLS down and reads on.
   TLS has no half-close of its own in the standard library of Python or of Go.
@@ -1422,6 +1432,106 @@ A suspended sandbox frees its GPUs (decision 6 and [suspend.go](../internal/sand
 - With a suspended GPU sandbox, a session can be at its limit while it holds no GPU. The model must kill the suspended sandbox to start a different GPU sandbox. The refusal names the sandboxes that hold the GPUs.
 - A suspended sandbox shows no GPUs. Thus a session that takes back a suspended sandbox from an earlier session counts 0 GPUs for it until it holds GPUs again.
 - The limit is for one session. Many sessions together can still take all GPUs.
+
+## 34. A trusted level of one sandbox: a plain container without gVisor, which the administrator must permit
+
+**Context.** Some programs do not run under gVisor, or run too slowly there.
+A simulator that draws with the GPU is an example, and so is a program that needs a system call that gVisor does not have.
+For your own code a plain container is sufficient, but the default must stay gVisor.
+Issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) asks for such a level, and its design was accepted on 6 December 2026.
+
+**Decision.**
+
+- `trusted` is the level of one sandbox, and not a mode of the daemon. A create, a fork and a pool ask for it with the field `isolation`.
+  The other sandboxes of the daemon keep its isolation.
+- The level is off by default. The daemon refuses it with 403 and the new code `not_permitted` unless its administrator started it with `--allow-trusted`.
+  The message names the flag.
+- A trusted sandbox is a plain container under the default runtime of the engine, for example `runc`, and never under `runsc`.
+  `boot` reads the runtime back from the engine, as it does for gVisor.
+- A trusted sandbox drops all Linux capabilities. It keeps `no-new-privileges`, the default seccomp profile of the engine, the limits and the network rules of each sandbox.
+- A trusted sandbox starts only from an image, or from a snapshot of a trusted sandbox. Each snapshot keeps the level of its sandbox.
+  A sandbox under gVisor can start from a trusted snapshot.
+- A fork keeps the level of its original unless the request names one. A reset keeps the level of the sandbox. A pool keeps sandboxes of one level.
+- After a restart without the flag, the trusted sandboxes that exist stay, in the containers that they have.
+  The daemon makes no new container without gVisor. It refuses a reset, a wake, a fork that keeps the level and the fill of a trusted pool.
+- A model can ask for the level through the tools, on a daemon that permits it. The argument of `sandbox_create` says what the level gives up and when not to ask for it.
+- The process isolation mode and the API service on Kubernetes have no trusted level. They answer a request for it with 501 `unsupported`.
+- `GET /v1/info` reports `allow_trusted`, and each list reports the level of each sandbox, snapshot and pool.
+
+**Reason.**
+
+- A level of one sandbox keeps the rest of the daemon under gVisor. A mode of the whole daemon makes each sandbox weaker for one program.
+- A wrong default is the worst failure of a security setting. Thus the daemon refuses the level, and only the person who starts the daemon can change that.
+  The answer 403 tells a client that the daemon can do it but is not permitted to, which 501 does not say.
+- Under gVisor a capability is one of the kernel of gVisor. In a plain container it is one of the host kernel.
+  So the trusted sandbox gets none, and the attack surface of the host kernel is smaller.
+- Code under gVisor can write a file that attacks a kernel. Under gVisor that file reaches the kernel of gVisor, and in a trusted sandbox it reaches the host kernel.
+  So a trusted sandbox does not start from the files of a sandbox of another level.
+- A kill of a sandbox deletes work that nobody can get back. So a restart without the flag keeps the trusted sandboxes, and a person decides to kill them.
+  The daemon still makes no new container without gVisor, so the restart takes the permission away for each new container.
+- A model must be able to use the level where the person permits it, or the person cannot give the model a simulator.
+  The issue asks for this.
+
+**Other choices.**
+
+- A mode of the whole daemon, as `--isolation container`. Not selected: each sandbox then loses gVisor, also those that do not need to.
+- The answer 501 `unsupported` for a level that the administrator did not permit. Not selected: the host can do it, and a client must know that a person can permit it.
+- The default capabilities of Docker in a trusted sandbox. Not selected: they are capabilities of the host kernel, and a program for which the level is meant needs none of them.
+- A trusted sandbox from any snapshot. Not selected: for the reason above.
+- A removal of the trusted sandboxes at a restart without the flag. Not selected: it deletes work, and the decision is one for a person.
+- A permission for each API key or each model. Not selected: the daemon has one API key (decision 9).
+- The level on Kubernetes. Not in this step: a pod of a sandbox has one RuntimeClass, and nothing decided what a trusted one is.
+- Models that cannot ask for the level. Not selected: the issue asks that a model can.
+
+**Cost.**
+
+- A trusted sandbox is not a safe wall against hostile code. A defect in the host kernel lets its code take over the machine, each other sandbox and the daemon.
+- The permission is for the whole daemon. Each holder of the API key and each model that a client gives the tools can ask for a trusted sandbox.
+  An administrator who permits the level for one program permits it for all of them.
+- Root in a trusted sandbox cannot give a file to another user, and cannot change to another user. `apt-get` does not work, and the packages must be in the image.
+  The helper cannot give a new volume to the user of the image. Thus an image that does not run as root cannot write to a new volume.
+- A trusted sandbox cannot start from the snapshot of a sandbox under gVisor, also where a person knows that the files are safe.
+- After a restart without the flag, a trusted sandbox keeps its exposure until a person kills it. A suspended one stays suspended and cannot wake.
+- A volume carries files from a sandbox under gVisor to a trusted sandbox. The daemon keeps no record of who wrote a file in a volume.
+- Kubernetes has no trusted level. Podman, `crun` and a GPU in a trusted sandbox are not proven.
+
+Source: `level`, `startsFrom`, `trustedRefused` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `DetectTrusted` in the same file. [security.md](security.md#the-trusted-level-of-one-sandbox) gives the threat model.
+
+## 35. A sandbox keeps its isolation: the daemon gives it no container of another isolation
+
+**Context.** The daemon can start again in another mode, by its administrator or because `--isolation auto` falls back to plain containers.
+Before this decision, `boot` made each new container under the runtime that the daemon had at that time.
+The record of the sandbox kept its old isolation.
+A sandbox made under gVisor and woken or reset after a start with `--isolation container` then ran in a plain container and still reported `gvisor`.
+A review found this on 13 December 2026, as issue [#169](https://github.com/mvplab-ai/boxfork/issues/169).
+
+**Decision.**
+
+- The isolation of a sandbox never changes, and each container that the daemon gives it has that isolation.
+- `boot` refuses a new container for a sandbox of another isolation than the daemon has now.
+  It also refuses one for a trusted sandbox where the level is not permitted.
+  A reset gets 409 `sandbox_stuck` and keeps the container. A wake gets 409 `sandbox_stuck`, and the sandbox stays suspended with its files.
+  The message names the mode that the daemon must have again.
+- A pool gives a container only to a sandbox of the same isolation. A pool of the isolation of the daemon makes sandboxes in the mode that the daemon has now.
+- The daemon does not suspend a sandbox that cannot wake.
+- This applies in the two directions: from gVisor to plain containers, and from plain containers to gVisor.
+
+**Reason.**
+
+- What a sandbox reports must be what it runs under. A client and a model decide what code to run from that report.
+- A sandbox under gVisor that gets a plain container loses its wall without a word.
+- A sandbox of the isolation `container` that gets gVisor can stop to work, because its code can need what gVisor does not have. A silent change of its isolation is also a change that no client asked for.
+
+**Other choices.**
+
+- Give a sandbox of the isolation `container` a container under gVisor, and report `gvisor` from then on. Not selected: the isolation of a sandbox then changes without a request, and its code can stop to work.
+- Remove the sandboxes of another mode at the start. Not selected: a removal deletes work (decision 34).
+
+**Cost.**
+
+- After a change of mode, a sandbox of the earlier mode cannot be reset or woken until the daemon has that mode again. A person must start the daemon in that mode, or kill the sandbox.
+
+Source: `containerRefused`, `levelOf` and `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `poolLike` in [internal/sandbox/pool.go](../internal/sandbox/pool.go). [security.md](security.md#a-sandbox-keeps-its-isolation) gives the rule.
 
 ## 36. A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames
 

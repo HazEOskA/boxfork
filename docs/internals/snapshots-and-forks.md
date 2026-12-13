@@ -162,6 +162,7 @@ A client sends `POST /v1/sandboxes` with `"snapshot": "<id>"`. `Manager.Create` 
 1. `Create` refuses a request that has an image and a snapshot.
 2. Under `m.mu`, `refSnapshot` adds one to `refs`. It fails with `ErrSnapshotNotFound` if the snapshot is missing or `dying`.
 3. `Create` sets `rec.Image` to the `Image` of the snapshot and uses `snapshotRef` as the source of the container.
+   Before that, `startsFrom` refuses a trusted sandbox from a snapshot of another level.
 4. `boot` calls `Engine.LocalImage`. It never pulls a snapshot image.
 5. `boot` makes and starts the container in the same way as for an image.
 6. The record keeps the snapshot id in `Snapshot`. The API shows it as `snapshot`.
@@ -210,6 +211,7 @@ sequenceDiagram
 | Setting | Value for each copy |
 |---|---|
 | CPU, memory, network | The same as the source. |
+| Isolation | `trusted` for a trusted source, else the isolation of the daemon, unless the request gives one. `Fork` refuses a trusted copy of a source of another level before it saves a file. |
 | Metadata | The metadata of the source, or the metadata of the request when the request gives it. |
 | Timeout | From the request, or the default of the daemon. |
 | Volumes | The same volumes as the source, and no others (`volumesFinal`). They are the same volumes, not copies. |
