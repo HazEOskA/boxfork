@@ -69,6 +69,9 @@ type Fake struct {
 	// OnCommit, when set, is called with the container id in the middle of
 	// each commit, while the container is frozen as the real engine has it.
 	OnCommit func(id string)
+	// NoTrustedWhy, when set, is what NoTrusted says: an engine with no
+	// trusted level.
+	NoTrustedWhy string
 	// OnCreate, when set, is told the spec of each container made.
 	OnCreate func(spec engine.CreateSpec)
 	// OnRemove, when set, is called with the id before each removal.
@@ -645,6 +648,9 @@ func (c closer) Close() error { return c() }
 // Execs is how many times something was asked to run in a container,
 // whether or not it could.
 func (f *Fake) Execs() int { return int(f.execs.Load()) }
+
+// NoTrusted says why the engine has no trusted level, if a test says so.
+func (f *Fake) NoTrusted() string { return f.NoTrustedWhy }
 
 // Commits returns how many times Commit was called: how many times the
 // daemon began to save the files of a container.

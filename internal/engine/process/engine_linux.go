@@ -272,6 +272,13 @@ func (e *Engine) Info(context.Context) (engine.Info, error) {
 	}, nil
 }
 
+// NoTrusted says why this mode has no trusted level. The two are not the
+// same thing: this is a mode of the whole daemon, and trusted is a level of
+// one container.
+func (e *Engine) NoTrusted() string {
+	return "this daemon is in the process isolation mode, which makes no containers: each sandbox is a folder and a Linux user of its own, without gVisor and without a container. A trusted sandbox is a plain container without gVisor, a level of one sandbox on a daemon with a container engine, so this daemon has no such level. Leave isolation out"
+}
+
 // CheckSnapshots says why a snapshot would not hold what a sandbox wrote.
 // It never does: a snapshot of this engine is a copy of the sandbox's
 // folder, which the daemon makes itself. So the daemon does not have to

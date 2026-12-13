@@ -197,9 +197,8 @@ func serve(args []string) error {
 		remote   bool
 		facts    *process.Facts
 		imageRef = *image
-		// trusted is the runtime of a trusted sandbox, and noTrusted why
-		// this daemon has no such level.
-		trusted, noTrusted string
+		// trusted is the runtime of a trusted sandbox.
+		trusted string
 	)
 	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
 		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
@@ -216,7 +215,6 @@ func serve(args []string) error {
 		// container. The name says so, and it is the only one a create
 		// request may give.
 		imageRef = sandbox.ProcessImage
-		noTrusted = processNoTrusted
 		if !set["gpu-check"] {
 			// The engine checks the GPUs itself: it refuses a GPU whose
 			// device file it cannot find, and Landlock, not what a sandbox
@@ -356,7 +354,6 @@ func serve(args []string) error {
 		Isolation:      iso,
 		AllowTrusted:   *allowTrusted,
 		TrustedRuntime: trusted,
-		NoTrusted:      noTrusted,
 		PidsLimit:      *pidsLimit,
 		GPUDriver:      *gpuDriver,
 		GPUCheck:       *gpuCheck,

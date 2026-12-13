@@ -20,11 +20,6 @@ const processMaxFiles = 8192
 // nor the memory of a sandbox, as a client that asks for either is told.
 const processNoLimits = "in the process isolation mode a sandbox is a set of processes of the container the daemon runs in, and that container's control groups are read-only, so nothing holds a sandbox to a number of CPUs or to an amount of memory"
 
-// processNoTrusted is why a daemon in the process isolation mode refuses a
-// request for a trusted sandbox. The two are not the same thing: that mode
-// is a mode of the whole daemon, and trusted is a level of one container.
-const processNoTrusted = "this daemon is in the process isolation mode, which makes no containers: each sandbox is a folder and a Linux user of its own, without gVisor and without a container. A trusted sandbox is a plain container without gVisor, a level of one sandbox on a daemon with a container engine, so this daemon has no such level. Leave isolation out"
-
 // processFlags refuses the settings that the process isolation mode cannot
 // meet. Each one is refused where the daemon starts, and not later where a
 // sandbox would quietly go without it.

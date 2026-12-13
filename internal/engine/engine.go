@@ -263,6 +263,15 @@ type NoReset interface {
 	NoReset() string
 }
 
+// NoTrusted is an engine that has no trusted level: it makes no plain
+// container beside the isolation of its sandboxes. The daemon refuses a
+// request for a trusted sandbox on it as unsupported, with this reason,
+// whatever it was started with.
+type NoTrusted interface {
+	// NoTrusted says why, in words for the client.
+	NoTrusted() string
+}
+
 // NoSessions is an engine that can hold no terminal session at all. The
 // caller asks before it touches the sandbox: a suspended sandbox must not
 // be woken only to be told this.

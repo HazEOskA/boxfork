@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
 	"boxfork/internal/guest"
 )
 
@@ -175,7 +176,7 @@ func TestARequestNamesOnlyALevelThatTheDaemonHas(t *testing.T) {
 	// Where the level does not exist at all, the refusal says why, and it
 	// is not one that a flag would lift.
 	none := setup(t, 0, func(c *Config) {
-		c.NoTrusted = "Kubernetes has no trusted level in this version"
+		c.Engine.(*enginetest.Fake).NoTrustedWhy = "Kubernetes has no trusted level in this version"
 		c.AllowTrusted = true
 	})
 	if _, err := none.m.Create(ctx, CreateRequest{Isolation: IsolationTrusted}); !errors.As(err, &unsup) || !strings.Contains(unsup.Msg, "Kubernetes") {

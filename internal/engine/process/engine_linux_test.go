@@ -27,6 +27,20 @@ import (
 	"boxfork/internal/kerneltest"
 )
 
+// The process isolation mode makes no containers, so it has no trusted
+// level, a plain container: the engine says so, with the reason, whatever
+// the daemon was started with.
+func TestTheProcessModeHasNoTrustedLevel(t *testing.T) {
+	var e engine.Engine = &Engine{}
+	no, ok := e.(engine.NoTrusted)
+	if !ok {
+		t.Fatal("the engine of the process isolation mode does not say that it has no trusted level")
+	}
+	if why := no.NoTrusted(); !strings.Contains(why, "process isolation mode") || !strings.Contains(why, "Leave isolation out") {
+		t.Fatalf("the reason: %q", why)
+	}
+}
+
 // These tests run the engine against the real machine: a real user a
 // sandbox, a real folder, real processes. There is no other way to show
 // what the mode is for, because what keeps two sandboxes apart is the

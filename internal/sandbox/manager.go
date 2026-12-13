@@ -303,11 +303,6 @@ type Config struct {
 	// for one that a daemon permitted before a restart.
 	AllowTrusted   bool
 	TrustedRuntime string
-	// NoTrusted says why this host has no trusted level at all, such as on
-	// Kubernetes or in the process isolation mode. A request for one is
-	// then refused as unsupported, with this reason. Empty: the level
-	// exists, and AllowTrusted says whether it is permitted.
-	NoTrusted string
 	// GPUDriver is "nvidia" or "cdi".
 	GPUDriver string
 	// GPUCheck says what happens after a sandbox with GPUs has started and
@@ -842,8 +837,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 // trustedRefused says why a new container cannot be made for a trusted
 // sandbox here, or nil where it can.
 func (m *Manager) trustedRefused() error {
-	if m.cfg.NoTrusted != "" {
-		return &UnsupportedError{m.cfg.NoTrusted}
+	// An engine without the level, such as on Kubernetes or in the process
+	// isolation mode, says so itself.
+	if no, ok := m.cfg.Engine.(engine.NoTrusted); ok {
+		if why := no.NoTrusted(); why != "" {
+			return &UnsupportedError{why}
+		}
 	}
 	if !m.cfg.AllowTrusted {
 		return &NotPermittedError{"this daemon does not permit trusted sandboxes. A trusted sandbox runs without gVisor, and the kernel of the host is open to the code in it. The administrator of the daemon permits them by starting it with --allow-trusted"}
