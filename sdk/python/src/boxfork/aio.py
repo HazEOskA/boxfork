@@ -33,7 +33,7 @@ from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
-from .errors import BoxforkError, BridgeCut, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, CloseNotConfirmed, LeftBehind, NotFound, StepFailed
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
            "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
@@ -303,44 +303,63 @@ class AsyncPortStream:
         """End the connection. It comes back when every byte that
         :meth:`sendall` took is with the daemon, or it raises.
 
-        It does what close() of the sync client does: the end of the input
-        after the last byte, and a wait for the program in the sandbox to
-        close its side, a maximum of :data:`._api.CLOSE_LINGER` seconds,
-        while it reads and drops what the port sends. Over HTTPS asyncio
-        has no end of an input to give, and its close drops the bytes on
-        their way when the program sends while it reads. So over HTTPS
-        close() raises :class:`~boxfork.BoxforkError` unless the program
-        closed its side before close() began.
+        Over an http:// daemon it does what close() of the sync client
+        does: the end of the input after the last byte, and a wait for the
+        program in the sandbox to close its side, a maximum of
+        :data:`._api.CLOSE_LINGER` seconds, while it reads and drops what
+        the port sends.
+
+        Over HTTPS asyncio has no end of an input but its close: that close
+        sends what asyncio holds and the goodbye of TLS, and it completes
+        when the daemon's own goodbye arrives, which the daemon sends when
+        the program closes its side. So a close that completes in the time
+        is the program's close of its side, and close() comes back. Bytes
+        of the program in that time make asyncio end the close at once, and
+        bytes on their way go with it: :class:`~boxfork.CloseNotConfirmed`.
+
+        A cut raises :class:`~boxfork.BridgeCut`, and a program that does
+        not close its side in time raises
+        :class:`~boxfork.CloseNotConfirmed`, as in the sync client.
         """
         if self._closed:
             return
         self._closed = True
         writer = self._writer
-        end: Any = None
-        known = True
-        if self._sent:
-            known = writer.can_write_eof() or self._reader.at_eof()
-            if not self._ended and writer.can_write_eof():
+        if not self._sent:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            await _wait_closed(writer, _api.CLOSE_LINGER)
+            return
+        if writer.can_write_eof():
+            if not self._ended:
                 self._ended = True
                 with contextlib.suppress(OSError, RuntimeError):
                     writer.write_eof()
-            if known:
-                end = await _drop_until_end(self._reader)
-        with contextlib.suppress(OSError, RuntimeError):
-            writer.close()
-        await _wait_closed(writer, _api.CLOSE_LINGER)
+            end = await _drop_until_end(self._reader)
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            await _wait_closed(writer, _api.CLOSE_LINGER)
+        else:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.close()
+            end = await _closed_how(writer)
+            if isinstance(end, Exception) and not isinstance(end, _api.BRIDGE_CUT_ERRORS):
+                raise CloseNotConfirmed(f"{_api.CLOSE_NOT_KNOWN_ASYNC_TLS} ({end})")
         if end is _STILL_OPEN:
-            raise BoxforkError(_api.CLOSE_NOT_KNOWN)
+            raise CloseNotConfirmed(_api.CLOSE_NOT_KNOWN)
         if end is not None and not self._cut_said:
             raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
-        if not known:
-            raise BoxforkError(_api.CLOSE_NOT_KNOWN_ASYNC_TLS)
 
     async def __aenter__(self) -> "AsyncPortStream":
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
-        await self.close()
+    async def __aexit__(self, exc_type: Any, *exc: Any) -> None:
+        if exc_type is None:
+            await self.close()
+            return
+        # The block's own error goes out, as in the sync client.
+        with contextlib.suppress(BridgeCut, CloseNotConfirmed):
+            await self.close()
 
     def __repr__(self) -> str:
         return f"AsyncPortStream({self._writer!r})"
@@ -543,6 +562,26 @@ async def _drop_until_end(reader: asyncio.StreamReader) -> Any:
     except OSError as e:
         return e
     return None
+
+
+async def _closed_how(writer: asyncio.StreamWriter) -> Any:
+    """Wait a maximum of :data:`._api.CLOSE_LINGER` seconds for a stream
+    that is closing to be closed: None when the close completed, its error
+    when it failed, and :data:`_STILL_OPEN` when it did not end in time.
+
+    The wait is a task, as in ``_wait_closed``, so a close that ends after
+    the bound leaves no failure for asyncio to report to nobody.
+    """
+    async def outcome() -> Any:
+        try:
+            await writer.wait_closed()
+        except Exception as e:  # the outcome of the close, for the caller
+            return e
+        return None
+
+    task = asyncio.ensure_future(outcome())
+    done, _ = await asyncio.wait([task], timeout=_api.CLOSE_LINGER)
+    return task.result() if done else _STILL_OPEN
 
 
 async def _wait_closed(writer: asyncio.StreamWriter, seconds: float) -> None:

@@ -15,7 +15,7 @@ import { Buffer } from "node:buffer";
 import * as net from "node:net";
 import * as tls from "node:tls";
 
-import { BoxforkError, BridgeCut, DaemonUnreachable, fromResponse } from "./errors.js";
+import { BoxforkError, BridgeCut, CloseNotConfirmed, DaemonUnreachable, fromResponse } from "./errors.js";
 import { type Connection, sandboxPath, trimSlashes } from "./http.js";
 
 /** The bytes of a port that a forward carries at one time, and that `recv` gives at most by default. */
@@ -579,13 +579,13 @@ export class PortStream {
    * - The program closes its side: close() comes back.
    * - The bridge is cut before that: BridgeCut, because bytes on their way
    *   can be lost. A cut that recv already threw is not thrown again.
-   * - The program does not close its side in 2 seconds: BoxforkError, which
-   *   says that bytes can be lost. The connection is closed all the same.
+   * - The program does not close its side in 2 seconds: CloseNotConfirmed,
+   *   as bytes can be lost. The connection is closed all the same.
    *
    * Under Bun over HTTPS the end of the input is a close of Bun, which drops
    * the bytes on their way when the program sends while it reads, and which
-   * reads as the program's own close. close() then throws BoxforkError unless
-   * the program closed its side before close() began.
+   * reads as the program's own close. close() then throws CloseNotConfirmed
+   * unless the program closed its side before close() began.
    * A bridge that sendAll gave no byte has nothing to lose, so its close
    * comes back at once.
    */
@@ -606,12 +606,12 @@ export class PortStream {
     }
     const end = await ending;
     await wire.close();
-    if (!end) throw new BoxforkError(CLOSE_NOT_KNOWN);
+    if (!end) throw new CloseNotConfirmed(CLOSE_NOT_KNOWN);
     if (end.cut) {
       if (!this.cutSaid) throw new BridgeCut(`${CLOSE_CUT} (${end.cut.message})`);
       return;
     }
-    if (!known) throw new BoxforkError(CLOSE_NOT_KNOWN_BUN_TLS);
+    if (!known) throw new CloseNotConfirmed(CLOSE_NOT_KNOWN_BUN_TLS);
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

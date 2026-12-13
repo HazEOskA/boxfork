@@ -17,7 +17,7 @@ from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, BridgeCut, LeftBehind, NotFound, StepFailed
+from .errors import BoxforkError, BridgeCut, CloseNotConfirmed, LeftBehind, NotFound, StepFailed
 
 
 class Commands:
@@ -218,7 +218,7 @@ class PortStream:
 
         A cut while it waits raises :class:`~boxfork.BridgeCut`, unless
         :meth:`recv` raised it already. A program that does not close its
-        side in time raises :class:`~boxfork.BoxforkError`. The connection
+        side in time raises :class:`~boxfork.CloseNotConfirmed`. The connection
         is closed either way. A bridge that sendall gave no byte has
         nothing to lose, so its close comes back at once.
         """
@@ -237,15 +237,21 @@ class PortStream:
         finally:
             self._sock.close()
         if end is _STILL_OPEN:
-            raise BoxforkError(_api.CLOSE_NOT_KNOWN)
+            raise CloseNotConfirmed(_api.CLOSE_NOT_KNOWN)
         if end is not None and not self._cut_said:
             raise BridgeCut(f"{_api.CLOSE_CUT} ({end})")
 
     def __enter__(self) -> "PortStream":
         return self
 
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
+    def __exit__(self, exc_type: Any, *exc: Any) -> None:
+        if exc_type is None:
+            self.close()
+            return
+        # The block's own error goes out. A close that cannot confirm the
+        # bytes says less than that error does, and would hide it.
+        with contextlib.suppress(BridgeCut, CloseNotConfirmed):
+            self.close()
 
     def __repr__(self) -> str:
         return f"PortStream({self._sock!r})"

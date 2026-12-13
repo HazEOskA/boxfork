@@ -967,14 +967,14 @@ CLOSE_NOT_KNOWN = (f"the program in the sandbox did not close its side of the co
                    "bytes that were still on their way can be lost. The connection is closed. To know that the program "
                    "has every byte, call end_input() and read the answer to its end with recv()")
 
-#: What close() of the async client raises over HTTPS, where asyncio has no
-#: end of an input to give.
+#: What close() of the async client raises over HTTPS when the program sends
+#: while the close waits. The close of asyncio is the end of the input there,
+#: and bytes of the program in that time end it at once.
 CLOSE_NOT_KNOWN_ASYNC_TLS = (
-    "over HTTPS close() of the async client cannot know that every byte that sendall took reached the program in "
-    "the sandbox: asyncio cannot end the write side of a connection under TLS and go on reading it, and its close "
-    "of such a connection drops the bytes still on their way when the program sends while it reads. The connection "
-    "is closed. Read the answer to its end before close(), so that the program closes its side first, or use the "
-    "sync client or an http:// daemon")
+    "over HTTPS the program in the sandbox sent bytes while close() of the async client waited for it to close its "
+    "side. The close of asyncio is the end of the input there, and such bytes end that close at once, so bytes that "
+    "sendall took and that were still on their way can be lost. The connection is closed. Read the answer to its end "
+    "before close(), so that the program closes its side first, or use the sync client or an http:// daemon")
 
 
 #: What a client knows of a bridge that did not end on its own. The daemon

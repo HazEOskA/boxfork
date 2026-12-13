@@ -52,6 +52,14 @@ export class SandboxReset extends APIError {}
  */
 export class BridgeCut extends BoxforkError {}
 
+/**
+ * close() of a port bridge could not confirm that the program in the sandbox
+ * has every byte that sendAll took, so bytes can be lost. The program did not
+ * close its side in time, or the runtime has no end of an input that it can
+ * tell from a close of its own (Bun over HTTPS). The connection is closed.
+ */
+export class CloseNotConfirmed extends BoxforkError {}
+
 export function fromResponse(status: number, code: string, message: string): APIError {
   if (status === 401) return new Unauthorized(status, code, message);
   if (status === 404) return new NotFound(status, code, message);
