@@ -170,7 +170,7 @@ func TestPortForwardGivesALocalPortToAPortInTheSandbox(t *testing.T) {
 	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if o := r.waitAtMost("the command after SIGTERM"); o.status != 0 {
+	if o := r.waitAtMost("the command after SIGTERM"); o.status != 0 || strings.Contains(o.stderr, "context canceled") {
 		t.Fatalf("the command ended with %d after SIGTERM: %s", o.status, o.stderr)
 	}
 	if conn, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {

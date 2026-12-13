@@ -98,6 +98,16 @@ func askedTerminal(opts *client.ShellOptions) (own bool, err error) {
 // did not start, whatever the reason for the refusal was.
 type notOpened struct{ err error }
 
+// stopped ends a command that a signal asked to stop. what says what
+// happens to its work, for a person. runCommand puts the name of the command
+// in front of it, so that each command says it in the same words.
+type stopped struct{ what string }
+
+func (s stopped) Error() string { return "this program was asked to stop; " + s.what }
+
+// sessionStopped is what happens to a session that a signal stopped.
+const sessionStopped = "the session is closed, and the daemon ends the program of the session in the sandbox"
+
 func (n notOpened) Error() string { return n.err.Error() }
 func (n notOpened) Unwrap() error { return n.err }
 
@@ -128,6 +138,13 @@ type attach struct {
 func session(ctx context.Context, c *client.Client, id string, opts client.ShellOptions, at attach) error {
 	sh, err := c.Shell(ctx, id, opts)
 	if err != nil {
+		if ctx.Err() != nil {
+			// A signal came before the answer of the daemon. The daemon may
+			// have started the program already; it sees the request go and
+			// ends the program, as for a session that this program closes.
+			// So it is a stop, and not a session that was refused.
+			return stopped{sessionStopped}
+		}
 		// The daemon refused the session, so the program of it never
 		// started. boxfork run tells the two apart: a program that never
 		// started left nothing in the sandbox, and a session that ended
@@ -243,7 +260,7 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 	if ctx.Err() != nil {
 		// This program is what ended, and it closed the session on its way.
 		// The sandbox is not what went, so the message must not say it was.
-		return errors.New("this program was asked to stop, so the session is closed; the daemon ends the program of the session in the sandbox")
+		return stopped{sessionStopped}
 	}
 	if writeErr != nil {
 		return fmt.Errorf("what the program wrote could not be given to the output of this program: %w", writeErr)

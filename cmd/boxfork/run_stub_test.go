@@ -88,6 +88,11 @@ type stub struct {
 	// output of the program and then waits for the test to close it. A test
 	// that must send a signal while the session runs uses it.
 	holdSession chan struct{}
+	// holdOpen, when set, holds the answer to a request for a session until
+	// its client goes away: the daemon has the request, and the client has
+	// no answer yet. A test that must send a signal while a session opens
+	// uses it.
+	holdOpen bool
 	// holdEnd, when set, holds the GET of one sandbox, which the end of a
 	// run makes before it says where the sandbox is. A test that must have
 	// the command inside its end uses it.
@@ -279,7 +284,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files"):
 		s.read(w, r)
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/shell"):
-		s.session(w)
+		s.session(w, r)
 	default:
 		api.WriteError(w, http.StatusNotFound, "not_found", "the stub has no "+r.Method+" "+r.URL.Path)
 	}
@@ -389,7 +394,7 @@ func (s *stub) read(w http.ResponseWriter, r *http.Request) {
 
 // session answers the request that starts the program: the upgrade, then
 // the frames of the session.
-func (s *stub) session(w http.ResponseWriter) {
+func (s *stub) session(w http.ResponseWriter, r *http.Request) {
 	if s.unsupported {
 		api.WriteError(w, http.StatusNotImplemented, "unsupported",
 			"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster")
@@ -397,6 +402,10 @@ func (s *stub) session(w http.ResponseWriter) {
 	}
 	if s.refuseSession != "" {
 		api.WriteError(w, http.StatusBadRequest, "invalid_request", s.refuseSession)
+		return
+	}
+	if s.holdOpen {
+		<-r.Context().Done()
 		return
 	}
 	conn, buf, err := w.(http.Hijacker).Hijack()

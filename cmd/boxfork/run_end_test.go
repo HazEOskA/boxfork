@@ -399,8 +399,11 @@ func TestEachSignalDuringTheSetupLeavesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			o := r.waitAtMost(sig.String() + " during the setup")
-			if o.status == 0 {
-				t.Errorf("the run ended with 0 after %v:\n%s", sig, o.stderr)
+			if o.status != 1 {
+				t.Errorf("the run ended with %d after %v, want 1:\n%s", o.status, sig, o.stderr)
+			}
+			if !strings.Contains(o.stderr, "boxfork run was asked to stop") || strings.Contains(o.stderr, "context canceled") {
+				t.Errorf("after %v the run said %q; want that boxfork run was asked to stop", sig, o.stderr)
 			}
 			if len(s.snaps()) != 0 {
 				t.Errorf("%v during the setup kept a cache: %v", sig, s.snaps())
@@ -830,5 +833,35 @@ func TestOutWithNoCopyStillPrintsTheCommandThatGetsWhatStayed(t *testing.T) {
 	}
 	if strings.Contains(o.stderr, "look inside") {
 		t.Errorf("the end offers a terminal although the work is in /work:\n%s", o.stderr)
+	}
+}
+
+// A signal while the session of a run opens is a signal during the session:
+// the daemon may have started the program, so the sandbox is kept, and the
+// run says that it was asked to stop.
+func TestASignalWhileTheSessionOfARunOpensKeepsTheSandbox(t *testing.T) {
+	defaultSignals(t, syscall.SIGINT)
+	c, s := newStub(t, func(s *stub) { s.holdOpen = true })
+	r := c.start("run", "--no-copy", "--timeout", "0", "--image", "python:3.12", "--", "the-program")
+	asked := func() bool {
+		for _, r := range s.all() {
+			if r.method == "POST" && strings.HasSuffix(r.path, "/shell") {
+				return true
+			}
+		}
+		return false
+	}
+	if !await(t, asked) {
+		t.Fatal("the request for the session did not come")
+	}
+	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	o := r.waitAtMost("SIGINT while the session of the run opens")
+	if o.status != 1 || !strings.Contains(o.stderr, "boxfork run was asked to stop") || strings.Contains(o.stderr, "context canceled") {
+		t.Fatalf("after SIGINT while the session opened: status %d, %q; want 1 and that boxfork run was asked to stop", o.status, o.stderr)
+	}
+	if len(s.kills()) != 0 {
+		t.Fatalf("the run removed %v, although the program may have started", s.kills())
 	}
 }

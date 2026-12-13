@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -366,5 +367,52 @@ func TestShellTakesTheChoiceOfATerminal(t *testing.T) {
 	// The daemon refuses such a request as well, in other words.
 	if o := c.run("shell", "--no-tty", "--cols", "100", id); o.status == 0 || !strings.Contains(o.stderr, "leave them out, or add --tty") {
 		t.Fatalf("a size without a terminal: status %d, stderr %q", o.status, o.stderr)
+	}
+}
+
+// A signal stops boxfork shell with one message, whichever comes first: the
+// signal or the answer of the daemon to the request for the session. Here
+// the signal comes first, while the daemon holds its answer, and the person
+// reads that the command was asked to stop, with the status of a failed
+// command, and never the raw cancel of the request.
+func TestASignalWhileASessionOpensSaysThatTheCommandWasAskedToStop(t *testing.T) {
+	defaultSignals(t, syscall.SIGINT)
+	c, s := newStub(t, func(s *stub) { s.holdOpen = true })
+	r := c.start("shell", "--no-tty", "sbx_held", "--", "the-program")
+	asked := func() bool {
+		for _, r := range s.all() {
+			if r.method == "POST" && strings.HasSuffix(r.path, "/shell") {
+				return true
+			}
+		}
+		return false
+	}
+	if !await(t, asked) {
+		t.Fatal("the request for the session did not come")
+	}
+	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	o := r.waitAtMost("SIGINT while the session opens")
+	if o.status != 1 || !strings.Contains(o.stderr, "boxfork shell was asked to stop") || strings.Contains(o.stderr, "context canceled") {
+		t.Fatalf("after SIGINT while the session opened: status %d, %q; want 1 and that boxfork shell was asked to stop", o.status, o.stderr)
+	}
+}
+
+// A signal stops boxfork exec with the same kind of message: the command was
+// asked to stop, and the daemon ends the command in the sandbox.
+func TestASignalStopsExecWithAMessageForAPerson(t *testing.T) {
+	defaultSignals(t, syscall.SIGINT)
+	c, s := newStub(t, func(s *stub) { s.hold = make(chan struct{}) })
+	r := c.start("exec", "sbx_held", "--", "sleep", "600")
+	if !await(t, func() bool { return len(s.setups()) > 0 }) {
+		t.Fatal("the command did not start")
+	}
+	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	o := r.waitAtMost("SIGINT under boxfork exec")
+	if o.status != 1 || !strings.Contains(o.stderr, "boxfork exec was asked to stop") || strings.Contains(o.stderr, "context canceled") {
+		t.Fatalf("after SIGINT under boxfork exec: status %d, %q; want 1 and that boxfork exec was asked to stop", o.status, o.stderr)
 	}
 }
