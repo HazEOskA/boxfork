@@ -964,6 +964,14 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   The record of the sandbox says nothing about those three: the daemon ended none of them.
   So the daemon reads the status, with a bound of 5 seconds, before it ends a bridge in the ordinary way.
   A status that does not arrive is a reset as well.
+- **The helper reads a reset that its own write took as a reset.**
+  The system gives the reset of a connection to the first call after it, and the reads after that get an ordinary end.
+  So the helper's write of the client's bytes can take the reset of a program.
+  Its read of the port then gets an ordinary end.
+  A write that failed with `ECONNRESET` makes that end a cut.
+
+  A reset that comes after the program closed its side fails a write with `EPIPE`, and that end stays the program's own.
+  The state of the connection (`tcpstate.Reset`) says whether a reset came at all, so an ordinary end does not wait for that write.
 - **Over HTTPS the goodbye of TLS is the mark of an ordinary end.**
   An ordinary end sends it, with `tls.Conn.CloseWrite`.
   A reset closes the connection under TLS and sends none: a close of the connection of TLS itself sends one first.
@@ -1717,10 +1725,22 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - The tunnel gives the connection under it (`NetConn`). Thus the end of the write half and the reset of a daemon reach the socket under TLS and under the wrappers of the join.
 - A write to the tunnel records its failure under a lock, and the reader of the tunnel takes that lock before it believes an end.
   The Go client and the sync Python client ask the system for the state of the connection at the end of the stream (`api.ResetSeen`, `_api.reset_seen`).
+  The helper in the sandbox does the same with its own write to the port (decision 26).
+
+  In asyncio and Node the failure of a send goes to the reader of the same connection. So the async Python client and the TypeScript SDK under Node need no such check.
+  The async client reads a broken pipe as a cut as well: that is what a send after a reset gives on macOS.
+  Bun gives no failure. Under Bun the SDK reads a write that takes no byte after a drain as a cut.
+  It also reads an end, or a close with no error, while a write waits, as a cut.
 - A terminal session goes to the client in whole frames. A tunnel that ends before the last frame gives the client `ShellCut` with the reason.
 - The `Hello` of a daemon of this build has `sessions: true`. The control service sends no session to a cluster without it.
   Such a cluster gets 501 `unsupported` at once, with the version to upgrade to.
 - `boxfork-control serve --max-sessions`, 1024 by default, is the most sessions open at once. One more gets 429 `limit_reached` with `Retry-After: 5`.
+- `--max-opening`, 32 by default, is the most sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
+  The wait for that answer has a maximum of 10 seconds, then 504 `cluster_not_answering`. `GET /v1/clusters` gives the waiting sessions of each cluster in `opening`.
+- A session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` of the hub).
+- Each connection that carries a session has a user timeout of TCP of 60 seconds, beside its keep-alive.
+  The control service, the daemon and the API service set it on the connection of the client and on the tunnel.
+- The client of a terminal session gets a fixed reason for each kind of cut, with no address. The error goes to the log. An engine gives its own reasons as `engine.Said`.
 - A control service that stops ends its sessions as a daemon does.
   A terminal session gets `ShellCut` with the reason, and a bridge gets a reset.
   A new session then gets 503 with the code `control_stopping`.
@@ -1751,6 +1771,26 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   `ports.sh` through a control service over HTTPS got 400 `upgrade_required` for each refusal that it checks, before this.
 - **A limit of the control service.** Each session holds two connections, three goroutines and one tunnel of its cluster.
   A test opens 12 bridges at the same time for 3 places: 3 open and 9 get 429, and each place comes back when its session ends.
+- **A bound for each cluster.** A daemon under `SIGSTOP` keeps its tunnels open, so a tunnel comes at once and the answer never does.
+  With `--max-sessions 5`, 5 opens to such a cluster held all 5 places with no answer, and a session to a second cluster got 429.
+  With `--max-opening 2`, 2 of them waited and got 504 at 10 seconds, and 3 got 503 at once.
+  A bridge to the second cluster opened in 0.03 seconds meanwhile.
+- **One idle tunnel for the ordinary requests.** The daemon opens 4 new tunnels at a time, one for each of its round trips.
+
+  We sent 500 bridges at once to one sandbox, with round trips of 50 ms on the path of the join.
+  All the while we timed a get of that sandbox.
+  Before, the worst get took 2.46 seconds. With one tunnel left idle for the ordinary requests, it took 0.10 seconds, and the bridges took 19.7 seconds in place of 13.7.
+  With `--max-opening` at its default as well, the worst get took 0.15 seconds: 35 bridges opened and 465 got 503 within 1.9 seconds.
+- **A user timeout of TCP.** TCP sends unanswered bytes again for about 15 minutes, and keep-alive does nothing while bytes wait.
+  A path that dropped each packet held a session and its place for 948 seconds before.
+
+  Then we dropped each packet of the join with the user timeout in place.
+  A bridge got `BridgeCut` 60 seconds later, and a terminal session ended after 61 seconds with its reason.
+  The log of the control service gave the error of the system, `connection timed out`.
+- **What a hostile cluster can do.** A program with the join token of one cluster sees and answers the sessions of the sandboxes of that cluster.
+  It can report labels that it does not have and so get new sandboxes; `--label` on `token` stops that.
+  It cannot join as another cluster, and it gets no session of a sandbox of another cluster.
+  A test lists the sandbox of another cluster as its own and says that it has any sandbox: it gets no session.
 
 **Cost.**
 
@@ -1763,9 +1803,9 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   While 16 environments of OpenEnv ran, the control service used 3 % of a core.
 - A cluster of 0.4.1 or earlier gets no session. Upgrade each cluster to the release of the control service.
 - A device on the way that ends a connection with an ordinary end, and not with a reset, gives the client an ordinary end.
-- The check of the state of a connection is on Linux and macOS only. The TypeScript SDK does not do it.
-  The async Python client does not need it: asyncio gives a failed send to the reader as the failure.
-  A program that talks to the local port of a forward, and sends while it reads, must do the same check itself.
+- The check of the state of a connection is on Linux and macOS only.
+  Under Bun, a reset can come after the SDK gave Bun each byte of a write. Bun then gives no sign, and the read after it can end in the ordinary way. No round of the tests did that.
+  A program on the local port of a forward learns of a cut from the reset on its own connection. If it sends while it reads, its own write can take that reset, as with any peer of TCP.
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then comes with TCP keep-alive, 15 seconds later.
   The tests of the control service on macOS kill a sandbox while the bridge is quiet for that reason.
 
@@ -1779,3 +1819,6 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   The linger and the lock give the same answer for each cut that we measured. Frames add only the case of a device on the way that ends a connection with an ordinary end.
 - The state of the connection in the control service, in place of the lock. Not selected: the control service ends the write half of the tunnel at the end of the input of the client.
   A connection whose two halves ended in the ordinary way is closed as well, so the state then says nothing.
+- An ordinary request first, for each tunnel that arrives, while it waits. Not selected: the reserve of one idle tunnel gives the same.
+  With the reserve, an ordinary request waits only where no tunnel is idle, and no session takes the next one. The test of the hub passed without the priority.
+- More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.

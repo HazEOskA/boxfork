@@ -1138,6 +1138,18 @@ Who can read the traffic of such a session on its way:
   Thus a client never reads the end of a killed control service as the end of the program's stream.
   The daemon reads a client that is gone, and it ends what the session ran in the sandbox.
 - **A control service has a limit of sessions.** `--max-sessions`, 1024 by default, bounds the sessions that it carries at one time. One more gets 429 `limit_reached`.
+  A cluster that does not answer holds at most `--max-opening` places, 32 by default, for 10 seconds each. One more session to it gets 503 `cluster_busy`.
+- **What a hostile cluster can do at most.** A program with the join token of one cluster can do these things:
+  - It sees each byte of each session and each request of the sandboxes of that cluster, and it can answer them as it likes.
+  - It can report labels and GPUs that it does not have, and so get new sandboxes whose placement it matches. `--label` on `token` stops this.
+  - It can say that it has the sandbox of another cluster. The control service keeps the cluster of the record, and the session goes there.
+  It cannot do these things:
+  - Join as another cluster. A `Hello` with the name of another cluster and its own token gets 401.
+  - Get a request or a session of a sandbox of another cluster.
+  - Read the key of the control service, which no daemon gets.
+  A test tries each of these with a cluster that lists the sandbox of another as its own and says that it has any sandbox.
+  It is `TestAHostileClusterGetsNoSessionOfAnother` in [control/internal/router/ports_test.go](../control/internal/router/ports_test.go).
+- **The reason of a cut names no address.** The client of a terminal session gets a fixed reason for each kind of cut. The error, with the addresses of the computers on the way, goes to the log alone.
 
 ## What comes back from a sandbox is not trusted
 

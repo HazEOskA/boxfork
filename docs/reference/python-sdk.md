@@ -579,6 +579,9 @@ The read after it then gets the end of the stream. The sync client thus asks the
 A connection that the other side reset is closed. `recv` then raises `BridgeCut`, while the input of the bridge did not end ([sandbox.py](../../sdk/python/src/boxfork/sandbox.py), `_api.reset_seen`).
 
 The forward does the same for its bridge, and resets its local client. This works on Linux and macOS.
+A local program learns of a cut from the reset on its own connection. Its own write can take that reset before its read, as with any peer of TCP.
+The read then gets an end of the stream. So a program that sends while it reads must look at the result of its writes too.
+
 Over HTTPS, the TLS session that a send broke fails the next read, and each failure of TLS on an open bridge is `BridgeCut`.
 The async client needs no check: asyncio gives the failure of a send to the reader of the same connection.
 That failure is a reset on Linux and a broken pipe on macOS. The async client reads each of them as `BridgeCut`.

@@ -394,7 +394,12 @@ We measured it on Linux on arm64, with Node 22 and Bun 1.3.11: 10 rounds for eac
 | Bun, `http://` | The write takes no byte, a drain of Bun comes again and again, and the read ends in the ordinary way. | `BridgeCut` | 8 of 10, and 7 of 10 |
 | Bun, `https://` | Bun closes the socket with no error and no end. | `BridgeCut` | 2 of 10, and 7 of 10 |
 
-So under Bun the SDK reads three things as a cut: a write that takes no byte after a drain, over `http://`; an end that comes while a write waits, if the write does not go on in 2 seconds; and a close with no error, while a write waits and no end came.
+So under Bun the SDK reads three things as a cut:
+
+- Over `http://`, a write that takes no byte after a drain of Bun.
+- An end that comes while a write waits, if the write does not go on in 2 seconds.
+- A close with no error, while a write waits and no end came.
+
 Since then each round of each row gave `BridgeCut` ([ports.ts](../../sdk/typescript/src/ports.ts), `BunWire`).
 
 ### `Sandbox.forward`
@@ -441,6 +446,8 @@ The rules of a forward:
 - A bridge that did not end on its own reaches the local client as a **reset**, and not as the end of its stream.
   Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
   `lastError` then holds `BridgeCut`.
+- A local program learns of a cut from the reset on its own connection. Its own write can take that reset before its read, as with any peer of TCP.
+  The read then gets an end of the stream. So a program that sends while it reads must look at the result of its writes too.
 - `close()` ends each local connection and sends no reset of its own. A local client reads the end of its stream.
 - A local port that is taken makes `forward` throw the error of the runtime, with the code `EADDRINUSE`.
 

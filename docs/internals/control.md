@@ -270,19 +270,21 @@ Decision 37 in [decisions.md](../decisions.md) gives the reasons.
 2. The control service reads the body, a maximum of 8 MiB.
 3. `admit` takes a place of `--max-sessions`. At the limit, the answer is 429 `limit_reached`.
 4. `owner` finds the cluster of the sandbox, with the rules of [One cluster for each id](#one-cluster-for-each-id).
-5. `Hub.Take` takes an idle tunnel of that cluster. It waits for one as a request does.
-6. If the `Hello` of that tunnel does not have `sessions`, the answer is 501 `unsupported`.
-7. The control service sets a linger of 0 on the tunnel, and writes the request on it.
-8. It reads the answer of the daemon. An answer that is not 101 goes to the client.
-9. On 101, the control service takes over the connection of the client and sets a linger of 0 on it.
-10. It writes its own 101 to the client, with only the headers `Upgrade` and `Connection`.
-11. `splice` copies the bytes in both directions until both directions end.
+5. `waitFor` counts the session among those that wait for the answer of that cluster. At `--max-opening`, 32 by default, the answer is 503 `cluster_busy` with `Retry-After: 5`.
+6. `Hub.Take` takes an idle tunnel of that cluster. It waits for one as a request does, and it leaves one idle tunnel for the ordinary requests.
+7. If the `Hello` of that tunnel does not have `sessions`, the answer is 501 `unsupported`.
+8. The control service sets a linger of 0 on the tunnel, and writes the request on it.
+9. It reads the answer of the daemon, for a maximum of 10 seconds (`answerWait`). After that time the answer is 504 `cluster_not_answering`. An answer that is not 101 goes to the client.
+10. On 101, the control service takes over the connection of the client and sets a linger of 0 on it. It puts the user timeout of TCP on both legs.
+11. It writes its own 101 to the client, with only the headers `Upgrade` and `Connection`.
+12. `splice` copies the bytes in both directions until both directions end.
 
 The daemon opens a new idle tunnel at once, as it does for each request.
 Thus no machine opens a port for a session, and an open session holds up no other call.
 The cost is one tunnel, one connection of the client and three goroutines in the control service for each open session.
 `GET /v1/clusters` gives the field `sessions` for each cluster: the sessions that the control service carries to it now.
 Each of them holds one of the tunnels that `tunnels` counts.
+The field `opening` gives the sessions that wait for the answer of the cluster to their opening.
 
 ### What the daemon gets
 
@@ -387,6 +389,38 @@ The same daemon answered 502 `port_closed` on its own port, so it has the route.
 The count holds the sessions that open and the sessions that run, so many opens at one time cannot pass it.
 One more session gets 429 `limit_reached` with `Retry-After: 5`, and a place comes back when a session ends.
 The limit of one sandbox still applies: its daemon refuses, and the client gets that answer.
+
+**A cluster that stalls holds a share of the places, for a bounded time.**
+A daemon that stops to answer, for example under `SIGSTOP`, keeps its tunnels open. So `Hub.Take` gives a tunnel at once, and the answer does not come.
+Before this, each session that waited for that answer held its place of `--max-sessions` for as long as its client waited.
+Thus one stalled cluster took every place.
+Now two bounds apply:
+
+- `--max-opening`, 32 by default, bounds the sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
+- The wait for the answer of the cluster has a maximum of 10 seconds. After that, the session gets 504 `cluster_not_answering`, and its place comes back.
+
+So a stalled cluster holds at most `--max-opening` places, and only for 10 seconds at a time.
+The sessions to the other clusters keep the rest.
+
+**A burst of sessions does not starve the ordinary requests.**
+A session holds its tunnel for as long as it lasts. The daemon opens a new idle tunnel for each tunnel that a request takes.
+It opens 4 at a time, and each takes round trips of its own.
+So a burst of sessions took each idle tunnel and each new one. A create or a get of the same cluster waited behind them.
+
+Now a session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` in [internal/join/hub.go](../../internal/join/hub.go)).
+An ordinary request thus waits only when no tunnel of the cluster is idle at all, and the next tunnel that arrives is its own.
+
+**A path that drops each packet ends the session in about a minute.**
+TCP sends unanswered bytes again for about 15 minutes before it gives up, and keep-alive does nothing while bytes wait.
+So the control service, the daemon and the API service set a user timeout of 60 seconds (`TCP_USER_TIMEOUT` of Linux).
+They set it on each connection that carries a session: the connection of the client and the tunnel.
+A connection whose bytes get no answer for that time ends, and the session is cut. The log gives the error of the system, for example `connection timed out`.
+
+**The reason of a cut names no address.**
+The client of a terminal session gets a fixed reason for each kind of cut from the control service.
+The kinds are the end of the tunnel, and a tunnel that took no bytes for 60 seconds.
+The error itself, with the addresses of the computers on the way, goes to the log of the control service. A daemon and an API service do the same (`cutReason` in [internal/api/shell.go](../../internal/api/shell.go)).
+The Kubernetes engine gives its own reasons as `engine.Said`, for example the stall of 45 seconds, and the client gets those words.
 
 ### HTTP/1.1 only
 

@@ -165,6 +165,8 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `no_cluster` | 409 | Only from a control service: no cluster has the labels of `placement`, or no cluster can hold the snapshot and the volumes of the request. | Yes. The control service sent the request to no cluster. | Change the `placement`, or join a cluster with those labels. |
 | `cluster_unavailable` | 503 | Only from a control service: the cluster of the request has no open connection to the control service. Send the request again later. | Yes. The control service sent the request to no cluster. | Send the request again when the cluster is back. |
 | `cluster_unavailable` | 502 | Only from a control service: the connection to the cluster broke during the request. | | Read the state of the object before you send the request again. |
+| `cluster_busy` | 503 | Only from a control service: `--max-opening` terminal sessions and port bridges, 32 by default, wait for the answer of the cluster of the sandbox. The answer has `Retry-After: 5`. | Yes. The control service sent the request to no cluster. | Try again later. The cluster answers slowly or not at all. |
+| `cluster_not_answering` | 504 | Only from a control service: the cluster of the sandbox did not answer the opening of a terminal session or a port bridge in 10 seconds. | No. The request reached the cluster, which can still open the session; the control service then resets it. | Try again. Look at the daemon or the API service of that cluster. |
 | `cluster_conflict` | 409 | Only from a control service: two or more clusters say that they have the object, and the control service does not know which cluster has it. The request goes to no cluster. | Yes. The request went to no cluster. | Tell the operator of the control service. `boxfork-control forget` removes a cluster. |
 
 Notes:
@@ -970,6 +972,7 @@ The daemon resets the connection for five ends:
 The exit status is how the daemon knows the first end from the last one.
 The helper ends with 0 for one thing only: the program in the sandbox closed its side of the connection to the port.
 A program that reset its connection gives another status.
+
 The helper's write of the client's bytes can take that reset first.
 Its read of the port then gets an ordinary end, and a write that failed with `ECONNRESET` makes that end a cut.
 A helper that a signal killed inside the sandbox, and a container that died by itself, give one as well.
@@ -1981,10 +1984,12 @@ The page [internals/control.md](../internals/control.md#port-bridges-and-termina
 - The 101 comes from the control service, with only `Upgrade` and `Connection`.
 - The daemon gets no header of the client: only the headers of the upgrade, `Content-Type`, `Content-Length` and `User-Agent: boxfork-control/<version>`.
 - The control service carries a maximum of `--max-sessions` sessions at one time, 1024 by default. One more gets 429 `limit_reached` with `Retry-After: 5`.
+- A maximum of `--max-opening` sessions, 32 by default, wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`. A cluster that does not answer in 10 seconds gives 504 `cluster_not_answering`.
 - A cluster of release 0.4.1 or earlier gets no session. The answer is 501 `unsupported` at once, and the message names the cluster, its version and the version to upgrade to.
 - A control service that stops gives 503 `control_stopping` to a new session.
   It ends each terminal session with a cut frame that says that the control service stopped, and each port bridge with a reset.
-- If the connection to the cluster ends before the last frame of a terminal session, the control service sends a cut frame. The reason names the cluster.
+- If the connection to the cluster ends before the last frame of a terminal session, the control service sends a cut frame. The reason names the cluster, and no address.
+- A connection of a session whose bytes get no answer for 60 seconds ends, and the session is cut. The control service, the daemon and the API service set this time (`TCP_USER_TIMEOUT`) on Linux.
 - A control service that is killed resets the connections of each session, so the client reads a cut.
 
 Over HTTPS the control service speaks HTTP/1.1 only, because a session is an upgrade of HTTP/1.1.

@@ -87,6 +87,7 @@ Each `token` command sets the labels again, so a command without `--label` remov
 | `--tls-key <file>` | none | The private key file, in PEM format. |
 | `--wait <duration>` | `30s` | The maximum time that a request waits for a cluster without an open connection. |
 | `--max-sessions <n>` | `1024` | The maximum of port bridges and terminal sessions open through the control service at one time. One more gets 429 `limit_reached`. See [Port bridges and terminal sessions](#port-bridges-and-terminal-sessions). |
+| `--max-opening <n>` | `32` | The maximum of port bridges and terminal sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy`. Thus a cluster that stalls holds at most this many places of `--max-sessions`. |
 
 ## Join a daemon
 
@@ -226,6 +227,8 @@ The control service itself gives these answers:
 | Answer | Cause | What to do |
 |---|---|---|
 | 429 `limit_reached`, with `Retry-After: 5` | The control service carries `--max-sessions` sessions, 1024 by default. | Close a session, or try again later. |
+| 503 `cluster_busy`, with `Retry-After: 5` | `--max-opening` sessions, 32 by default, wait for the answer of the cluster of the sandbox. | Try again later. Look at the daemon or the API service of that cluster. |
+| 504 `cluster_not_answering` | The cluster of the sandbox did not answer the opening in 10 seconds. It is stalled or busy. | Try again. Look at the daemon or the API service of that cluster. |
 | 501 `unsupported` | The cluster of the sandbox runs a daemon or an API service of 0.4.1 or earlier. The message names the cluster, its version and the version to upgrade to. | Upgrade that cluster. |
 | 503 `control_stopping` | The control service stops. | Open the session again when the control service runs. |
 | 503 `cluster_unavailable` | The cluster of the sandbox has no open connection. | Open the session again when the cluster is back. |

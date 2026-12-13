@@ -834,6 +834,8 @@ What the command does with each connection:
 - What the local client sends can take the reset of a cut on its way. The system gives a reset to the first call after it.
   So at the end of the stream the command asks the system for the state of its connection, on Linux and macOS.
   A connection that the other side reset is a cut, and the local client gets a reset ([internal/api/reset.go](../../internal/api/reset.go)).
+- A local program learns of a cut from the reset on its own connection. Its own write can take that reset before its read, as with any peer of TCP.
+  The read then gets an end of the stream. So a program that sends while it reads must look at the result of its writes too.
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 
