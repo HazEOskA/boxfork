@@ -94,6 +94,15 @@ fi
 for d in operator api; do
 	kc rollout status "deploy/$RELEASE-$d" --timeout=5m >/dev/null 2>&1 || { bad "the $d Deployment is not Ready"; exit 1; }
 done
+# The checks of keep-alive and of what a cut leaves read the sockets of the
+# API service from the network of its pod, through its process on its node.
+# On a cluster of more nodes, the API service stays on the node where it
+# runs now, also after the rollout of a restart, and the client shares the
+# processes of that node.
+apinode="$(kc get pod -l app.kubernetes.io/component=api -o jsonpath='{.items[0].spec.nodeName}')"
+[ -n "$apinode" ] || { bad "the node of the API service is not known"; exit 1; }
+kc patch deploy "$RELEASE-api" --type merge -p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$apinode\"}}}}}" >/dev/null &&
+	kc rollout status "deploy/$RELEASE-api" --timeout=5m >/dev/null 2>&1 || { bad "the API service did not stay on the node $apinode"; exit 1; }
 nodeport="$(kc get service "$RELEASE-api" -o jsonpath='{.spec.ports[0].nodePort}')"
 nodeip="$(kubectl get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
 URL="http://$nodeip:$nodeport"
@@ -119,7 +128,7 @@ kubectl -n $NS rollout restart deploy/$RELEASE-api && kubectl -n $NS rollout sta
 EOF
 chmod +x "$T/bin/restart"
 $ENGINE rm -f "$CLIENT" >/dev/null 2>&1
-$ENGINE run -d --name "$CLIENT" --network kind --privileged --pid "container:$node" \
+$ENGINE run -d --name "$CLIENT" --network kind --privileged --pid "container:$apinode" \
 	-v "$PWD:/src:ro" -v "$T/bin:/opt/proof:ro" docker.io/library/alpine:3.22 sleep 86400 >/dev/null || exit 1
 $ENGINE exec "$CLIENT" apk add -q python3 curl iproute2 util-linux-misc procps >/dev/null || { echo "the client's tools did not install"; exit 1; }
 in_client() { $ENGINE exec -e PATH=/opt/proof:/usr/sbin:/usr/bin:/sbin:/bin -e KUBECONFIG=/opt/proof/kubeconfig "$@"; }
@@ -208,7 +217,8 @@ if [ -z "$ONLY" ] || [ "$ONLY" = shell ]; then
 	# The connections of the API service's own port, from the network of
 	# its pod: the process of the API service is a process of the node.
 	sockets="nsenter -t \$(pgrep -o -f 'boxfork-operator api') -n ss -tno state established 'sport = :7070'"
-	proof -e RESTART=/opt/proof/restart -e SOCKETS="$sockets" "$CLIENT" sh /src/scripts/proof/shell.sh 2>&1 | tee "$T/shell" | sed 's/^/      /'
+	conns="nsenter -t \$(pgrep -o -f 'boxfork-operator api') -n ss -tn state established 'dport = :443 or dport = :6443'"
+	proof -e RESTART=/opt/proof/restart -e SOCKETS="$sockets" -e API_CONNS="$conns" -e API_DEPLOY="$RELEASE-api" "$CLIENT" sh /src/scripts/proof/shell.sh 2>&1 | tee "$T/shell" | sed 's/^/      /'
 	n="$(grep -c '^FAIL' "$T/shell")"
 	if grep -q '^== done, 0 failed' "$T/shell"; then pass "shell.sh: $(grep -c '^PASS' "$T/shell") checks passed"; else bad "shell.sh: $n checks failed"; fi
 fi

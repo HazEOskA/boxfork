@@ -135,6 +135,12 @@ procs_of() { out="$(inside "$1" ps -eo args= 2>/dev/null)" && [ -n "$out" ] && p
 # its command line; no_proc: true when the sandbox answered and none does.
 has_proc() { list="$(procs_of "$1")" && printf '%s\n' "$list" | grep -q -- "$2"; }
 no_proc() { list="$(procs_of "$1")" && ! printf '%s\n' "$list" | grep -q -- "$2"; }
+# api_conns: the number of connections of the API service to the API
+# server, which API_CONNS lists from the network of its pod. The API service
+# always holds one, its watch of the Sandboxes, so a count of none is no
+# measure: api_conns then fails.
+api_conns() { n="$(sh -c "$API_CONNS" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')"; [ "$n" -gt 0 ] && echo "$n"; }
+conns_at_most() { n="$(api_conns)" && [ "$n" -le "$1" ]; }
 # pty <check> <sandbox>: runs one check of shell_pty.py into $T/pty
 pty() {
 	if $PY "$HERE/shell_pty.py" "$1" "$2" >"$T/pty" 2>"$T/pty.err"; then
@@ -561,38 +567,65 @@ echo "== 12. a client that reads slowly keeps its output and its exit status"
 # reader. On Kubernetes the exec of the API server dropped what it still
 # carried when its process ended, and a reader that paused for 5 seconds
 # then lost the end of the output; the helper of a session now ends only
-# once the API service has the status. A reader that pauses for up to 45
-# seconds gets the whole output and the status on both platforms.
-# slow_session <seconds>: a session whose reader reads nothing for so long.
+# once the API service has the status.
+#
+# The rule on each machine: a client that pauses gets the whole output and
+# the exit status, or a cut that it is told of; never an end with bytes
+# missing. How much of the output the sockets on the way hold differs from
+# machine to machine, so whether a long pause leaves the API service
+# waiting is not fixed: a pause of 55 seconds may end either way on
+# Kubernetes. A pause shorter than the 45 seconds of the API service never
+# gets a cut, and a daemon cuts no pause at all.
+# slow_session <seconds> <program>: a session whose reader reads nothing
+# for so long.
 slow_session() {
 	rm -f "$T/slow"
 	mkfifo "$T/slow"
 	( exec 3<"$T/slow"; sleep "$1"; cat <&3 >"$T/slow.out" ) &
 	slowpid=$!
 	start="$(date +%s)"
-	bx shell "$sb" -- /bin/sh -c 'head -c 2000000 /dev/urandom | base64; exit 5' </dev/null >"$T/slow" 2>"$T/slow.err"
+	bx shell "$sb" -- /bin/sh -c "$2" </dev/null >"$T/slow" 2>"$T/slow.err"
 	status=$?
 	took=$(( $(date +%s) - start ))
 	wait "$slowpid"
 	slow=$(wc -c <"$T/slow.out" | tr -d " ")
 }
-for stall in 5 25 40; do
-	slow_session "$stall"
-	same "the client that read nothing for ${stall}s after the end still gets the exit status" "$status" 5
+answer='head -c 2000000 /dev/urandom | base64; exit 5'
+for stall in 5 25 40 55; do
+	slow_session "$stall" "$answer"
 	check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
-	check "and the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2700000) }"
-	lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	if [ "$status" = 5 ] && [ "$slow" -gt 2700000 ]; then
+		pass "the client that read nothing for ${stall}s after the end got the whole output ($slow bytes) and the exit status"
+		lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	elif [ "$PLATFORM" = kubernetes ] && [ "$stall" -ge 45 ] && [ "$status" != 5 ] &&
+		grep -q "ended before the program" "$T/slow.err"; then
+		pass "the client that read nothing for ${stall}s after the end is told that the session was cut short (status $status, $slow bytes)"
+	else
+		bad "the client that read nothing for ${stall}s after the end got status $status and $slow bytes, and neither the whole output with the status nor a cut that it is told of: $(head -c 200 "$T/slow.err")"
+	fi
 done
-slow_session 55
 if [ "$PLATFORM" = kubernetes ]; then
-	# Past 45 seconds the API service cuts the session, before client-go
-	# ends its WebSocket. The client must then see that the session was cut
-	# short, and never take a part of the output for the whole of it.
-	check "a client that read nothing for 55s gets no exit status of the program on Kubernetes (status $status)" test "$status" != 5
-	has "and it is told that the session was cut short ($slow bytes)" "$(cat "$T/slow.err")" "ended before the program"
-else
-	same "a daemon keeps a client that read nothing for 55s, with its exit status" "$status" 5
-	check "and the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2700000) }"
+	# A stall that is certain on any machine: a program that writes without
+	# end, and a reader that takes nothing for 75 seconds. The sockets on the
+	# way fill whatever their size, the API service then waits, and after 45
+	# seconds it cuts the session before client-go ends its WebSocket.
+	if [ -n "${API_CONNS:-}" ]; then
+		conns_before="$(api_conns)" || bad "the connections of the API service could not be measured: $API_CONNS gives none"
+	fi
+	stall_at="$(date +%s)"
+	slow_session 75 'exec cat /dev/zero'
+	check "a client that takes nothing of an output without end is cut (status $status, after ${took}s)" test "$status" != 0
+	has "and it is told that the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	check "and the program of the session is ended" until_true 600 no_proc "$(cid "$sb")" "cat /dev/zero"
+	if [ -n "${conns_before:-}" ]; then
+		# What a cut leaves in the API service: client-go keeps the goroutine
+		# of its heartbeat and the connection of an exec whose write timed
+		# out, and logs a failed ping each 5 seconds for as long as it runs.
+		check "the API service holds no connection of the session after the cut ($conns_before before it)" until_true 300 conns_at_most "$conns_before"
+		sleep 12
+		pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"
+		same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
+	fi
 fi
 # A peer that is really gone is found by TCP keep-alive, which Go puts on
 # each connection that it accepts.
@@ -610,7 +643,9 @@ if [ -n "$SOCKETS" ] || command -v ss >/dev/null 2>&1; then
 	open=$(wc -l <"$T/socks" | tr -d ' ')
 	withka=$(grep -c keepalive "$T/socks")
 	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
-	if [ "$open" -ge 1 ] && [ "$open" = "$withka" ]; then
+	if [ "$open" = 0 ]; then
+		bad "the keep-alive could not be measured: $SOCKETS shows no connection of the daemon, though the session is open"
+	elif [ "$open" = "$withka" ]; then
 		pass "each of the $open connections of the daemon has TCP keep-alive on (timer $ka)"
 	else
 		bad "$withka of the $open connections of the daemon have a keep-alive timer: $(head -n 3 "$T/socks")"

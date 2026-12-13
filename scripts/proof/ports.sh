@@ -478,10 +478,15 @@ echo "== 13. a client that reads nothing for 75 seconds while the port sends"
 # leaves its heartbeat and its connection behind: the client then reads a
 # cut. Either way it never reads a clean end with bytes missing.
 flood="$((HTTP + 4))"
-# api_conns: the connections of the API service to the API server, which
-# API_CONNS lists from the network of its pod; empty on a daemon.
-api_conns() { sh -c "$API_CONNS" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '; }
-[ -n "${API_CONNS:-}" ] && conns_before="$(api_conns)"
+# api_conns: the number of connections of the API service to the API
+# server, which API_CONNS lists from the network of its pod. The API service
+# always holds one, its watch of the Sandboxes, so a count of none is no
+# measure: api_conns then fails.
+api_conns() { n="$(sh -c "$API_CONNS" 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')"; [ "$n" -gt 0 ] && echo "$n"; }
+conns_at_most() { n="$(api_conns)" && [ "$n" -le "$1" ]; }
+if [ -n "${API_CONNS:-}" ]; then
+	conns_before="$(api_conns)" || bad "the connections of the API service could not be measured: $API_CONNS gives none"
+fi
 stall_at="$(date +%s)"
 if sdk stall "$sb" "$flood" 75; then
 	echo "      $(sdkfield got) of $(sdkfield want) bytes, then $(sdkfield end)"
@@ -497,11 +502,10 @@ else
 	bad "a client that reads nothing for 75 seconds"
 fi
 check "no helper of a bridge is left after the stall" until_true 900 no_proc "$c" "guest bridge"
-if [ -n "${API_CONNS:-}" ]; then
+if [ -n "${conns_before:-}" ]; then
 	# What the cut leaves in the API service: client-go keeps the goroutine
 	# of its heartbeat and the connection of an exec whose write timed out,
 	# and logs a failed ping each 5 seconds for as long as it runs.
-	conns_at_most() { [ "$(api_conns)" -le "$1" ]; }
 	check "the API service holds no connection of the bridge after the cut ($conns_before before it)" until_true 300 conns_at_most "$conns_before"
 	sleep 12
 	pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"

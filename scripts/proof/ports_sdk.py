@@ -181,13 +181,18 @@ def serve_resets(port):
         threading.Thread(target=lambda c=conn: resets(c), daemon=True).start()
 
 
+FLOOD_MIB = 256
+
+
 def floods(conn):
-    """A program that sends 64 MiB and closes its side: more than the buffers
-    on the way to a client hold, so a client that reads nothing holds up the
-    stream of the bridge."""
+    """A program that sends 256 MiB and closes its side: far more than the
+    buffers on the way to a client hold, so a client that reads nothing
+    holds up the stream of the bridge on any machine. The path through
+    Kubernetes held about 18 MiB, and the socket of a client takes up to
+    32 MiB where the kernel lets it."""
     piece = bytes(range(256)) * 4096
     try:
-        for _ in range(64):
+        for _ in range(FLOOD_MIB):
             conn.sendall(piece)
     except OSError as e:
         # A client that was cut goes away in the middle; the rest is for
@@ -452,14 +457,14 @@ def check_reset(sandbox_id, port):
 
 def check_stall(sandbox_id, port, seconds):
     """A client that reads nothing for so many seconds while the program in
-    the sandbox has 64 MiB more to send, and then reads on.
+    the sandbox has 256 MiB more to send, and then reads on.
 
     It says how many bytes arrived and how the stream ended. A stream that
     ends cleanly must hold every byte: a clean end with bytes missing is the
     one answer that no client can tell from a whole one.
     """
     sbx = connect(sandbox_id)
-    want = 64 << 20
+    want = FLOOD_MIB << 20
     got = 0
     with sbx.open_port(int(port)) as stream:
         got += len(stream.recv())
