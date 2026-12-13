@@ -56,6 +56,21 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 - `GET /v1/info` has `allow_trusted`. `boxfork info` has a line for it, and `boxfork ls`, `boxfork snapshots` and `boxfork pools` have a column `ISOLATION`.
 - A sandbox has the field `stuck` when the daemon cannot bring it back, with the reason and what to do. An example is a trusted sandbox after a start without `--allow-trusted`.
   `boxfork ls` gives the reason under the table, and the SDKs give it as `stuck`. The line of the sandbox in the tool kit ends with it.
+- A port bridge and a terminal session through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
+  `boxfork port-forward` and `boxfork shell` work with the address and the key of a control service.
+  So do `forward` and `open_port` of the Python SDK, and `forward` and `openPort` of the TypeScript SDK.
+  The control service carries each session on one connection that the cluster of the sandbox opened, so no machine opens a port for it.
+  It passes on each end as it came. A bridge that did not end on its own gets a reset, and a terminal session gets a cut frame with the reason.
+
+  Decision 37 in [docs/decisions.md](docs/decisions.md) gives the design, and [docs/clusters.md](docs/clusters.md#port-bridges-and-terminal-sessions) gives the use.
+
+  Each cluster must run a daemon or an API service of this release. A cluster of 0.4.1 or earlier gets no session.
+  The control service answers 501 `unsupported`, and the message names the cluster and the version to upgrade to.
+- `boxfork-control serve --max-sessions`, 1024 by default: the most port bridges and terminal sessions open through the control service at one time.
+  One more gets 429 `limit_reached` with `Retry-After: 5`.
+- `GET /v1/clusters` of the control service gives `sessions` for each cluster: the port bridges and terminal sessions that the control service carries to it now.
+- The code `control_stopping`, with the status 503: a control service that stops opens no session.
+  The stop ends each terminal session with a cut frame that gives the reason, and each port bridge with a reset.
 
 ### Security
 
@@ -108,6 +123,14 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   On Kubernetes, the daemon wakes the sandbox first, as before.
 - Under Bun, or Node with `NODE_USE_ENV_PROXY=1`, the TypeScript SDK still sends nothing to a local daemon when a proxy is set.
   Its error now gives the line to start the program with, with the host of the daemon in it, for example `NO_PROXY=127.0.0.1` ([#64](https://github.com/mvplab-ai/boxfork/issues/64)).
+- A daemon or an API service that is killed, with `SIGKILL` for example, now resets each port bridge, also on a direct connection.
+  It sets a linger of 0 on the connection of each bridge right after the upgrade. It puts an ordinary close back only before the ordinary end.
+  Before, the system closed the connections of a killed daemon in the ordinary way. A client over HTTP then read a part of an answer as a whole answer.
+  A crash of a machine still sends nothing.
+- Over HTTPS, `boxfork-control` speaks HTTP/1.1 only, and not HTTP/2. A port bridge and a terminal session are upgrades of HTTP/1.1.
+  A client that offers HTTP/2, as `curl` does over TLS, lost the headers of its upgrade on the way.
+- The text of `BridgeCut` in the two SDKs, of `client.ErrBridgeCut` in Go and of the CLI names a control service.
+  It now says "the daemon or a control service on the way stopped", where it said "the daemon stopped".
 
 ### Fixed
 
@@ -115,6 +138,13 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   `boxfork exec` and `boxfork run` printed the same after a signal.
   Now each client command prints `boxfork <command> was asked to stop`, and what happens to its work where it knows it, with status 1.
   A signal while the session of `boxfork run` opens keeps the sandbox, as a signal during the session does, because the program can already run.
+- A client that sent on a port bridge while the bridge was cut read a clean end of a short stream at times.
+  The system gives a reset to the first call after it. A send can take it, and the read after it then gets an ordinary end.
+  At the end of the stream, the Go client, the CLI and the sync Python client now ask for the state of the connection.
+  A connection that the other side reset is a cut (`BridgeCut`), on Linux and macOS. The forward of the Python SDK then resets its local client.
+
+  In the sync Python client a failure of TLS on an open bridge is a cut. So is a read with a broken pipe.
+  Through a control service, 8 kills of a sandbox in 8, with bytes in each direction, were a cut after this. Before it, 1 in 8 was.
 - On Kubernetes, the helper of a session and its program stayed in the pod after some ends of the session.
   Two of them are a kill of the API service, and a client that was killed while output waited.
   They held tasks of the sandbox for as long as it ran. Now the helper ends the processes of its session and then itself within 5 seconds after its exec ends.

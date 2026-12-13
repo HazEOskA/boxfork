@@ -1029,12 +1029,14 @@ BRIDGE_CUT = ("the connection to the port of the sandbox ended before the progra
 BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
 
 #: What the read of a bridge of the sync client takes as a cut: the list
-#: above, and each other failure of TLS. A send in another thread that takes
-#: the reset leaves the TLS session broken, and the next read then fails
-#: with a plain ssl.SSLError: the stream did not end on its own either way.
-#: The async client keeps the list above, where such a failure of its own
-#: close says something else (CLOSE_NOT_KNOWN_ASYNC_TLS).
-READ_CUT_ERRORS = (ConnectionResetError, ssl.SSLError)
+#: above, each other failure of TLS, and a broken pipe. A send in another
+#: thread that takes the reset leaves the TLS session broken, and the next
+#: read then fails with a plain ssl.SSLError. A read of TLS can also write,
+#: and on a connection that was reset that write fails with a broken pipe.
+#: The stream did not end on its own in either case. The async client keeps
+#: the list above, where such a failure of its own close says something
+#: else (CLOSE_NOT_KNOWN_ASYNC_TLS).
+READ_CUT_ERRORS = (ConnectionResetError, BrokenPipeError, ssl.SSLError)
 
 
 def bridge_cut(why: BaseException) -> BridgeCut:

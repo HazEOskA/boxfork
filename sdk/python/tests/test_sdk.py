@@ -3333,6 +3333,26 @@ class TestPortsOfTheSyncClient(Base):
                 end = "a reset"
             self.assertEqual(end, "a reset")
 
+    def test_each_bridge_that_a_kill_ended_over_https_is_a_cut(self):
+        """A read of TLS can write too, and on a connection that was reset
+        that write fails with a broken pipe. Three bridges that a kill ended
+        over HTTPS, read one after the other, must each raise BridgeCut, and
+        a close after it raises nothing more."""
+        port = InTheSandbox(self, _a_part_then_silence).port
+        sbx = self.Sandbox.create(url=self.over_https())
+        streams = [sbx.open_port(port) for _ in range(3)]
+        for stream in streams:
+            stream.sendall(b"hello")
+            self.assertEqual(stream.recv(), _PART)
+        sbx.kill()
+        time.sleep(0.5)
+        for stream in streams:
+            stream.raw.settimeout(30)
+            with self.assertRaises(BridgeCut):
+                while stream.recv():
+                    pass
+            stream.close()
+
     def test_the_end_of_the_input_reaches_the_port_over_https(self):
         """The daemon serves TLS, and the end of the input goes under it.
 
