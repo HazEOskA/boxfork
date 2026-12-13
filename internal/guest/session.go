@@ -58,6 +58,31 @@ const (
 	SessionStart = "BOXFORK-SESSION-START"
 )
 
+// SessionMark is the variable whose entry marks the processes of one
+// session, such as BOXFORK_SESSION=term_abc: the hangup ends them by it.
+const SessionMark = "BOXFORK_SESSION"
+
+// MaxSessionFrame is the most a frame of output of a session carries: the
+// helper reads each output in pieces of this size. The engine takes no
+// larger frame from a helper.
+const MaxSessionFrame = 32 << 10
+
+// A helper never outlives its engine. The end of its input without
+// FrameExitRead is an engine that went away; so is an engine from which no
+// frame came for silenceBeats periods of the beat of the spec, while the
+// helper waited for one. Either way the helper ends each process of its
+// session, with SIGHUP and then SIGKILL, and then itself, within
+// sessionEndWait, also where it waits on a write of output that nobody
+// takes.
+const (
+	silenceBeats   = 4
+	sessionEndWait = 5 * time.Second
+)
+
+// sessionSpecEnv carries the spec into the second image of the helper: see
+// runSession.
+const sessionSpecEnv = "BOXFORK_SESSION_SPEC"
+
 // SessionSpec is the program of a session and what it starts with.
 type SessionSpec struct {
 	Argv []string          `json:"argv"`
@@ -66,6 +91,11 @@ type SessionSpec struct {
 	// Term gives the program a terminal of this size. Without it the
 	// program has two outputs and an input that can end.
 	Term *TermSize `json:"term,omitempty"`
+	// BeatMS is how often, in milliseconds, the engine sends a frame at
+	// the latest: FrameBeat where it has nothing else to send. Zero says
+	// that it sends none, and then only the end of the input says that it
+	// went away.
+	BeatMS int64 `json:"beat_ms,omitempty"`
 }
 
 // TermSize is the size of a terminal, in characters. It is also the payload
@@ -107,29 +137,55 @@ func SessionHandshake(in io.Reader, out io.Writer) (SessionSpec, error) {
 
 // runSession implements `guest session`: the handshake, and then the
 // program in frames.
+//
+// After the handshake the helper runs itself again, with the environment of
+// the session and the spec in sessionSpecEnv. The mark of the session is
+// then in /proc/<pid>/environ of the helper, as it is in that of the
+// program, and the hangup of the daemon ends the helper as well. A variable
+// that this process sets after its start is not in that file.
 func runSession(in io.Reader, out, errOut io.Writer) int {
+	if raw, ok := os.LookupEnv(sessionSpecEnv); ok {
+		os.Unsetenv(sessionSpecEnv)
+		var spec SessionSpec
+		if err := json.Unmarshal([]byte(raw), &spec); err != nil || len(spec.Argv) == 0 {
+			fmt.Fprintf(errOut, "guest session: the spec of the second image cannot be read: %v\n", err)
+			return 2
+		}
+		cmd, code, err := commandOf(spec)
+		if err != nil {
+			return failSession(in, out, spec, code, err)
+		}
+		return ServeSession(in, out, spec, cmd)
+	}
 	spec, err := SessionHandshake(in, out)
 	if err != nil {
 		fmt.Fprintf(errOut, "guest session: %v\n", err)
 		return 2
 	}
-	cmd, code, err := prepareSession(spec)
+	if code, err := prepareSession(spec); err != nil {
+		return failSession(in, out, spec, code, err)
+	}
+	if self, err := os.Executable(); err == nil {
+		if p, err := json.Marshal(spec); err == nil {
+			syscall.Exec(self, []string{os.Args[0], "session"}, append(os.Environ(), sessionSpecEnv+"="+string(p)))
+		}
+		// Exec returns only where it failed: this image serves the session,
+		// and only the program carries the mark.
+	}
+	cmd, code, err := commandOf(spec)
 	if err != nil {
-		return failSession(in, out, code, err)
+		return failSession(in, out, spec, code, err)
 	}
 	return ServeSession(in, out, spec, cmd)
 }
 
-// prepareSession moves to the folder of the spec, gives this process the
-// environment of the spec, and makes the program's command: the program on
-// the PATH of that environment, as a shell finds it, or this helper itself
-// for a command of its own. A failure gives the status a shell gives: 127
-// for a program that is not there, and 126 for one that cannot run or a
-// folder that is not there.
-func prepareSession(spec SessionSpec) (*exec.Cmd, int, error) {
+// prepareSession moves to the folder of the spec and gives this process
+// the environment of the spec. A folder that is not there gives the status
+// a shell gives, 126.
+func prepareSession(spec SessionSpec) (int, error) {
 	if spec.Cwd != "" {
 		if err := os.Chdir(spec.Cwd); err != nil {
-			return nil, 126, err
+			return 126, err
 		}
 	}
 	env := mergeEnv(os.Environ(), spec.Env)
@@ -138,6 +194,15 @@ func prepareSession(spec SessionSpec) (*exec.Cmd, int, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		os.Setenv(k, v)
 	}
+	return 0, nil
+}
+
+// commandOf makes the program's command, in the environment of this
+// process: the program on the PATH, as a shell finds it, or this helper
+// itself for a command of its own. A failure gives the status a shell
+// gives: 127 for a program that is not there, and 126 for one that cannot
+// run.
+func commandOf(spec SessionSpec) (*exec.Cmd, int, error) {
 	var path string
 	if spec.Argv[0] == Path {
 		// A port bridge is this helper again. It runs from where this
@@ -159,17 +224,19 @@ func prepareSession(spec SessionSpec) (*exec.Cmd, int, error) {
 	}
 	cmd := exec.Command(path, spec.Argv[1:]...)
 	cmd.Args[0] = spec.Argv[0]
-	cmd.Env = env
+	cmd.Env = os.Environ()
 	return cmd, 0, nil
 }
 
 // failSession ends a session whose program did not start: it says why on
 // the error output, gives the status, and waits for the daemon as at the
 // end of a program.
-func failSession(in io.Reader, out io.Writer, code int, err error) int {
-	l := newSessionLink(in, out)
+func failSession(in io.Reader, out io.Writer, spec SessionSpec, code int, err error) int {
+	l := newSessionLink(in, out, spec)
 	l.out(FrameStderr).Write([]byte("guest session: " + err.Error() + "\n"))
-	return l.end(code, l.relay(nil))
+	input := l.relay(nil)
+	l.guard(nil)
+	return l.end(code, input)
 }
 
 // ServeSession runs cmd as the program of a session, after the handshake,
@@ -178,16 +245,17 @@ func failSession(in io.Reader, out io.Writer, code int, err error) int {
 // away. A program that a signal ended has the status a shell gives it,
 // 128 and the number of the signal.
 func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) int {
-	l := newSessionLink(in, out)
+	l := newSessionLink(in, out, spec)
 	prog, err := startProgram(cmd, spec.Term)
 	if err != nil {
 		code := 126
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			code = 127
 		}
-		return failSession(in, out, code, fmt.Errorf("%s: %w", spec.Argv[0], err))
+		return failSession(in, out, spec, code, fmt.Errorf("%s: %w", spec.Argv[0], err))
 	}
 	input := l.relay(prog)
+	l.guard(prog)
 	pumps := make([]*pump, len(prog.outs))
 	for i, o := range prog.outs {
 		pumps[i] = newPump(o.r, l.out(o.typ))
@@ -217,10 +285,30 @@ func ServeSession(in io.Reader, out io.Writer, spec SessionSpec, cmd *exec.Cmd) 
 type sessionLink struct {
 	in io.Reader
 	fw *FrameWriter
+	// mark is the entry of SessionMark of the spec; silence how long the
+	// helper waits for a frame before it takes the engine for gone, zero
+	// for no bound.
+	mark    string
+	silence time.Duration
+
+	// waiting is set while the relay waits for a frame, and last is when
+	// the last frame came, in nanoseconds of the clock. A relay that waits
+	// for the program to take its input does not wait for the engine.
+	waiting atomic.Bool
+	last    atomic.Int64
+	// lost is closed when the input ends without FrameExitRead, and read
+	// when FrameExitRead comes.
+	lost, read chan struct{}
 }
 
-func newSessionLink(in io.Reader, out io.Writer) *sessionLink {
-	return &sessionLink{in: in, fw: NewFrameWriter(out)}
+func newSessionLink(in io.Reader, out io.Writer, spec SessionSpec) *sessionLink {
+	l := &sessionLink{in: in, fw: NewFrameWriter(out), lost: make(chan struct{}), read: make(chan struct{})}
+	if v, ok := spec.Env[SessionMark]; ok && v != "" {
+		l.mark = SessionMark + "=" + v
+	}
+	l.silence = time.Duration(spec.BeatMS) * time.Millisecond * silenceBeats
+	l.last.Store(time.Now().UnixNano())
+	return l
 }
 
 // out is one output of the program, as frames of typ.
@@ -238,9 +326,13 @@ func (l *sessionLink) relay(prog *sessionProg) <-chan struct{} {
 	go func() {
 		defer close(done)
 		for {
+			l.waiting.Store(true)
 			typ, p, err := ReadFrame(l.in)
+			l.waiting.Store(false)
+			l.last.Store(time.Now().UnixNano())
 			if err != nil {
 				prog.endInput()
+				close(l.lost)
 				return
 			}
 			switch typ {
@@ -248,17 +340,64 @@ func (l *sessionLink) relay(prog *sessionProg) <-chan struct{} {
 				prog.write(p)
 			case FrameStdinEOF:
 				prog.endInput()
+			case FrameBeat:
+				// The engine is there; last says so.
 			case FrameResize:
 				var size TermSize
 				if json.Unmarshal(p, &size) == nil {
 					prog.resize(size)
 				}
 			case FrameExitRead:
+				close(l.read)
 				return
 			}
 		}
 	}()
 	return done
+}
+
+// guard ends the session and the helper once the engine is gone: its input
+// ended without FrameExitRead, or no frame came for the silence while the
+// relay waited for one. It returns when the engine read the status.
+func (l *sessionLink) guard(prog *sessionProg) {
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-l.read:
+				return
+			case <-l.lost:
+			case <-tick.C:
+				if l.silence == 0 || !l.waiting.Load() || time.Since(time.Unix(0, l.last.Load())) < l.silence {
+					continue
+				}
+			}
+			l.endAll(prog)
+			return
+		}
+	}()
+}
+
+// endAll ends each process of the session, the program and what carries
+// the mark, and then the helper: nobody can read what they write.
+func (l *sessionLink) endAll(prog *sessionProg) {
+	signalSession(prog, l.mark, syscall.SIGHUP)
+	time.Sleep(sessionEndWait / 2)
+	signalSession(prog, l.mark, syscall.SIGKILL)
+	time.Sleep(sessionEndWait / 4)
+	os.Exit(128 + int(syscall.SIGHUP))
+}
+
+// signalSession sends sig to the process group of the program and to each
+// process that carries mark, but not to this helper.
+func signalSession(prog *sessionProg, mark string, sig syscall.Signal) {
+	if prog != nil && prog.pid > 0 {
+		syscall.Kill(-prog.pid, sig)
+	}
+	if mark != "" {
+		hangUpIn("/proc", os.Getpid(), mark, func(pid int) error { return syscall.Kill(pid, sig) })
+	}
 }
 
 // end sends the status and waits for the relay to end: the daemon read the
@@ -292,6 +431,8 @@ type sessionProg struct {
 	// term is the terminal of the program, which is in as well; nil
 	// without one.
 	term *os.File
+	// pid is the program's, which leads its process group.
+	pid int
 
 	endOnce sync.Once
 }
@@ -317,7 +458,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 			return nil, err
 		}
 		// A terminal joins the two outputs.
-		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}}, nil
+		return &sessionProg{in: master, term: master, outs: []output{{master, FrameStdout}}, pid: cmd.Process.Pid}, nil
 	}
 	var files []*os.File
 	pipe := func() (r, w *os.File, err error) {
@@ -346,6 +487,9 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 		return nil, err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	// A group of its own, which the end of a session that lost its engine
+	// ends whole.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		closeAll()
 		return nil, err
@@ -353,7 +497,7 @@ func startProgram(cmd *exec.Cmd, size *TermSize) (*sessionProg, error) {
 	inR.Close()
 	outW.Close()
 	errW.Close()
-	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}}, nil
+	return &sessionProg{in: inW, outs: []output{{outR, FrameStdout}, {errR, FrameStderr}}, pid: cmd.Process.Pid}, nil
 }
 
 // write gives the program input. A program that ended takes none, and
@@ -396,7 +540,7 @@ func newPump(r *os.File, w io.Writer) *pump {
 	p := &pump{r: r, done: make(chan struct{})}
 	go func() {
 		defer close(p.done)
-		buf := make([]byte, 32<<10)
+		buf := make([]byte, MaxSessionFrame)
 		for {
 			p.idleSince.Store(time.Now().UnixNano())
 			n, err := r.Read(buf)

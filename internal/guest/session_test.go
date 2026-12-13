@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -239,13 +241,15 @@ func TestASessionEndsWhenTheDaemonGoesAway(t *testing.T) {
 }
 
 // A daemon that goes away while the program runs ends its input, as the
-// end of the input of an exec does.
+// end of the input of an exec does, and the program with the hangup: no
+// client can read what it writes. A program that ends at the end of its
+// input ends either way.
 func TestASessionWhoseDaemonGoesAwayEndsTheInputOfItsProgram(t *testing.T) {
 	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "cat; echo input-ended"}})
 	d.send(FrameStdin, []byte("a\n"))
 	d.in.Close()
-	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 0 {
-		t.Fatalf("the command ended with %d", got)
+	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 0 && got != 128+int(syscall.SIGHUP) {
+		t.Fatalf("the command ended with %d, want the end of the input or the hangup", got)
 	}
 }
 
@@ -373,5 +377,91 @@ func TestASessionKeepsTheOutputThatItsReaderHasNotTakenYet(t *testing.T) {
 	out, _, code := d.untilExit()
 	if code != 3 || len(out) != size {
 		t.Fatalf("the reader got %d bytes of the program's %d and status %d, want 3", len(out), size, code)
+	}
+}
+
+// pidIn waits for a program to write its pid to path.
+func pidIn(t *testing.T, path string) int {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if b, err := os.ReadFile(path); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+				return pid
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no pid in %s", path)
+	return 0
+}
+
+// gone says whether the process pid has ended, within limit.
+func gone(pid int, limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) != nil {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+// The end of the input without FrameExitRead is an engine that went away,
+// such as an API service that was killed. The helper then ends its program
+// and itself within the bound, also while it waits on a write of output
+// that nobody takes: nothing would ever end them.
+func TestASessionWhoseEngineWentAwayEndsWithinTheBound(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "echo $$ >" + pidFile + "; exec seq 1 100000000"}})
+	pid := pidIn(t, pidFile)
+	// The output fills the pipe of the helper, and nobody reads it.
+	time.Sleep(500 * time.Millisecond)
+	d.in.Close()
+	d.waitEnd(sessionEndWait + 2*time.Second)
+	if !gone(pid, time.Second) {
+		t.Fatal("the program of the session runs on after its helper ended")
+	}
+}
+
+// An engine that sends no frame for four of its beats, while the helper
+// waits for one, is gone too, as one whose process ended without a close
+// of its connection. Beats keep a session that does nothing open.
+func TestASessionWhoseEngineFellSilentEnds(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "echo $$ >" + pidFile + "; exec sleep 60"}, BeatMS: 500})
+	pid := pidIn(t, pidFile)
+	beats := time.NewTicker(300 * time.Millisecond)
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); <-beats.C {
+		d.send(FrameBeat, nil)
+	}
+	beats.Stop()
+	if gone(pid, 10*time.Millisecond) {
+		t.Fatal("a session with its beats ended")
+	}
+	d.stillRuns(500 * time.Millisecond)
+	d.waitEnd(2*time.Second + time.Second + sessionEndWait + time.Second)
+	if !gone(pid, time.Second) {
+		t.Fatal("the program of the session runs on after its helper ended")
+	}
+}
+
+// A helper that waits for its program to take input does not wait for the
+// engine: the beats are behind that input, and the session is alive.
+func TestASessionWhoseProgramTakesItsInputLateIsNotEnded(t *testing.T) {
+	d := startSession(t, SessionSpec{Argv: []string{"sh", "-c", "sleep 4; cat >/dev/null; echo took-it"}, BeatMS: 500})
+	go func() {
+		WriteFrame(d.in, FrameStdin, make([]byte, 512<<10))
+		WriteFrame(d.in, FrameStdinEOF, nil)
+		for i := 0; i < 30; i++ {
+			if WriteFrame(d.in, FrameBeat, nil) != nil {
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+	}()
+	out, _, code := d.untilExit()
+	if code != 0 || out != "took-it\n" {
+		t.Fatalf("the session ended with %q and %d, want the program's output and 0", out, code)
 	}
 }

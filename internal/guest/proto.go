@@ -45,6 +45,9 @@ const (
 	// FrameExitRead says that the daemon read the FrameExit of a session,
 	// so the session command may end: see session.go.
 	FrameExitRead byte = 0x07
+	// FrameBeat says that the engine of a session is there; it has no
+	// payload. See SessionSpec.BeatMS.
+	FrameBeat byte = 0x08
 
 	// FrameHello is the first frame of `serve`: JSON Hello.
 	FrameHello   byte = 0x10
