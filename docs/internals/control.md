@@ -208,6 +208,7 @@ It removes the headers `Authorization` and `X-API-Key` before it sends a request
 3. `need` finds the cluster of the snapshot, if the body has one. `volumeOwners` finds the clusters of the volumes.
 4. `place` gives the clusters that can take the object, in sequence. [../clusters.md](../clusters.md) gives the rules.
 5. `tryEach` sends the request to the first cluster. If that cluster does not connect in the wait, or answers `gpu_unavailable`, it tries the next one.
+   For a request with `isolation`, it also tries the next one after `not_permitted` or `unsupported` (`levelRefused`).
 6. When a daemon answers 201, `put` records the new object in the file. Then the router sends the answer to the client.
 
 If the client closed its connection before step 6, `unheard` kills the new sandbox. No client knows its id. A daemon does the same for a direct client.
@@ -216,6 +217,9 @@ A fork and a snapshot go to the cluster of the sandbox (`onSandbox`). The router
 
 A daemon changes the size of a pool that exists for the same start and shape, and makes no second pool. Thus `createPool` asks each cluster for its pools first.
 `poolFirst` puts first the cluster that has a pool with each field of the shape that the request gives. A field that the request does not give is the default of the daemon. The control service does not know that default, so all values agree with it.
+
+The isolation is the exception. A request for a trusted pool agrees only with a trusted pool.
+A request without `isolation` agrees with each pool that is not trusted.
 
 ### A request for an object that exists
 

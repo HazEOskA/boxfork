@@ -571,6 +571,13 @@ func (s *Server) tryEach(ctx context.Context, order []string, path string, body 
 
 func gpuBusy(a answer) bool { return a.status == http.StatusConflict && a.code() == "gpu_unavailable" }
 
+// levelRefused reads, for a request that names an isolation, an answer
+// that refuses it: the cluster does not permit trusted sandboxes, or has
+// no such level. A cluster after it can have it.
+func levelRefused(asked bool, code string) bool {
+	return asked && (code == "not_permitted" || code == "unsupported")
+}
+
 func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 	fields, err := readBody(w, r)
 	if err != nil {
@@ -604,7 +611,10 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := json.Marshal(fields)
-	cluster, a, err := s.tryEach(r.Context(), order, "/v1/sandboxes", body, gpuBusy)
+	isolation := stringField(fields, "isolation") != ""
+	cluster, a, err := s.tryEach(r.Context(), order, "/v1/sandboxes", body, func(a answer) bool {
+		return gpuBusy(a) || levelRefused(isolation, a.code())
+	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -776,7 +786,8 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	order = poolFirst(order, body, pools)
-	cluster, a, err := s.tryEach(r.Context(), order, "/v1/pools", body, func(answer) bool { return false })
+	isolation := stringField(fields, "isolation") != ""
+	cluster, a, err := s.tryEach(r.Context(), order, "/v1/pools", body, func(a answer) bool { return levelRefused(isolation, a.code()) })
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -797,16 +808,29 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 // a pool with any value of it matches.
 func poolFirst(order []string, body []byte, pools []item) []string {
 	var want struct {
-		Image    string  `json:"image"`
-		Snapshot string  `json:"snapshot"`
-		CPUs     float64 `json:"cpus"`
-		MemoryMB int     `json:"memory_mb"`
-		Network  *bool   `json:"network"`
+		Image     string  `json:"image"`
+		Snapshot  string  `json:"snapshot"`
+		Isolation string  `json:"isolation"`
+		CPUs      float64 `json:"cpus"`
+		MemoryMB  int     `json:"memory_mb"`
+		Network   *bool   `json:"network"`
 	}
 	json.Unmarshal(body, &want)
+	// A pool keeps sandboxes of one isolation. Left out, the isolation is
+	// the daemon's own, which any pool but a trusted one has; a daemon of a
+	// build before levels says none, and has no trusted pool.
+	level := func(p sandbox.Pool) bool {
+		switch {
+		case want.Isolation == sandbox.IsolationTrusted, p.Isolation == sandbox.IsolationTrusted:
+			return p.Isolation == want.Isolation
+		case want.Isolation == "", p.Isolation == "":
+			return true
+		}
+		return p.Isolation == want.Isolation
+	}
 	same := func(p sandbox.Pool) bool {
 		start := p.Snapshot == want.Snapshot && (want.Snapshot != "" || want.Image == "" || p.Image == want.Image)
-		return start && (want.CPUs == 0 || p.CPUs == want.CPUs) && (want.MemoryMB == 0 || p.MemoryMB == want.MemoryMB) &&
+		return start && level(p) && (want.CPUs == 0 || p.CPUs == want.CPUs) && (want.MemoryMB == 0 || p.MemoryMB == want.MemoryMB) &&
 			p.Network == (want.Network == nil || *want.Network)
 	}
 	for _, c := range order {
