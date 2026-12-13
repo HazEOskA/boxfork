@@ -81,6 +81,7 @@ make build VERSION=0.1.0
 | `make testserver` | Compiles `bin/boxfork-testserver`: the real HTTP API on the test engine. |
 | `make test-python` | Runs `testserver`, then the tests of the Python SDK with `python3 -W error -m unittest`. |
 | `make test-typescript` | Runs `testserver`, then `bun run typecheck` and `bun test` in `sdk/typescript`. |
+| `make test-typescript-linux` | Runs the same tests on Linux, in a container of Docker. Run it before you push a change to a port bridge. See [testing.md](testing.md#the-port-bridge-on-linux). |
 | `make test-install` | Runs [scripts/install_test.sh](../scripts/install_test.sh) and [scripts/install_client_test.sh](../scripts/install_client_test.sh) with `sh`, and also with `dash` if `dash` is installed. |
 | `make docs-check` | Runs [scripts/ste_check.py](../scripts/ste_check.py) on each Markdown file that git knows, but not on `sdk/typescript/`. |
 | `make clean` | Removes `bin/`, `dist/` and the helper files in `internal/guestbin/bin/`. |
