@@ -248,10 +248,9 @@ class FakeDaemon {
           return;
         }
         const text = JSON.stringify(out[1]);
-        // Each request comes on a connection of its own. Bun's fetch sends a
-        // request again when a connection it kept closes with no answer, and
-        // a test of no answer must see the one request that the SDK sent.
-        res.writeHead(out[0], { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text), Connection: "close" });
+        // The connection stays open for the next request, as the daemon keeps
+        // it. A request with no answer must still come one time: see once.test.ts.
+        res.writeHead(out[0], { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) });
         res.end(text);
       });
     });
