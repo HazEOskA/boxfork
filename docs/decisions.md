@@ -971,6 +971,14 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   The daemon reads it and drops it until the client closes its own side or 10 seconds pass, as a terminal session does (decision 24).
   A close while input is unread is a reset on the other side.
   That reset drops the last of an answer that the client did not read yet.
+- **The close of a client waits for the end of the bridge** ([#176](https://github.com/mvplab-ai/boxfork/issues/176)).
+  `close()` of an SDK ends the input after the last byte, and reads and drops what the port sends.
+  It waits a maximum of 2 seconds for the end of the bridge.
+  A cut while the close waits is an error, and so is a program that does not close its side in time.
+  Nothing then says that the bytes arrived.
+
+  The other way loses bytes on Linux. A close with unread input is a reset there, and a reset drops the bytes that the system did not send yet.
+  The daemon then reads a client that went away, and the program reads an ordinary end of a short input.
 - **The end of an input goes under TLS, and the async client of Python has none.**
   A client of HTTPS shuts the write side of the socket under TLS down and reads on.
   TLS has no half-close of its own in the standard library of Python or of Go.

@@ -74,6 +74,16 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   This occurred when the daemon closed the kept connection of the request before the answer ([#168](https://github.com/mvplab-ai/boxfork/issues/168)).
   Now the SDK sends each such request one time, under Bun and under Node. A `GET` keeps the kept connection.
   If the connection closes before the answer, `DaemonUnreachable` says that the daemon can have done the request.
+- On Linux, `close()` of a port bridge lost bytes that `sendAll` or `sendall` had taken, with no error ([#176](https://github.com/mvplab-ai/boxfork/issues/176)).
+  This was so in the TypeScript SDK and in both clients of the Python SDK.
+  A close with an answer of the port unread is a reset on Linux. The reset dropped the bytes that the system did not send yet.
+  A kill of the sandbox right after `close()` cut the bytes that were still on their way. The program in the sandbox read an ordinary end of a short input.
+
+  Now `close()` ends the input, reads and drops the answer, and waits a maximum of 2 seconds for the program to close its side.
+  It throws `BridgeCut` for a cut, and the new `CloseNotConfirmed` for a program that does not close its side in that time.
+  The async Python client over HTTPS also raises `CloseNotConfirmed` when the program sends while `close()` waits.
+  Under Bun over HTTPS, `close()` cannot know that the bytes arrived, so it throws `CloseNotConfirmed` unless the program closed its side first.
+  At the end of a Python `with` block that raised, the error of the block goes out, and no error of the close hides it.
 
 ### Security
 

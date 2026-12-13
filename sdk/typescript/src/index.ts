@@ -9,7 +9,7 @@
  *     await sbx.kill();
  */
 export {
-  BoxforkError, APIError, BridgeCut, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized,
+  BoxforkError, APIError, BridgeCut, CloseNotConfirmed, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized,
 } from "./errors.js";
 export type { ConnectionOptions } from "./http.js";
 export { PortForward, PortStream } from "./ports.js";

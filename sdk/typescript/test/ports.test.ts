@@ -2,7 +2,7 @@
 // test server. The cases are those of TestPorts of the Python SDK.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
-import { APIError, BoxforkError, BridgeCut, NotFound, PortStream, Sandbox } from "../src/index.ts";
+import { APIError, BoxforkError, BridgeCut, CloseNotConfirmed, NotFound, PortStream, Sandbox } from "../src/index.ts";
 import {
   aPartThenAReset, aPartThenSilence, answerThenEndItsSide, Client, countsWhatItGot, echo, page, PART, type Program, program,
   readAllThenAnswer, type Serve, silent,
@@ -231,6 +231,27 @@ describe("openPort", () => {
     await stream.close();
     await until(() => got.length > 0, "the count of the program");
     expect(got).toEqual([size]);
+  });
+
+  test("a close that cannot know that the program has the bytes says so", async () => {
+    // The program holds its side open after the end of its input, so nothing
+    // says that the byte reached it.
+    const held = inTheSandbox(aPartThenSilence);
+    const sbx = await Sandbox.create();
+    const stream = await sbx.openPort(held.port);
+    await stream.sendAll("x");
+    await rejects(stream.close(), CloseNotConfirmed);
+  });
+
+  test("a bridge cut while close waits is BridgeCut", async () => {
+    const held = inTheSandbox(aPartThenSilence);
+    const sbx = await Sandbox.create();
+    const stream = await sbx.openPort(held.port);
+    await stream.sendAll("x");
+    const closing = rejects(stream.close(), BridgeCut);
+    await sbx.kill();
+    const cut = await closing;
+    expect(cut.message).toContain("bytes that sendAll took can be lost");
   });
 
   test("a bridge that the sandbox ended is an error and not an end", async () => {

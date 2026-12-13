@@ -152,6 +152,26 @@ The two Python clients have one set of tests:
 
 The TypeScript SDK tests use the same test server.
 
+### The port bridge on Linux
+
+Linux and macOS end a socket in different ways.
+On Linux, a close of a socket with unread input is a reset.
+And the system of a client can hold 4 MiB after a send comes back.
+So a test of a port bridge can pass on macOS and fail on Linux. Issue [#176](https://github.com/mvplab-ai/boxfork/issues/176) was such a defect.
+
+Before you push a change to a port bridge of the TypeScript SDK, run its tests on Linux with one command:
+
+```sh
+make test-typescript-linux
+```
+
+It needs Docker and Go.
+It compiles the test server for Linux, and it runs the TypeScript tests in a container of `node:22` with Bun 1.3.11, as CI does.
+The tests run on a copy in the container, so the files of your computer stay as they are.
+On a Mac with Apple silicon the container is `linux/arm64`, and CI runs `linux/amd64`.
+
+The tests of the Python SDK hold the same rules for its bridge, and CI runs them on Linux.
+
 ### The provider of OpenEnv
 
 [integrations/openenv](../integrations/openenv) is a package of its own, `boxfork-openenv`.
