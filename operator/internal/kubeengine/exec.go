@@ -30,6 +30,9 @@ import (
 // returns when the process has ended or ctx has.
 type Execer interface {
 	Stream(ctx context.Context, namespace, pod, container string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
+	// Session is the same for the process of a session, with a terminal or
+	// without one, over a WebSocket only (session.go).
+	Session(ctx context.Context, namespace, pod, container string, argv []string, s SessionIO) error
 }
 
 // RemoteExec is the exec API of Kubernetes: over a WebSocket, and over SPDY
@@ -142,36 +145,54 @@ func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.P
 	return nil
 }
 
+// runningPod gives a Sandbox that runs and the pod it runs in, once the
+// Sandbox is on one node.
+func (e *Engine) runningPod(ctx context.Context, id string) (*v1alpha1.Sandbox, *corev1.Pod, error) {
+	sb, err := e.placed(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sb.Status.Phase != v1alpha1.PhaseRunning {
+		return nil, nil, fmt.Errorf("the sandbox's pod is not running (%s): %s", sb.Status.Phase, sb.Status.Message)
+	}
+	// The pod the operator made for it has the name of the Sandbox, with the
+	// number of its moves, and the Sandbox controls it. The status names the
+	// pod too, but others can write it.
+	var p corev1.Pod
+	if err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &p); err != nil {
+		return nil, nil, fmt.Errorf("the sandbox's pod: %w", err)
+	}
+	if !metav1.IsControlledBy(&p, sb) {
+		return nil, nil, fmt.Errorf("the pod %s is not the sandbox's: the Sandbox does not control it", p.Name)
+	}
+	return sb, &p, nil
+}
+
+// watchMove looks at the Sandbox of a stream each Poll until ctx ends, and
+// calls cut once a move holds the pod: see leaves.
+func (e *Engine) watchMove(ctx context.Context, sb *v1alpha1.Sandbox, p *corev1.Pod, cut func(error)) {
+	tick := time.NewTicker(e.cfg.Poll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if err := e.leaves(ctx, sb, p); err != nil {
+			if ctx.Err() != nil {
+				// The stream ended meanwhile, and the read with it.
+				return
+			}
+			cut(err)
+			return
+		}
+	}
+}
+
 type closer func() error
 
 func (c closer) Close() error { return c() }
-
-// noSessions says why a sandbox on Kubernetes holds no session: neither an
-// interactive terminal nor a connection to a port of the sandbox.
-//
-// The exec API of Kubernetes can give a process a terminal, but it has no
-// call that changes the size of one and none that keeps the exit status
-// after the stream ends. A session of either kind would also have to follow
-// the sandbox when the operator moves it to another node. Issue #13 covers
-// the work.
-const noSessions = "a connection that lasts into a sandbox is not available on Kubernetes yet, so a sandbox there has no interactive terminal and no bridge to a port of it; run commands with exec instead"
-
-// NoSessions says that this engine holds no session. The manager asks
-// before it touches the sandbox, so a suspended sandbox is not woken only
-// to be refused.
-func (e *Engine) NoSessions() string { return noSessions }
-
-// ExecTTY answers the same thing, for a caller that did not ask first.
-func (e *Engine) ExecTTY(context.Context, string, engine.ExecSpec, uint16, uint16) (*engine.ExecStream, error) {
-	return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, noSessions)
-}
-
-// ExecPipes is the same: a session without a terminal needs the exit status
-// after its stream ends, and it must follow the sandbox from node to node,
-// neither of which this engine does yet.
-func (e *Engine) ExecPipes(context.Context, string, engine.ExecSpec) (*engine.ExecStream, error) {
-	return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, noSessions)
-}
 
 // Exec starts a process in the sandbox's container. The exec API of
 // Kubernetes has no user, environment or working directory of its own: the
@@ -185,22 +206,9 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	if spec.User != "" && spec.User != "0" && spec.User != "root" {
 		return nil, unsupported("an exec as user " + spec.User)
 	}
-	sb, err := e.placed(ctx, id)
+	sb, p, err := e.runningPod(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if sb.Status.Phase != v1alpha1.PhaseRunning {
-		return nil, fmt.Errorf("the sandbox's pod is not running (%s): %s", sb.Status.Phase, sb.Status.Message)
-	}
-	// The pod the operator made for it has the name of the Sandbox, with the
-	// number of its moves, and the Sandbox controls it. The status names the
-	// pod too, but others can write it.
-	var p corev1.Pod
-	if err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &p); err != nil {
-		return nil, fmt.Errorf("the sandbox's pod: %w", err)
-	}
-	if !metav1.IsControlledBy(&p, sb) {
-		return nil, fmt.Errorf("the pod %s is not the sandbox's: the Sandbox does not control it", p.Name)
 	}
 	pod := p.Name
 
@@ -211,27 +219,10 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	// when the stream is closed.
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var cut atomic.Pointer[error]
-	go func() {
-		// A move that holds the pod cuts the stream: see leaves.
-		tick := time.NewTicker(e.cfg.Poll)
-		defer tick.Stop()
-		for {
-			select {
-			case <-sctx.Done():
-				return
-			case <-tick.C:
-			}
-			if err := e.leaves(sctx, sb, &p); err != nil {
-				if sctx.Err() != nil {
-					// The stream ended meanwhile, and the read with it.
-					return
-				}
-				cut.Store(&err)
-				cancel()
-				return
-			}
-		}
-	}()
+	go e.watchMove(sctx, sb, p, func(err error) {
+		cut.Store(&err)
+		cancel()
+	})
 	go func() {
 		err := e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
 		var exited utilexec.ExitError

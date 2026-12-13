@@ -25,10 +25,13 @@ func TestTheAPIOnKubernetesRefusesAReset(t *testing.T) {
 	}
 }
 
-// A sandbox on Kubernetes has no interactive terminal. The engine says so,
-// in words for the client, with an error the API answers as "unsupported".
-func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {
+// A sandbox on a version of Kubernetes before 1.30 has no interactive
+// terminal: its API server does not take the exec over a WebSocket. The
+// engine says so, in words for the client, with an error the API answers as
+// "unsupported". A cluster of 1.30 or later holds sessions (session.go).
+func TestAnInteractiveTerminalOnAnOlderKubernetesIsRefused(t *testing.T) {
 	b := newBed(t, nil)
+	b.e.cfg.ServerVersion = "v1.29.9"
 	// The manager asks this first, before it touches the sandbox.
 	var no engine.NoSessions = b.e
 	if why := no.NoSessions(); why == "" {
@@ -38,7 +41,7 @@ func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {
 	if !errors.Is(err, engine.ErrUnsupported) {
 		t.Fatalf("ExecTTY gave %v, want an error that wraps ErrUnsupported", err)
 	}
-	for _, want := range []string{"terminal", "Kubernetes", "exec"} {
+	for _, want := range []string{"terminal", "Kubernetes", "exec", "1.30", "v1.29.9"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the reason %q does not hold %q", err, want)
 		}

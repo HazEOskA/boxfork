@@ -77,6 +77,11 @@ func (f execFunc) Stream(ctx context.Context, namespace, pod, container string, 
 	return f(ctx, pod, argv, stdin, stdout, stderr)
 }
 
+// Session is for the tests of session.go, which use theHelper.
+func (f execFunc) Session(context.Context, string, string, string, []string, SessionIO) error {
+	return errors.New("this test runs no session")
+}
+
 type bed struct {
 	t    *testing.T
 	c    client.WithWatch
