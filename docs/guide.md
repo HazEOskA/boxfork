@@ -346,7 +346,7 @@ What to know about a port:
 - The bridge reaches a port of the sandbox. It reaches nothing that the sandbox itself can reach.
 - A port that nothing listens on is an error that says so. Start the program first, and open the connection again.
 - One sandbox takes many connections at the same time: one for each client that needs the port.
-  The default limit is 128 connections and terminal sessions for one sandbox (`--max-sessions`).
+  The default limit is 128 connections and terminal sessions for one sandbox (`--max-sessions`), and 32 on Kubernetes.
 - A connection keeps the sandbox from a suspension while it is open, and it wakes a suspended sandbox.
   The timeout of the sandbox still ends it.
 

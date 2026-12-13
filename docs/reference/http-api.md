@@ -729,6 +729,7 @@ One frame is three parts, one after the other:
 | 2 | Exit | From the daemon | Four bytes: the exit code of the program, with the biggest byte first. This is the last frame. |
 | 3 | Error output | From the daemon | What the program wrote to its error output. Only in a session without a terminal. |
 | 4 | End of input | To the daemon | Empty. It says that nothing more comes. In both kinds of session. |
+| 5 | Cut | From the daemon | Text for a person: why the session ended without the exit code of its program. This is the last frame, and the end of the stream follows it. |
 
 Rules for the frames:
 
@@ -785,7 +786,9 @@ A connection that is closed while input on it is unread is a reset of the connec
 A reset drops what the client did not read yet, which is the end of the output and the exit frame.
 
 A session can also end with no exit frame. The client then does not know how the program ended.
-This happens in four cases:
+The daemon sends a cut frame with the reason in its place, and then it closes the connection.
+A client of an earlier build ignores that frame and reads the end of the stream.
+This happens in these cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
   The program went with the container of the sandbox.
@@ -797,6 +800,12 @@ This happens in four cases:
   The daemon does not know how the program ended, and it sends the hangup for that session.
   An engine that closes its connection when the program ends is not this case.
   The daemon then asks for the exit status and sends the exit frame.
+- On Kubernetes, the bytes of the session waited for 45 seconds.
+- On Kubernetes, the helper in the sandbox sent a frame that a helper does not send.
+  The reason in the cut frame says which.
+
+The output, the error output, the exit code and the end of a session come from the program and the helper in the sandbox.
+They are as trusted as the code in the sandbox. A program in the sandbox can give any exit code and any output.
 
 In each case the daemon asks the engine for no exit status, or it does not take one.
 A status that the engine answers with is the status of the kill or of the hangup, and not the status that the program chose.
@@ -867,7 +876,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
-| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open, 128 by default. Close one. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
+| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 503 | `daemon_stopping` | The daemon stops. It ends the sessions that it has, so it opens no new one. The sandboxes keep running. |
 
@@ -1025,7 +1034,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
 | 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. On Kubernetes, also a helper before the session command. Create the sandbox again, or make it again from a snapshot of it. |
-| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open, 128 by default. Close one. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
+| 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 500 | `internal` | The sandbox did not say whether the port is open. The message gives what went wrong: no answer in 30 seconds, an answer longer than 4 KiB with no end of a line, an answer that is neither `OK` nor `ERR`, or a helper that could not run at all. |
 | 502 | `port_closed` | Nothing in the sandbox listens on that port. The message gives what the sandbox said. Start the program that serves the port, and then open the bridge again. |
 | 501 | `unsupported` | This engine holds no connection that lasts into a sandbox. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |

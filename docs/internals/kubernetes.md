@@ -348,6 +348,65 @@ The helper sees the end of its input when the exec ends, and it then closes the 
 An exec of a container that the limit of processes ended can stay open for minutes.
 `watchMove` reads the Sandbox object each `Poll`. It cuts a session or a command 5 seconds (`GoneGrace`) after the object is gone, or after its phase is no longer `Running`.
 
+#### A session whose engine is gone
+
+Only the engine reads what the helper of a session writes.
+Without the engine, the helper and its program hold tasks of the pod and do nothing useful.
+The helper in [internal/guest/session.go](../../internal/guest/session.go) thus ends by three rules:
+
+1. **The end of its input without `FrameExitRead`.** The exec ended under the helper: the API service was killed, or client-go closed its connection.
+   The helper sends `SIGHUP` to the process group of the program and to each process with the mark.
+   It sends `SIGKILL` 2.5 seconds later. It ends with the code 129 after 3.75 seconds, thus within 5 seconds in all.
+   This holds also while output waits for the engine, and while a write to the input of the program waits.
+2. **No frame for four beats.** The engine sends `FrameBeat` each 15 seconds, and the spec gives that period in `beat_ms`.
+   The constant is `DefaultSessionBeat`, and the setting `SessionBeat` of the engine. A helper that waits for a frame and gets none for four periods, 60 seconds, ends as in rule 1.
+   The time for which the helper waits for the program to take its input does not count.
+   Thus an idle session stays open for as long as the engine beats.
+3. **The mark in the helper.** After the handshake, the helper runs itself again with `execve`, with the variables of the session. `BOXFORK_SESSION` is one of them.
+   The mark is then in `/proc/<pid>/environ` of the helper, as it is in that of the program.
+   A variable that a process sets after its start is not in that file.
+   Thus the hangup of the API service ends the helper together with its program.
+
+The API service keeps the marks of its open sessions in its state file, as a daemon does.
+
+An API service that starts after a kill sends a hangup to each mark that the one before it left, once the sandbox runs.
+A session that ends takes its mark out of the state at once. A job that such a session left in the background thus stays.
+
+#### What the helper sends
+
+A program in the sandbox can write to the output of its helper, for example through `/proc/<pid>/fd/1`, and so write the header of a frame.
+The engine takes no frame larger than `guest.MaxSessionFrame`, 32 KiB, the size in which the helper writes.
+A larger header is a cut at once. A frame that stays unfinished for 45 seconds is a cut too, as for bytes that wait.
+Without the bound, the engine read the length that a header gave, and kept that much memory for each session.
+
+On kind, 100 sessions at once, 25 in each of 4 sandboxes, each wrote the header of a frame of 4 MiB.
+The bound cut each of them within 3 seconds. The memory of the API service went from 64 MiB to a maximum of 103 MiB.
+Without the bound, each of these sessions asked for 4 MiB.
+
+#### The cost of a session
+
+A session is two processes in the pod: the helper, `guest session`, and its program. For a bridge the program is `guest bridge`.
+Under gVisor each process is a number of tasks of the node: the threads of the sandbox's kernel that run it.
+
+These are measurements on kind with Kubernetes 1.37 under gVisor.
+A sandbox of `python:3.12-slim` with an HTTP server had 49 tasks in the scope of its pod.
+One bridge added 2 tasks. 32 bridges at the same time added 189, about 6 for each bridge.
+gVisor does not give its tasks back when a bridge closes. Thus the count is the highest number of tasks that the sandbox had at one time.
+
+A sandbox ended at 43 bridges there. With 32 bridges, the sandbox had 238 of its 307 tasks and still ran a command (check 14 of `ports.sh`).
+
+The limit that a pod meets is the lowest of these three. Read them on the node of the pod:
+
+- `podPidsLimit` in the configuration of the kubelet, for example in `/var/lib/kubelet/config.yaml`. It sets `pids.max` of the cgroup of the pod.
+- `pids.max` of the cgroup of the container. With the cgroup driver `systemd`, that cgroup is a scope of systemd.
+  By default, systemd gives each scope 15 % of the limit of the node (`DefaultTasksMax`).
+- `pids.max` of the node itself. A kind node on Podman has 2048, and so each container scope in it has 307.
+
+Read `pids.max` and `pids.current` in the folder of the cgroup of the container, for example `/sys/fs/cgroup/kubelet.slice/kubelet-kubepods.slice/.../cri-containerd-<container id>.scope/`.
+Then give `api.maxSessions` a value that leaves room for the programs of the sandbox.
+That is the limit, less the tasks of the sandbox's own work, divided by the tasks of a session.
+A sandbox at its limit of tasks ends on Kubernetes, with its files.
+
 ## The API service
 
 `boxfork-operator api` is the daemon of [manager.md](manager.md) with a different engine.
@@ -1249,7 +1308,8 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - A program that takes none of its input for 45 seconds gets its session cut too. That occurs only while the client has more to send than the buffers hold.
 - Each byte of a session goes through the API server and the kubelet. Nobody measured the load of many sessions on the API server.
 - A sandbox whose pod has a helper of an earlier build has no session. Make the sandbox again.
-- One sandbox has a maximum of 128 sessions and bridges at once (`--max-sessions`). Each session is two processes of the helper in the pod, which count against `podPidsLimit`.
+- One sandbox has a maximum of 32 sessions and bridges at once by default (the value `api.maxSessions`, the flag `--max-sessions`). See "The cost of a session".
+  The API service does not read the real limit of tasks of a pod. A value that is too large for the node can thus end a sandbox.
 - The list of the admission policy holds a maximum of 20,000 names and 1 MiB of names. A sandbox whose pod the list left out gets 429 with the code `limit_reached` for each exec.
 - While the operator does not run, a new sandbox gets no exec, and the name of a pod that is gone stays on the list.
 - A `helm upgrade` does not change the CRDs. Apply `operator/chart/crds/` before an upgrade to this release, or the policy refuses each exec.

@@ -470,6 +470,10 @@ That is the one end which means that the answer is whole.
 A bridge that did not end on its own throws `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
 
+On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
+The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
+The bytes and the end of the stream come from the program in the sandbox. They are as trusted as the code in the sandbox.
+
 `sendAll` after `endInput()` throws `BoxforkError`: the write side is gone, and the bytes reach nothing.
 
 A port that nothing listens on throws `APIError` with the code `port_closed`.

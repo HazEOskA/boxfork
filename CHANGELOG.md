@@ -28,7 +28,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   Its tool kit refuses a negative `gpu` at the start.
 - [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
 - A limit of terminal sessions and port bridges for one sandbox: `--max-sessions` of the daemon and of the API service, and `api.maxSessions` of the chart.
-  The default is the limit of processes of a sandbox divided by 32, thus 128. The next session gets 429 with the code `limit_reached`.
+  The default is the limit of processes of a sandbox divided by 32, thus 128. The chart gives 32 on Kubernetes, where one sandbox ended at 43 bridges on kind.
+  The next session gets 429 with the code `limit_reached` and `Retry-After: 5`. A session keeps its place until its processes in the sandbox are gone.
+
   Before, many bridges to one sandbox took its processes, and then no command started in it. On Kubernetes such a sandbox ended.
 - A port bridge and a terminal session on Kubernetes 1.30 and later ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
   `boxfork port-forward`, `boxfork shell`, and `forward` and `open_port` of the Python SDK now work against the API service of a cluster.
@@ -65,6 +67,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The policy reads the new custom resource `SandboxPodSet`. Before `helm upgrade`, run `kubectl apply --server-side -f operator/chart/crds/`.
   The list holds a maximum of 20,000 pods. A sandbox whose pod the full list leaves out gets 429 with the code `limit_reached` for each exec.
 - The helper reads the mark of a hangup from its input, so the audit log of the API server of Kubernetes does not keep it.
+- The API service takes no frame of the helper of a session larger than 32 KiB.
+  Before, a program in a sandbox wrote the header of a large frame to the output of its helper. The API service then kept that much memory for the session.
+  A larger header now cuts the session at once, and so does a frame that stays unfinished for 45 seconds.
 - A sandbox keeps its isolation ([#169](https://github.com/mvplab-ai/boxfork/issues/169)). Before, a daemon that started again with `--isolation container` reset or woke a sandbox under gVisor in a plain container.
   That sandbox still reported `gvisor`. Now the daemon gives a sandbox no container of another isolation, in the two directions.
   A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
@@ -106,6 +111,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- On Kubernetes, the helper of a session and its program stayed in the pod after some ends of the session.
+  Two of them are a kill of the API service, and a client that was killed while output waited.
+  They held tasks of the sandbox for as long as it ran. Now the helper ends the processes of its session and then itself within 5 seconds after its exec ends.
+  It does the same when the API service sends it no beat for 60 seconds. The hangup of a session now reaches the helper too.
+- A daemon or an API service that was killed left the programs of its open sessions running. The next start now sends their hangups.
+  A session that ended on its own is not in that list, so the jobs that it left in the background stay.
+- A terminal session that ends without the exit status of its program says why.
+  The reason can be a kill or a reset of the sandbox, or a stop of the daemon. On Kubernetes it can be a pause of 45 seconds of the client.
+  The daemon sends the reason in a new last frame, and `boxfork shell` prints it. The text of `BridgeCut` and of the CLI for a cut bridge names the pause of 45 seconds too.
+- On Kubernetes, a proxy in front of the API server can refuse the WebSocket of a session. That gave an error of its own, and not 501 `unsupported`.
+  A command did not fall back to SPDY where the WebSocket was refused. The engine read the errors of client-go with a type of another package.
 - On Kubernetes, each sandbox left a goroutine of client-go in the API service, with a connection to the API server.
   Its connection for commands closes after a minute without a command, and the end of its input then timed out.
   The goroutine logged `Websocket Ping failed` each 5 seconds until the API service stopped. Now such an exec is cut without the end of its input.

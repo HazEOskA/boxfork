@@ -1068,8 +1068,22 @@ What that means:
   Through `kubectl port-forward` a reset reaches the client as an ordinary end.
   Use a path that passes a reset, such as a NodePort or a load balancer.
 - **A session cannot fill its sandbox with processes.** Each session and bridge is a process of the helper in the sandbox, two on Kubernetes.
-  One sandbox has a maximum of 128 open at once (`--max-sessions`), and the next one gets 429 with the code `limit_reached`.
+  One sandbox has a maximum of 128 open at once on a daemon and 32 on Kubernetes (`--max-sessions`, the value `api.maxSessions` of the chart).
+  The next one gets 429 with the code `limit_reached`.
   A sandbox at its limit of processes cannot start a command, and on Kubernetes such a sandbox ended.
+  A session keeps its place until its processes in the sandbox are gone, so a client cannot open and close sessions faster than they end.
+- **The helper of a session does not outlive the API service.** The exec of a session can end without the last frame of the engine.
+  The helper then ends the processes of its session and then itself, within 5 seconds.
+  The engine sends a beat each 15 seconds, and a helper that gets no frame for 60 seconds while it waits does the same.
+  Thus an API service that was killed, or a stream that was lost, leaves no process of a session in the pod.
+  The API service keeps the marks of its open sessions in its state file, and after a restart it sends their hangups.
+- **What comes from the sandbox is as trusted as the code in it.** The output, the exit status and the end of each session and command come from the helper and the program in the sandbox.
+  A program in the sandbox can write to the output of the helper, and so it can give any output and any exit status.
+  The engine takes no frame of the helper larger than 32 KiB, the size in which a helper writes. A larger one is a cut at once, and so is a frame that stays unfinished for 45 seconds.
+  Thus a sandbox cannot make the API service keep more than 32 KiB for a frame of one session.
+- **The mark of a session is in the sandbox.** The helper and the program of a session carry the variable `BOXFORK_SESSION`, which the hangup looks for.
+  A program in the sandbox can read the marks of the other sessions of its sandbox in `/proc`.
+  That gives it nothing: it can already end each process of its own sandbox, and a mark reaches no other sandbox.
 
 ### What a person who controls the API service can do on Kubernetes
 

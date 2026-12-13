@@ -289,7 +289,7 @@ Most limits come from a flag of `boxfork serve`, and the daemon does not start a
 | Message | HTTP status and code | Limit | Action |
 |---|---|---|---|
 | `this host is at its limit of <n> sandboxes` | 429 `limit_reached` | `--max-sandboxes` | Kill the sandboxes that you do not need, or increase the limit. |
-| `the sandbox has <n> terminal sessions and port bridges open` | 429 `limit_reached` | `--max-sessions` | Close a session or a connection of a forward. Each is a process in the sandbox, so raise `--max-sessions` only with `--pids-limit`. |
+| `the sandbox has <n> terminal sessions and port bridges open` | 429 `limit_reached`, with `Retry-After: 5` | `--max-sessions`; on Kubernetes the value `api.maxSessions` of the chart, 32 by default | Close a session or a connection of a forward. A session that just closed gives its place back within a few seconds, when its processes in the sandbox are gone. Each is a process in the sandbox, so raise `--max-sessions` only with `--pids-limit`. On Kubernetes, size it against the limit of tasks of a pod: see [internals/kubernetes.md](internals/kubernetes.md#the-cost-of-a-session). |
 | `the list of the pods that the API service may run a process in is full` | 429 `limit_reached` | The list of the exec policy on Kubernetes: 20,000 pods | Remove sandboxes of the release. See [internals/kubernetes.md](internals/kubernetes.md#the-admission-policy-of-the-exec). |
 | `this host does not allow sandboxes without a timeout; the most is <duration>` | 400 `invalid_request` | `--max-timeout` | Give a timeout, for example `--timeout 30m`. |
 | `timeout <duration> is over this host's limit of <duration>` | 400 `invalid_request` | `--max-timeout` | Give a shorter timeout. |

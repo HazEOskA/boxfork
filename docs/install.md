@@ -933,6 +933,8 @@ Nothing ran on a cloud cluster or on a node with a GPU.
 - A cut of a port bridge through `kubectl port-forward`. The reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
   Reach the API service through a NodePort, a load balancer or an ingress that passes an upgrade.
 - A client of a terminal session or a port bridge that reads nothing for 45 seconds, while output waits for it. The API service cuts the session.
+- More than 32 terminal sessions and port bridges of one sandbox at once, by default. Each takes tasks from the limit of tasks of the pod on its node, and a sandbox at that limit ends.
+  Set `api.maxSessions` after you read that limit: see [internals/kubernetes.md](internals/kubernetes.md#the-cost-of-a-session).
 - More than 20,000 sandboxes of one release with an exec. The list of the exec policy holds no more, and a sandbox that it leaves out gets the error `limit_reached`.
   While the operator does not run, a new sandbox gets no exec: the policy refuses it after 10 seconds.
 

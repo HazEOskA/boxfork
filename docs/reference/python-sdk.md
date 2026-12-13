@@ -560,6 +560,10 @@ The async client raises over HTTPS; see [Ports in the async client](#ports-in-th
 That is the one end which means that the answer is whole.
 A bridge that did not end on its own raises `BridgeCut` instead.
 The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
+
+On Kubernetes, one more cause is a client that took no bytes for 45 seconds while the port had more to send.
+The API service then cuts the bridge. A reset carries no reason, so the text of `BridgeCut` names each of these causes.
+The bytes and the end of the stream come from the program in the sandbox. They are as trusted as the code in the sandbox.
 A client that reads an answer to the end of a stream must read the two ends apart.
 
 One end is outside this rule: a daemon that `SIGKILL` or a crash of its machine ends.

@@ -1560,6 +1560,17 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
   These are output that the client does not take, or input that the program does not take.
   The constant is `DefaultSessionStall`, and the setting `SessionStall` of the engine.
 - A sandbox that is removed, or that ended on its own, cuts each of its sessions after 5 seconds. An exec that ended before is not cut.
+- The helper of a session never outlives its engine:
+  - The end of its input without `FrameExitRead` ends each process of the session, and then the helper, within 5 seconds.
+  - The engine sends `FrameBeat` each 15 seconds. A helper that waits for a frame and gets none for 60 seconds ends in the same way.
+  - The helper runs itself again after the handshake, with the variables of the session. Thus the mark of the session is in its environment, and the hangup ends it.
+
+  The API service keeps the marks of its open sessions in its state file. After a kill, the next API service sends their hangups.
+- The engine takes no frame of the helper larger than 32 KiB, `guest.MaxSessionFrame`. A larger header is a cut at once, and a frame that stays unfinished for 45 seconds is a cut.
+- One sandbox has a maximum of 32 sessions at once by default on Kubernetes, the value `api.maxSessions` of the chart. A daemon keeps 128.
+  A session keeps its place until its processes are gone. The refusal at the limit has `Retry-After: 5`.
+- A terminal session that ends without the exit status of its program gets a last frame, `ShellCut`, with the reason in words.
+  A bridge is cut with a reset, which carries nothing. So the text of the error of a cut names each cause, also the 45 seconds of a client that took nothing.
 - A pod with a helper of an earlier build gets 409 with the code `helper_too_old`, and the message says to make the sandbox again.
 - An API server before Kubernetes 1.30 gets 501 with the code `unsupported` before the manager touches the sandbox.
   An API server or a proxy that refuses the WebSocket gets the same answer at the first session.
@@ -1616,6 +1627,19 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
   The operator makes the pods, so it knows which pods are sandboxes, and the API service cannot write the list.
 - **A wait for the policy.** The policy sees the list some time after the operator writes it.
   Thus an exec that the policy refuses runs again, for a maximum of 10 seconds.
+- **The helper ends without its engine.** Only the engine reads what the helper writes.
+  A review found helpers and their programs in the pod after a kill of the API service. Clients that were killed with output pending left them too.
+  They held tasks of the sandbox for as long as the sandbox ran. The hangup did not reach the helper, whose environment had no mark.
+
+  The beat is there because an exec can stay open on the side of the node after the API service is gone.
+  The silence counts only while the helper waits for a frame. Thus a program that does not read its input does not end a session that is healthy.
+- **A bound on a frame of the helper.** What answers runs in the sandbox, and a program there can write to the output of its helper.
+  A forged header of 4 MiB made the engine keep 4 MiB for that session. Many such sessions fill the memory of the API service.
+- **32 sessions on Kubernetes.** These are measurements on kind under gVisor. At 32 bridges, a bridge cost about 6 tasks of the node.
+  An idle sandbox had about 50 tasks, and the scope of a container has 307.
+  A sandbox ended at 43 bridges. At 32 it had 238 tasks and still ran a command and kept a file.
+
+  Check 14 of `ports.sh` proves that in CI. A daemon keeps 128, because a sandbox there has its own limit of 4096 processes.
 
 **Cost.**
 
@@ -1624,6 +1648,9 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
 - One exec for each connection, about 20 ms. A client that keeps its connection open pays it once.
 - Two processes of the helper for each session, its command and the program, where a daemon has one.
   The limit of sessions of one sandbox counts them: see `--max-sessions` in [reference/cli.md](reference/cli.md).
+  The API service does not read the real limit of tasks of a pod. An administrator sizes `api.maxSessions` against it ([internals/kubernetes.md](internals/kubernetes.md#the-cost-of-a-session)).
+- A session that is closed keeps its place for a few seconds, until its processes are gone. A client that opens and closes at the limit gets 429 for that time.
+- A program of a session is ended 60 seconds after its engine fell silent. An exec that the node keeps open without the API service thus lasts a minute.
 - A client that reads nothing for 45 seconds, while the program has more to send than the buffers on the way hold, gets a cut.
   After the program ended, that is the time too. A daemon has no such limit.
   The Python SDK reads the cut as `BridgeCut`, and the CLI says that the answer is not whole.
@@ -1657,3 +1684,6 @@ Decision 5 still holds: nothing connects to a sandbox over the network, and no p
   The list stayed old until the API server restarted. A custom resource gets an informer of its own for each policy.
 - A namespace that holds only sandboxes. That is the right end state for the right on `pods/exec`.
   It is a later issue, because the operator, the API service and the network policies change with it.
+- The mark of the hangup only on the program, as before. Not selected: the hangup then did not reach the helper, and a helper whose program ended in another way stayed.
+- A time limit on an idle helper without a beat. Not selected: an idle session, such as a terminal that a person keeps open, must stay open for hours.
+- A limit of sessions that the API service reads from the pod. That is better than a fixed number, and it is a later issue.
