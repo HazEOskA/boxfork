@@ -54,15 +54,15 @@ TRUSTED_URL = ""
 
 
 def setUpModule():
-    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TRUSTED_SERVER, TRUSTED_URL
+    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TLS_KEY, TRUSTED_SERVER, TRUSTED_URL
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
     os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
     DIR = hello["dir"]
-    TLS_CERT, tls_key = certificate(DIR)
-    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", tls_key],
+    TLS_CERT, TLS_KEY = certificate(DIR)
+    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", TLS_KEY],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     TLS_URL = json.loads(TLS_SERVER.stdout.readline())["url"]
     TRUSTED_SERVER = subprocess.Popen([binary, "--gpus", "0", "--allow-trusted"],
@@ -3113,12 +3113,12 @@ class TestPorts(Base):
         """
         import ssl
         port = InTheSandbox(self, _floods_and_reads_nothing).port
-        cert, key = certificate(FILES)
+        # The relay serves TLS with the certificate of the test server over
+        # HTTPS, which over_https makes the client trust. A certificate made
+        # here would take the place of that one in its files.
+        self.over_https()
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        tls.load_cert_chain(cert, key)
-        saved = os.environ.get("SSL_CERT_FILE")
-        os.environ["SSL_CERT_FILE"] = cert
-        self.addCleanup(lambda: os.environ.pop("SSL_CERT_FILE") if saved is None else os.environ.update(SSL_CERT_FILE=saved))
+        tls.load_cert_chain(TLS_CERT, TLS_KEY)
         for relay in (Relay(self), Relay(self, tls)):
             for _ in range(2):
                 sbx = self.Sandbox.create()
