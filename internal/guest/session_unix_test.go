@@ -34,7 +34,7 @@ func TestASessionGivesItsProgramATerminalOfTheSpecsSize(t *testing.T) {
 		}
 	}
 	d.send(FrameExitRead, nil)
-	if got := statusOf(t, d.waitEnd(5 * time.Second)); got != 6 {
+	if got := statusOf(t, d.waitEnd(5*time.Second)); got != 6 {
 		t.Fatalf("the command ended with %d", got)
 	}
 }
