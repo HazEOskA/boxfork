@@ -654,7 +654,10 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 - A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
 - One sandbox takes many connections at the same time. Each is one exec of the engine, about 10 ms.
-- A control service and a cluster on Kubernetes refuse both calls with `APIError` and the code `unsupported`.
+- A control service refuses both calls with `APIError` and the code `unsupported`. So does a cluster on Kubernetes before 1.30.
+- On Kubernetes 1.30 and later, both calls work as on a daemon. Each connection is one exec of the API server, about 20 ms, and the API server carries each byte.
+  A sandbox from a pod made before the upgrade gives `APIError` with the code `helper_too_old`: create the sandbox again.
+  A client that reads nothing for more than about 61 seconds gets `BridgeCut`, if the port has more to send than the buffers hold.
 
 ## `SandboxInfo`
 

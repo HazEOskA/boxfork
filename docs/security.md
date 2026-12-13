@@ -21,6 +21,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
+- On Kubernetes, the API server carries each byte of a port bridge and of a terminal. An admission policy holds the API service to the pods of its sandboxes.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
 ## Trusted and not trusted
@@ -34,6 +35,7 @@ The project trusts each party that controls the host or holds the API key, and i
 | The engine | Yes | It makes the containers. The daemon checks its results for errors of configuration, not for an attack. |
 | The daemon | Yes | It has the engine socket and the API key. |
 | A holder of the API key | Yes | The key permits each operation on each sandbox. |
+| The API server of Kubernetes and the kubelets | Yes | On Kubernetes they run each command of the API service, and they carry each byte of a port bridge and of a terminal. |
 | A model that calls the tools | As the client that gives it the tools | The tools run with the API key of that client. |
 | An image | No | Its content runs only in a sandbox. |
 | Each process in a sandbox | No | It runs the code of the agent. |
@@ -812,6 +814,48 @@ Use the default, `127.0.0.1`, unless you mean to publish the port.
 The reach of a sandbox does not change.
 A sandbox that a client creates with `network: false` has no network.
 The bridge works there all the same: the loopback of a sandbox is there without a network.
+
+### A port bridge and a terminal on Kubernetes
+
+On Kubernetes the API service opens a port bridge and a terminal with an exec of the API server.
+The bytes go from the API service to the API server and then to the kubelet of the node.
+From the kubelet they go to containerd and to the helper in the pod.
+[internals/kubernetes.md](internals/kubernetes.md#sessions) gives the steps, and decision 30 gives the reasons.
+
+What that means:
+
+- **The API server and the kubelet carry each byte, and they can read it.** Each part of the path uses TLS, but the API server and the kubelet are ends of it.
+  A person who controls the API server, a kubelet or containerd of the node can read and change the traffic of each bridge and terminal.
+- **The audit log of the API server keeps no secret of a session.** The command line of each session is `/.boxfork/guest session`.
+  The program, its variables and its folder go on the input of the exec, after the request.
+  The audit log keeps the request, and not what goes through the stream.
+- **A reset is a cut also on Kubernetes.** The client reads a reset where the exec ended without its program, also where client-go ended a WebSocket whose reader waited for about 61 seconds.
+  Through `kubectl port-forward` a reset reaches the client as an ordinary end.
+  Use a path that passes a reset, such as a NodePort or a load balancer.
+
+### What a person who controls the API service can do on Kubernetes
+
+The API service has the right on `pods/exec` in the namespace of the release, for its commands since the first phase.
+A role of Kubernetes cannot select pods by a label, so that right reaches each pod of the namespace.
+The value `execPolicy.enabled` of the chart, on by default, adds a ValidatingAdmissionPolicy.
+The policy permits an exec of the API service's account only into a pod on a list of the operator.
+That list holds the pods of the sandboxes of the release.
+
+With the policy, a person who controls the API service can do these things:
+
+- Run a program in each sandbox of the release, and read and change the traffic of each of its bridges and terminals. The API service already does this for its commands.
+- Make Sandbox objects, with any image and any RuntimeClass that the spec of a Sandbox takes. An empty RuntimeClass is the default runtime of the node, which is not gVisor.
+- Make and delete claims, and make SandboxSnapshot objects: the node agent then saves the files of each sandbox of the namespace.
+
+Without the policy, the same person can also run a program in the pod of the operator, and use the rights of the operator.
+Those rights make, change and delete pods of the namespace at the Pod Security level `baseline`, with each service account of the namespace.
+They also write the status of each Sandbox object, and delete the budgets of the moves.
+The same person also reaches each other pod of the namespace, such as the pods of a second release.
+
+In both cases, the node agent and the registry are in a namespace of their own.
+The API service has no right in that namespace.
+[scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) shows each of these refusals with the token of the API service's account.
+It shows the exec into the pods of two sandboxes too.
 
 ## What comes back from a sandbox is not trusted
 

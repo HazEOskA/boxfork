@@ -649,7 +649,7 @@ kind 0.33.0 makes nodes with Kubernetes 1.37.0, the version of the runs by hand.
 
 | Job | What it runs |
 |---|---|
-| `chart, snapshots and drains on one cluster` | One cluster with a control plane and two workers. Then [k8s-phase1.sh](../scripts/proof/k8s-phase1.sh), [k8s-phase2.sh](../scripts/proof/k8s-phase2.sh) and [k8s-phase4.sh](../scripts/proof/k8s-phase4.sh), one after the other. Each script installs the chart again. |
+| `chart, snapshots and drains on one cluster` | One cluster with a control plane and two workers. Then [k8s-phase1.sh](../scripts/proof/k8s-phase1.sh), [k8s-phase2.sh](../scripts/proof/k8s-phase2.sh), [k8s-phase4.sh](../scripts/proof/k8s-phase4.sh) and [k8s-sessions.sh](../scripts/proof/k8s-sessions.sh), one after the other. Each script installs the chart again. |
 | `two clusters join a control service` | Two clusters: one node, and a control plane with one worker. Then [control-k8s.sh](../scripts/proof/control-k8s.sh). |
 
 If a job fails, it uploads the logs of the scripts and the state of the cluster as an artifact.
@@ -752,6 +752,7 @@ It also makes sure that five pages of the site answer with 200.
 | Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
+| A port bridge and a terminal on Kubernetes | `k8s-sessions.sh`: the exec policy refuses the token of the API service the pods of the operator, the API service, a node agent and the registry, and permits the pods of two sandboxes. Then `ports.sh` and `shell.sh` with `PLATFORM=kubernetes`, from a container on the network of kind, through a NodePort. On Kubernetes, check 13 of `ports.sh` reads a cut after a stall of 75 seconds. |
 | The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change

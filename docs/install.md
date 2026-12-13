@@ -926,6 +926,19 @@ Nothing ran on a cloud cluster or on a node with a GPU.
 ### What does not work on Kubernetes yet
 
 - Pause and resume. The API gives the error `unsupported`.
+- A terminal session and a port bridge before Kubernetes 1.30. The API gives the error `unsupported`.
+  From 1.30 they work, through the exec of the API server. The chart's exec policy needs 1.30 too: on an older cluster, install with `--set execPolicy.enabled=false`.
+- A terminal session and a port bridge through a control service. The control service gives the error `unsupported`.
+- A port bridge or a terminal in a sandbox from a pod made before the upgrade to this release: the error is `helper_too_old`. Create the sandbox again.
+- A cut of a port bridge through `kubectl port-forward`. The reset of the API service reaches the client as an ordinary end, and `kubectl port-forward` stops.
+  Reach the API service through a NodePort, a load balancer or an ingress that passes an upgrade.
+
+**Caution:** Before a `helm upgrade` to a release with the exec policy, apply the CRDs. Helm does not change them at an upgrade.
+Without the CRD of `SandboxPodSet`, the operator cannot write its list, and the policy refuses each exec of the API service:
+
+```sh
+kubectl apply --server-side --force-conflicts -f operator/chart/crds/
+```
 - Snapshots on nodes without containerd, for example with CRI-O.
 - GPUs through the HTTP API. A `Sandbox` object can ask for GPUs with `gpus: 1`, but nothing ran on a node with a GPU.
   For the same reason, the API service reports no GPUs to a control service.

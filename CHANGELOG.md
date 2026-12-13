@@ -27,6 +27,24 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 - The TypeScript SDK has `runSteps`, with `StepFailed`, `TooManyRestarts` and `LeftBehind`. `runSteps` takes an `AbortSignal` to stop a task.
   Its tool kit refuses a negative `gpu` at the start.
 - [The reference page of the TypeScript SDK](docs/reference/typescript-sdk.md) gives each call, and the tests run each example of that page.
+- A port bridge and a terminal session on Kubernetes 1.30 and later ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
+  `boxfork port-forward`, `boxfork shell`, and `forward` and `open_port` of the Python SDK now work against the API service of a cluster.
+  Each session is one exec of the API server over a WebSocket, which carries each byte.
+  The helper is now version 7: a sandbox from a pod made before the upgrade gives the code `helper_too_old`.
+
+  A client that reads nothing for more than about 61 seconds, while the port has more to send, gets a cut.
+  Decision 30 in [docs/decisions.md](docs/decisions.md) gives the design.
+  The routes are the same as on a daemon, so `Sandbox.forward` and `Sandbox.openPort` of the TypeScript SDK reach a cluster too.
+  They did not run against one.
+
+### Security
+
+- The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
+  Before, a person who controlled the API service was able to run a program in the pod of the operator.
+  That program had the rights of the operator.
+
+  The value `execPolicy.enabled` is on by default, and it needs Kubernetes 1.30. On an older cluster the chart refuses to install until you set it to `false`.
+  The policy reads the new custom resource `SandboxPodSet`. Before `helm upgrade`, run `kubectl apply --server-side -f operator/chart/crds/`.
 
 ### Changed
 

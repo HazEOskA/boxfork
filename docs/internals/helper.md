@@ -125,6 +125,7 @@ With a mode that it does not know, it writes `guest: unknown command "<mode>"` a
 | `fs` | One spec, see "File operations" | For `write`: plain frames | One JSON line. For `read`: then the bytes of the file | `Manager.fsOp`, `helperFS` |
 | `dial` | A port, or `host:port` | Bytes for the TCP connection | One line, `OK` or `ERR <reason>`, then bytes from the TCP connection | None in this tree |
 | `bridge` | A port, from 1 to 65535 | Bytes for the connection to that port | One line, `OK` or `ERR <reason>`, then bytes from that connection | `Manager.Bridge` |
+| `session` | none | One frame `FrameSpec` with a JSON `SessionSpec`: argv, environment, folder. Then the input of the program | The line `BOXFORK-SESSION-READY`, the line `BOXFORK-SESSION-START`, then the output of the program | `ExecTTY` and `ExecPipes` of the Kubernetes engine, [session.go](../../operator/internal/kubeengine/session.go) |
 | `procs` | none | The directory `/proc` | One line: a number | `Manager.suspend` |
 | `gpus` | none | The output of `nvidia-smi`, or the directory `/dev` | One line | `Manager.checkGPUs` |
 | `dns` | Zero or more IP addresses | The file `/etc/resolv.conf` | It writes the file again. One line | `Manager.setDNS`, as user `0` |
@@ -168,6 +169,22 @@ An argument without `:` is a port on `127.0.0.1`, from 1 to 65535.
 The helper waits a maximum of 5 seconds for the connection.
 It writes `OK` or `ERR <reason>` as the first line, thus the caller knows if the port refused the connection.
 The copy stops when one of the two sides ends.
+
+### `session`
+
+`runSession` in [session.go](../../internal/guest/session.go) starts the program of a session on Kubernetes, where an exec has no environment and no folder of its own.
+It writes the line `BOXFORK-SESSION-READY`, and reads one frame `FrameSpec` with a `SessionSpec`: argv, the environment and the folder.
+It writes the line `BOXFORK-SESSION-START`, and replaces its own process with the program, with `execve`.
+From there the exec is the program's own: its terminal, its signals and its exit status.
+
+When its input is a terminal, the helper turns off the echo and the line editing before the first line.
+Thus the frame is not on the screen.
+It turns them on again before the second line, and waits a maximum of 1 second for a size of the terminal.
+
+A program that is not there ends the command with status 127, as a shell does.
+A folder that is not there ends it with status 126.
+A frame that is not a spec, and an input that ends before the spec, end it with status 2 before the second line.
+Decision 30 in [decisions.md](../decisions.md) gives the reasons.
 
 ### `procs`
 
@@ -530,7 +547,10 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"4"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"7"`.
+Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
+On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
+
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon does not compare the value at this time.
 `Manager.probe` only makes sure that a line comes.

@@ -11,6 +11,20 @@ Reach it from this machine and read its key:
   export BOXFORK_API_KEY=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "boxfork.apiKeySecret" . }} -o jsonpath='{.data.{{ .Values.api.apiKey.key }}}' | base64 -d)
 
 A Sandbox made with kubectl in this namespace can be used through the API too.
+
+boxfork shell and boxfork port-forward need Kubernetes 1.30 or later: the API
+service opens each of them as an exec of the API server over a WebSocket.
+kubectl port-forward does not pass a reset: through it a cut of a port
+bridge looks like an ordinary end, and kubectl port-forward stops. Reach the
+API service through a NodePort, a load balancer or an ingress that passes
+an upgrade for the cut to show.
+{{- if .Values.execPolicy.enabled }}
+
+The policy {{ .Release.Namespace }}-{{ .Release.Name }}-exec holds the API service's exec to the pods
+of its sandboxes. Before a helm upgrade, apply the chart's CRDs:
+
+  kubectl apply --server-side --force-conflicts -f operator/chart/crds/
+{{- end }}
 {{- $join := .Values.join | default dict }}
 {{- if $join.control }}
 

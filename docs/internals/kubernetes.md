@@ -30,6 +30,8 @@ This page uses more names:
 - The operator, the API service and the node agent are three modes of one binary, `boxfork-operator`, in a second Go module. The core binary gets no Kubernetes libraries.
 - The operator makes one pod for each Sandbox object, under the RuntimeClass `gvisor` by default. A phase moves only forward, and a lost pod gives `Failed`, not a new pod.
 - The Kubernetes engine runs the helper through `pods/exec`. It gives `ErrUnsupported`, status 501, for what a pod cannot do, for example `Pause`.
+- A terminal session and a port bridge are one exec of the API server each, over a WebSocket. The helper's command `guest session` starts their program. See "Sessions".
+- An admission policy holds the right of the API service on `pods/exec` to the pods of its sandboxes. See "Rights".
 - With `--snapshots`, the node agent saves the files of a sandbox through containerd and pushes them as an image to the registry. A sandbox from a snapshot can then start on any node.
 - With `--move-on-drain`, the operator moves each sandbox that runs off a node that Kubernetes empties. The files go with it, but its processes do not.
 - The API service has one replica and one state file, and it has no GPU allocator in this version.
@@ -53,6 +55,11 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/internal/controller/podsecurity.go](../../operator/internal/controller/podsecurity.go) | `CheckPodSecurity`: the check of the namespace at the start of the operator. |
 | [operator/internal/kubeengine/engine.go](../../operator/internal/kubeengine/engine.go) | The Kubernetes engine: create, start, remove, inspect, list. |
 | [operator/internal/kubeengine/exec.go](../../operator/internal/kubeengine/exec.go) | `Exec` through the subresource `pods/exec`. |
+| [operator/internal/kubeengine/session.go](../../operator/internal/kubeengine/session.go) | `ExecTTY` and `ExecPipes`: the sessions, over the WebSocket of `pods/exec`. |
+| [internal/guest/session.go](../../internal/guest/session.go) | `guest session`: the helper's half of the start of a session. |
+| [operator/internal/controller/execlist.go](../../operator/internal/controller/execlist.go) | `ExecList`: the `SandboxPodSet` of the pods that the admission policy permits the API service an exec into. |
+| [operator/api/v1alpha1/podset_types.go](../../operator/api/v1alpha1/podset_types.go) | The type `SandboxPodSet`: the parameter of the admission policy. |
+| [operator/chart/templates/execpolicy.yaml](../../operator/chart/templates/execpolicy.yaml) | The admission policy and its binding. |
 | [operator/internal/kubeengine/network.go](../../operator/internal/kubeengine/network.go) | The check that the network policy has an effect. |
 | [operator/internal/kubeengine/volume.go](../../operator/internal/kubeengine/volume.go) | Volumes as PersistentVolumeClaims. |
 | [operator/internal/kubeengine/found.go](../../operator/internal/kubeengine/found.go) | `Found`: the Sandbox objects that kubectl made. |
@@ -213,6 +220,7 @@ For the others, it gives an error that matches `engine.ErrUnsupported`. The HTTP
 | `CopyIn` | It accepts only the helper, and only checks that the object exists. The init container puts the helper in place. |
 | `Start` | It waits until the phase is `Running`. After the network check passed, it also waits for the condition `NetworkPolicy`. It stops at once on a phase that ended or on a reason in `StuckReasons`. After `--start-timeout`, the error gives the cause. |
 | `Exec` | It runs the process in the pod with the name of the object, through `pods/exec`. It uses a WebSocket, or SPDY when the server has no WebSocket. |
+| `ExecTTY`, `ExecPipes` | They run the program of a session through `pods/exec`, over a WebSocket only. See "Sessions". Before Kubernetes 1.30, `ErrUnsupported`. |
 | `Remove` | It deletes the object in the foreground and waits until the object and its pod are gone. |
 | `Inspect`, `List` | They read Sandbox objects. `List` gives only the objects that the API service of this release made. |
 | `EnsureNetwork` | It checks that the network policy has an effect. See "The network". |
@@ -221,6 +229,7 @@ For the others, it gives an error that matches `engine.ErrUnsupported`. The HTTP
 | `LocalImage` | For the image of a snapshot, it gives the image of its SandboxSnapshot object in the phase `Ready`. For all other images, it gives `ErrNotFound`. |
 | `RemoveImage` | It deletes the SandboxSnapshot object and waits until it is gone, after the agent deleted the image from the registry. A missing object is not an error. |
 | `Pause`, `Unpause`, `NetworkSubnets` | `ErrUnsupported`. |
+| `NoSessions` | A reason for a cluster before Kubernetes 1.30, from the version that the API service read at its start. Nothing for a later version. |
 
 ### Exec
 
@@ -235,6 +244,59 @@ The status also gives the name of the pod, but a person who can write the status
 `Close` ends the standard input first. Most processes then stop, and their stream ends without an error.
 After 2 seconds (`CloseGrace`), the engine cuts the stream of a process that still runs.
 The reason is that client-go logs errors when the engine cuts a stream that is still open.
+
+### Sessions
+
+A terminal session (decision 24) and a port bridge (decision 26) are the two kinds of session.
+On Kubernetes each session is one exec of the API server, and decision 30 gives the reasons for the design.
+The manager and the HTTP API are the same as on a daemon.
+Thus the routes, the frames, the codes, the lease, the mark and the hangup do not change.
+
+```mermaid
+sequenceDiagram
+    participant E as Kubernetes engine
+    participant A as API server and kubelet
+    participant H as guest session, in the pod
+    E->>A: exec of /.boxfork/guest session, over a WebSocket
+    A->>H: the process starts, with a terminal or without one
+    H-->>E: BOXFORK-SESSION-READY
+    E->>H: one frame: argv, environment, folder
+    H-->>E: BOXFORK-SESSION-START
+    Note over H: the helper replaces its process with the program
+    E-->>E: the stream goes to the manager
+```
+
+`ExecTTY` and `ExecPipes` in [operator/internal/kubeengine/session.go](../../operator/internal/kubeengine/session.go) do these steps:
+
+1. They refuse a cluster before Kubernetes 1.30, and a user other than root.
+2. They find the pod of the Sandbox object, and check that the object controls the pod, as `Exec` does.
+3. They start the exec of `/.boxfork/guest session` over a WebSocket, with a terminal for `ExecTTY`.
+4. They wait for the first line of the helper and send the spec as one frame.
+   Then they wait for the second line. The bound of the two lines is 30 seconds.
+5. They give the stream to the manager. What the program writes after the second line is the first thing that the manager reads.
+
+The spec is on the input of the exec and not on its command line.
+The reason is that the API server gets the command line as a part of the request.
+The command line of each session is `/.boxfork/guest session` and nothing of the client.
+
+The stream has these properties:
+
+| Property | How |
+|---|---|
+| The two outputs | Without a terminal, `Next` gives each piece with the output that it came from. One reader takes both, so neither output can hold the other up. |
+| Backpressure | A writer of client-go gives its bytes only to a reader of the daemon that asks for them. A client that reads nothing stops the exec, and the program waits. The engine keeps no buffer. |
+| The end of the input | `EndInput` closes the input of the exec. The WebSocket sends that end to the program. |
+| The size of a terminal | The first size goes at once, and `Resize` sends each later size on the stream of the exec for sizes. |
+| The exit status | `Wait` gives the status from the stream of the exec for errors, once the exec ended with its process. |
+| A cut | An exec that ended in another way, and a move that holds the pod, give the reader an error and not the end of the stream. `Wait` then gives an error too. |
+
+A helper of an earlier build does not know the command, and says so on its error output, or on the terminal.
+The engine then gives `engine.ErrHelperTooOld`, which the API answers with 409 and the code `helper_too_old`.
+
+client-go ends a WebSocket whose reader waited about 61 seconds: its heartbeat reads nothing while the reader of the daemon waits for the client.
+The reader of the daemon then gets an error.
+Thus the client of a bridge reads a reset, and a terminal session ends without an exit frame.
+client-go has no setting for this time. See "Limits".
 
 ## The API service
 
@@ -902,7 +964,8 @@ For other network plugins, this is not proven.
 | `<release>-operator`, with `snapshots.moveOnDrain` | Also `create` PodDisruptionBudgets. `get`, `list`, `watch`, `create` SandboxSnapshot objects. | The namespace of the release |
 | `<release>-operator`, with `snapshots.moveOnDrain` | `list` pods, through the Role `<release>-operator-agents`, to see the node agents | The namespace of the agent |
 | `<release>-operator`, with `snapshots.moveOnDrain` | `get`, `list`, `watch` nodes, through the ClusterRole `<namespace>-<release>-operator-nodes` | The cluster |
-| `<release>-api` | `get`, `list`, `watch`, `create`, `delete` Sandbox objects. `get`, `list`, `create`, `delete` claims. `get`, `create`, `delete` SandboxSnapshot objects. `get` pods. `get`, `create` on `pods/exec`. `get` the network policy of the sandboxes. | The namespace of the release |
+| `<release>-api` | `get`, `list`, `watch`, `create`, `delete` Sandbox objects. `get`, `list`, `create`, `delete` claims. `get`, `create`, `delete` SandboxSnapshot objects. `get` pods. `get`, `create` on `pods/exec`, which the admission policy holds to the pods of sandboxes. `get` the network policy of the sandboxes. | The namespace of the release |
+| `<release>-operator`, with `execPolicy.enabled` | Also `create` SandboxPodSet objects, and `get`, `update` the SandboxPodSet `<release>-sandbox-pods` | The namespace of the release |
 | `<release>-agent`, in the namespace of the agent | `get`, `list`, `watch`, `update` SandboxSnapshot objects. `update` their status. `get` Sandbox objects and pods. | The namespace of the release |
 | `<release>-api` | `get` the RuntimeClasses `gvisor` and `gvisor-offline` only | The cluster |
 
@@ -918,6 +981,37 @@ It deletes only the PodDisruptionBudgets that a Sandbox object owns.
 
 The API service cannot change a pod.
 It reads a pod only to check that a Sandbox object controls it, before it runs a process in it.
+
+### The admission policy of the exec
+
+A role of Kubernetes cannot select pods by a label.
+Thus the right of the API service on `pods/exec` reaches each pod of the namespace of the release, the pod of the operator too.
+With `execPolicy.enabled`, which is on by default, a ValidatingAdmissionPolicy holds the right to the pods of the sandboxes:
+
+| Part | Value |
+|---|---|
+| The policy | `<namespace>-<release>-exec`. It matches the CONNECT of `pods/exec` by the account `system:serviceaccount:<namespace>:<release>-api`, in each namespace. |
+| The rule | The exec is in the namespace of the release, and the name of the pod is a key of `spec.pods` of the SandboxPodSet `<release>-sandbox-pods`. |
+| The binding | `validationActions: [Deny]`. Without the SandboxPodSet, the policy refuses (`parameterNotFoundAction: Deny`), and so does a policy that the API server cannot read (`failurePolicy: Fail`). |
+| The list | The operator writes the SandboxPodSet. It holds each pod that a Sandbox object of the release controls, with the UID of the owner reference, and no other pod. |
+
+The operator makes the pods, so it knows which pods are sandboxes.
+The API service has no right on SandboxPodSet objects, so it cannot add a pod to the list.
+The policy sees a change of the list some time after the operator writes it.
+Thus `Exec`, `ExecTTY` and `ExecPipes` run an exec that the policy refused again, for a maximum of 10 seconds (`ExecPolicyLag`).
+A refused exec moved no byte, so the next try starts from the same input.
+
+The list is not a ConfigMap. The API server reads a parameter of the kind ConfigMap with its shared informer of ConfigMaps.
+When a policy with such a parameter is deleted, the API server stops that informer.
+A policy made again then reads a list that never changes.
+
+On kind with Kubernetes 1.37, after `helm uninstall` and `helm install`, the policy refused the exec into each new sandbox until the API server restarted.
+A parameter of a custom resource gets an informer of its own for each policy. Decision 30 gives the record.
+The policy sees only the name of the pod of an exec, not its labels, so the list holds names.
+The check in the API service that the Sandbox controls the pod stays, as a second layer.
+
+The policy needs Kubernetes 1.30. The chart refuses an older cluster, and its message names the value that turns the policy off.
+`kubectl create token <release>-api` gives the token of the account, and [scripts/proof/k8s-sessions.sh](../../scripts/proof/k8s-sessions.sh) tries an exec with it into each pod.
 
 The node agent and the registry run in a namespace of their own: `snapshots.namespace.name`, by default `<namespace>-<release>-system`.
 The chart makes it with the Pod Security level `privileged`, because the agent has a `hostPath`.
@@ -1049,6 +1143,12 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - a pod with the name of the next pod and older files. The operator deletes it, and the move ends in a next pod of its own save.
   - the lease of the operator, and the strategy `Recreate` of its Deployment
   - a rolling upgrade of the agents, and the pod of a sandbox that waits for a GPU
+- [scripts/proof/k8s-sessions.sh](../../scripts/proof/k8s-sessions.sh) installs the chart with the exec policy and the API service on a NodePort.
+  It tries an exec with the token of the API service into these pods:
+  - the pods of the operator, of the API service, of a node agent and of the registry, which the API server must refuse
+  - the pods of two sandboxes, which the API server must permit.
+  Then it runs [scripts/proof/ports.sh](../../scripts/proof/ports.sh) and [scripts/proof/shell.sh](../../scripts/proof/shell.sh) with `PLATFORM=kubernetes` from a container on the network of kind.
+  That way passes a reset of TCP to the client. `kubectl port-forward` and the forward of Podman to the computer do not.
 - [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) installs the chart with the join values on two kind clusters, and starts one control service and one test server on the computer.
   Through the control service, the SDK puts a sandbox on each cluster by its labels, and `kubectl` finds it there.
   It checks commands, files, a snapshot and a fork on a cluster, the merged list, and a kill of the control service.
@@ -1065,6 +1165,16 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - The check of the traffic out of a sandbox uses one address, the Kubernetes API server. It does not prove the other blocked ranges.
 - `pidsLimit` is kept in the spec, but the pod does not apply it. Kubernetes sets the limit of processes for each node, with `podPidsLimit` of the kubelet.
 - Pause and resume are not available. The API gives `501 unsupported`.
+- A session needs Kubernetes 1.30 or later. A proxy in front of the API server that refuses a WebSocket gives no session either.
+- A client of a session gets a cut when it reads nothing for more than about 61 seconds.
+  That occurs only while the program has more to send than the buffers hold. A daemon has no such limit.
+- Each byte of a session goes through the API server and the kubelet. Nobody measured the load of many sessions on the API server.
+- A sandbox whose pod has a helper of an earlier build has no session. Make the sandbox again.
+- The list of the admission policy is one object of a maximum of 20,000 names.
+  At the size limit of an object, that is about 14,000 pods of sandboxes for one release.
+- A `helm upgrade` does not change the CRDs. Apply `operator/chart/crds/` before an upgrade to this release, or the policy refuses each exec.
+- Through `kubectl port-forward`, a reset of a bridge reaches the client as an ordinary end of the stream, and `kubectl port-forward` stops.
+- An idle session for 4 hours, the limit of the streaming server of containerd, was not tried.
 - A reset to a snapshot is not built. The engine has the method `NoReset`, and the API gives `501 unsupported`. Kill the sandbox and create one from the snapshot. See [reset.md](reset.md).
 - The proof of phase 2 checks one suspension and its wake on the same cluster. It does not check a suspension with volumes or with a pool.
 - The proof saved only small changes: one file written and one file deleted. It started a save of 1 GiB only to kill the agent in it. The time of a large save was not measured.
