@@ -128,7 +128,9 @@ On `close()`, the toolkit removes all that it started.
 A call that fails does not raise an exception: the text of the result tells the model what went wrong.
 
 You can use a toolkit from more than one thread.
-A toolkit limits the model to `max_sandboxes` (the default is 16).
+A toolkit limits the model to `max_sandboxes` (the default is 16), and to `max_gpus` when you give it.
+The model sees and uses only the sandboxes and snapshots of its toolkit, unless you give `all_sandboxes=True`.
+With `session="<name>"`, a later toolkit of that name takes back what this one left.
 A closed toolkit does no more calls.
 
 For a model that cannot call tools, use `kit.run_code_blocks(reply)`.

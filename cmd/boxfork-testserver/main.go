@@ -4,7 +4,10 @@
 // standard input is closed. With --join it also joins a control service, as
 // boxfork serve does. With --tls-cert and --tls-key it serves HTTPS exactly
 // as the daemon does, so that a client's TLS is tested against the TLS of
-// the daemon and not against a stand-in.
+// the daemon and not against a stand-in. With --like-0.4.1 it answers as a
+// daemon of release 0.4.1 did: its tools take no metadata, and no route
+// takes isolation. That is for the tests of a client of this build against
+// an older daemon.
 //
 // Its sandboxes are NOT isolated: commands run as ordinary processes of this
 // machine. Never point anything but a test at it.
@@ -32,6 +35,7 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "certificate file (PEM) to serve the API over HTTPS; needs --tls-key")
 	tlsKey := flag.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	allowTrusted := flag.Bool("allow-trusted", false, "permit trusted sandboxes, as the daemon's flag of that name does")
+	like041 := flag.Bool("like-0.4.1", false, "answer as a daemon of 0.4.1 does: the tools take no metadata, and no route takes isolation")
 	joinFlags := join.AddFlags(flag.CommandLine)
 	flag.Parse()
 	joinConf, err := joinFlags.Config("test")
@@ -59,11 +63,15 @@ func main() {
 	// Pools are filled in the background, as in the daemon itself.
 	go d.Manager.WatchPools(ctx)
 	scheme := "http://"
+	handler := d.Server.Handler()
+	if *like041 {
+		handler = apitest.Like041(handler)
+	}
 	if tlsConf == nil {
-		go http.Serve(ln, d.Server.Handler())
+		go http.Serve(ln, handler)
 	} else {
 		scheme = "https://"
-		srv := &http.Server{Handler: d.Server.Handler(), TLSConfig: tlsConf}
+		srv := &http.Server{Handler: handler, TLSConfig: tlsConf}
 		go srv.ServeTLS(ln, "", "")
 	}
 	joined := make(chan struct{})

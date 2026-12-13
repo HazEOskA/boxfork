@@ -92,3 +92,32 @@ func TestCLILsSaysWhyASandboxCannotComeBack(t *testing.T) {
 		}
 	}
 }
+
+// The CLI of this build against a daemon of 0.4.1, which has no trusted
+// level: create, fork and pool with --isolation trusted are refused with
+// the words of that daemon, and no sandbox of another level is made in
+// place of the one asked for. Behind the stand-in the daemon permits the
+// level, so the refusal is that of 0.4.1.
+func TestCLITrustedOnADaemonOf041(t *testing.T) {
+	c := newCLIWith(t, apitest.Options{AllowTrusted: true})
+	plain := c.ok("create")
+	old := httptest.NewServer(apitest.Like041(c.d.Server.Handler()))
+	t.Cleanup(old.Close)
+	c.env = append(slices.Clone(c.env), "BOXFORK_URL="+old.URL)
+	for _, args := range [][]string{
+		{"create", "--isolation", "trusted"},
+		{"fork", "--isolation", "trusted", plain},
+		{"pool", "--isolation", "trusted", "--size", "1"},
+	} {
+		o := c.run(args...)
+		if o.status != 1 || !strings.Contains(o.stderr, `unknown field "isolation"`) || o.stdout != "" {
+			t.Errorf("%v on a daemon of 0.4.1: %+v", args, o)
+		}
+	}
+	if list := c.d.Manager.List(); len(list) != 1 || list[0].ID != plain {
+		t.Fatalf("sandboxes after the refusals: %+v", list)
+	}
+	if pools := c.d.Manager.ListPools(); len(pools) != 0 {
+		t.Fatalf("pools after the refusals: %+v", pools)
+	}
+}

@@ -1820,6 +1820,7 @@ This route lists the tools. Status: 200. The body has one field, `tools`.
 | `destructive` | boolean | `true` if the tool can destroy work. |
 | `session_sandbox` | boolean | `true` if a session can supply `sandbox_id` when the model omits it. |
 | `longest_seconds` | number | The longest time that one call can take. Present only for `sandbox_exec`. |
+| `takes_metadata` | boolean | `true` if a call takes `metadata`, which `input_schema` does not show: `sandbox_create`, `sandbox_snapshot` and `sandbox_fork`. A daemon of 0.4.1 or earlier does not give this field, and its tools refuse `metadata`. |
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/tools
@@ -1835,14 +1836,15 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/tools
       "input_schema": {
         "additionalProperties": false,
         "properties": {
-          "sandbox_id": {"description": "The sandbox to remove.", "type": "string"}
+          "sandbox_id": {"description": "The sandbox to remove. A session works only with the sandboxes it started, unless it is set to all sandboxes: the id of any other sandbox is not found.", "type": "string"}
         },
         "required": ["sandbox_id"],
         "type": "object"
       },
       "read_only": false,
       "destructive": true,
-      "session_sandbox": false
+      "session_sandbox": false,
+      "takes_metadata": false
     }
   ]
 }

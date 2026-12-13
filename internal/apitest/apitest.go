@@ -91,11 +91,20 @@ func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error)
 	return NewWith(dir, Options{GPUs: gpus, MaxTimeout: maxTimeout})
 }
 
+// NewSuspending is New for a daemon that suspends a sandbox with GPUs once
+// it has sat idle that long, as --gpu-idle-suspend makes the daemon do.
+func NewSuspending(dir string, gpus int, idle time.Duration) (*Daemon, error) {
+	return NewWith(dir, Options{GPUs: gpus, GPUIdleSuspend: idle})
+}
+
 // Options are the settings of a test daemon that a test can choose.
 type Options struct {
 	GPUs int
 	// MaxTimeout is the longest sandbox life; zero means no limit.
 	MaxTimeout time.Duration
+	// GPUIdleSuspend is what --gpu-idle-suspend sets; zero, the test daemon
+	// suspends only when its test asks.
+	GPUIdleSuspend time.Duration
 	// AllowTrusted is --allow-trusted: a request can ask for a trusted
 	// sandbox.
 	AllowTrusted bool
@@ -130,14 +139,15 @@ func NewWith(dir string, o Options) (*Daemon, error) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &Daemon{Engine: eng, GPUs: alloc, Driver: driver}
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:       eng,
-		GPUs:         alloc,
-		MaxTimeout:   maxTimeout,
-		AllowTrusted: o.AllowTrusted,
-		Helper:       func(string) ([]byte, error) { return []byte("helper"), nil },
-		StatePath:    filepath.Join(dir, "state.json"),
-		Log:          log,
-		Now:          func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
+		Engine:         eng,
+		GPUs:           alloc,
+		MaxTimeout:     maxTimeout,
+		GPUIdleSuspend: o.GPUIdleSuspend,
+		AllowTrusted:   o.AllowTrusted,
+		Helper:         func(string) ([]byte, error) { return []byte("helper"), nil },
+		StatePath:      filepath.Join(dir, "state.json"),
+		Log:            log,
+		Now:            func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
 	})
 	if err != nil {
 		return nil, err

@@ -32,6 +32,7 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The daemon refuses it with 403 and the new code `not_permitted` unless the administrator starts it with `--allow-trusted`. The flag is off by default.
 - A model can ask for a trusted sandbox through the argument `isolation` of `sandbox_create`, where the daemon permits it.
   The code of that model then runs without gVisor. [docs/security.md](docs/security.md#the-trusted-level-of-one-sandbox) gives what the level does not protect.
+- A daemon of 0.4.1 or earlier has no trusted level. It refuses a request of this client for one with 400 `invalid_request`, `unknown field "isolation"`, and makes no sandbox of a different level.
 - A trusted sandbox starts only from an image or from a snapshot of a trusted sandbox. Each snapshot and each pool reports its `isolation`.
   After a restart without the flag, the trusted sandboxes that exist stay, and the daemon makes no new container without gVisor for them.
 - `GET /v1/info` has `allow_trusted`. `boxfork info` has a line for it, and `boxfork ls`, `boxfork snapshots` and `boxfork pools` have a column `ISOLATION`.
@@ -40,6 +41,20 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Changed
 
+- An MCP session, and a tool kit of the Python SDK or the TypeScript SDK, shows and accepts only its own sandboxes and snapshots ([#61](https://github.com/mvplab-ai/boxfork/issues/61)).
+  Before, an agent saw and used each sandbox of its daemon, and it was able to kill each one. Now a call that names a different sandbox or snapshot gets the answer for one that does not exist.
+  `sandbox_list` lists only the sandboxes of the session, and `gpu_list` writes `a sandbox of another session` in the place of a different identifier.
+- For the old behavior, start `boxfork mcp --all-sandboxes`, or give `all_sandboxes=True` or `allSandboxes: true` to the tool kit.
+  The rule of the session is not a wall: one API key still opens each sandbox through the HTTP API. See [the sandboxes of a session](docs/reference/mcp-and-tools.md#the-sandboxes-of-a-session).
+- The session puts its name in the metadata of what it makes, in the key `boxfork.session`. `boxfork mcp --session <name>`, or `BOXFORK_SESSION`, gives the name.
+  A session with a name takes back the sandboxes and snapshots of an earlier session with that name, its own sandbox included. Thus an agent that restarts finds its work again.
+  On a daemon of this release, a session with a name does not kill its sandboxes at its end: they expire when unused. `--keep=false` kills them.
+- `boxfork mcp --max-gpus <n>`, and `max_gpus` and `maxGPUs` of the tool kits, limit the GPUs that the sandboxes of one session hold ([#60](https://github.com/mvplab-ai/boxfork/issues/60)).
+  The default, 0, gives no limit. A suspended sandbox keeps its GPUs in the count.
+- The tools `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` take `metadata`, and `GET /v1/tools` gives `takes_metadata` for them. No input schema shows it to a model.
+- `boxfork mcp` and the tool kits also work with a daemon of 0.4.1, which does not keep the name. The rule and the limit of GPUs still apply there.
+  A session with a name then cannot find its sandboxes after a restart. It says so one time in its log, and it kills its sandboxes at its end unless `--keep` is given.
+  `boxfork mcp` of 0.4.1 works with this daemon as before, with no rule of a session.
 - On a Mac, `install.sh` of a release gives the command of `install-client.sh` of the same release. As before, it installs nothing on a Mac.
 - A fork keeps the model and minimum memory of the original GPU request. A count
   without a model or memory requirement for `gpu` asks for any free GPU.

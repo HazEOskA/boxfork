@@ -40,6 +40,9 @@ func (c *cli) mcp(args ...string) (*exec.Cmd, io.WriteCloser, io.ReadCloser) {
 		c.t.Fatal(err)
 	}
 	cmd.Stderr = io.Discard
+	if c.mcpLog != nil {
+		cmd.Stderr = c.mcpLog
+	}
 	if err := cmd.Start(); err != nil {
 		c.t.Fatal(err)
 	}

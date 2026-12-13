@@ -904,7 +904,7 @@ The daemon has the tool definitions. The tool kit gets them from `GET /v1/tools`
 ### `Toolkit`
 
 ```text
-new Toolkit({ url, apiKey, image, gpu = 0, idleTimeout = 1800, maxSandboxes = 16, keep = false } = {})
+new Toolkit({ url, apiKey, image, gpu = 0, idleTimeout = 1800, maxSandboxes = 16, maxGPUs = 0, keep, session, allSandboxes = false } = {})
 ```
 
 | Option | Type | Default | Meaning |
@@ -914,9 +914,13 @@ new Toolkit({ url, apiKey, image, gpu = 0, idleTimeout = 1800, maxSandboxes = 16
 | `gpu` | `number` | `0` | The number of GPUs of that sandbox. A negative number throws `BoxforkError`. |
 | `idleTimeout` | `number` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `maxSandboxes` | `number` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
-| `keep` | `boolean` | `false` | `true` does not kill the sandboxes at `close()`. |
+| `maxGPUs` | `number` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `maxGPUs` that is not 0, throws `BoxforkError`. |
+| `keep` | `boolean` | Absent | `true` does not kill the sandboxes at `close()`. When absent, a tool kit with a `session` name on a daemon of 0.4.2 or later keeps them, and each other tool kit kills them. |
+| `session` | `string` | A new name | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. |
+| `allSandboxes` | `boolean` | `false` | `true` lets the model see and use all sandboxes and snapshots of the daemon. |
 
-The options `image`, `gpu`, `idleTimeout`, `maxSandboxes` and `keep` are also fields of the object.
+The options `image`, `gpu`, `idleTimeout`, `maxSandboxes`, `maxGPUs`, `keep`, `session` and `allSandboxes` are also fields of the object.
+The field `name` is the session name that the tool kit puts on what it makes.
 The rules of a session are those of the Python tool kit. [python-sdk.md](python-sdk.md#toolkit) gives them.
 With `await using kit = new Toolkit()`, the end of the block calls `close()`.
 
@@ -926,7 +930,7 @@ With `await using kit = new Toolkit()`, the end of the block calls `close()`.
 | `runTool(name, args = {}, callId = "")` | `Promise<ToolResult>` | Do one tool call. `args` is an object or JSON text. |
 | `runToolCall(call)` | `Promise<ToolResult>` | Do a tool call in the form in which a model API returns it. |
 | `runCodeBlocks(text, { timeout = 120, workdir = "/tmp" })` | `Promise<string \| undefined>` | For a model that cannot call tools: run the code blocks of a reply, and return their output. |
-| `sandboxes` | `string[]` | The sandboxes that the tool kit started and did not kill. |
+| `sandboxes` | `string[]` | The sandboxes of the tool kit that it did not kill. |
 | `close()` | `Promise<void>` | Kill those sandboxes, unless `keep` is `true`. |
 
 A call that fails does not throw. The result has `isError` set, and `text` tells the model the reason.

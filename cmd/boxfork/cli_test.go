@@ -37,6 +37,8 @@ type cli struct {
 	d   *apitest.Daemon
 	dir string
 	env []string
+	// mcpLog gets the standard error of boxfork mcp, when set.
+	mcpLog io.Writer
 }
 
 func newCLI(t *testing.T) *cli { return newCLILimited(t, 0) }
