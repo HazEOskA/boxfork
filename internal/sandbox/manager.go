@@ -306,6 +306,12 @@ type Config struct {
 	// engine enforces both.
 	NoLimits  string
 	PidsLimit int64
+	// MaxSessions caps the terminal sessions and port bridges that one
+	// sandbox has open at once; zero takes PidsLimit / SessionCost. Each is
+	// a process of the helper in the sandbox, which counts against the
+	// sandbox's limit of processes, and a sandbox at that limit can start
+	// nothing more: not a command, and on Kubernetes not its own work.
+	MaxSessions int
 	// MaxSandboxes caps how many exist at once; zero means no cap.
 	MaxSandboxes int
 	// MaxSnapshots caps how many kept snapshots exist at once; zero means no
@@ -372,6 +378,9 @@ func (c *Config) defaults() {
 	}
 	if c.PidsLimit == 0 {
 		c.PidsLimit = 4096
+	}
+	if c.MaxSessions == 0 {
+		c.MaxSessions = max(1, int(c.PidsLimit/SessionCost))
 	}
 	if c.ConnectionIdle == 0 {
 		c.ConnectionIdle = DefaultConnectionIdle
@@ -546,6 +555,9 @@ type Manager struct {
 	// shells are the terminal sessions that are open. A daemon that stops
 	// ends each of them: see EndSessions.
 	shells map[*Shell]struct{}
+	// sessionsIn counts, by sandbox, the sessions that are open and the
+	// ones that start, for MaxSessions.
+	sessionsIn map[string]int
 	// stopping is set once the daemon ends its sessions. It opens no new
 	// one from then on, and a session it ends is cut short for its client.
 	stopping bool

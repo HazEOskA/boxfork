@@ -757,3 +757,43 @@ func TestAHelperThatNeverAnswersWhetherAPortIsOpenIsGivenUp(t *testing.T) {
 func namesPort(message string, port int) bool {
 	return regexp.MustCompile(`\bport ` + strconv.Itoa(port) + `\b`).MatchString(message)
 }
+
+// One sandbox has at most MaxSessions terminal sessions and port bridges
+// open: each is a process of the helper in it, and a sandbox at its limit
+// of processes can start nothing at all. The next one gets a refusal of a
+// limit, and the sandbox is not touched; a session that ends gives its
+// place to the next one. Another sandbox has places of its own.
+func TestASandboxHasAtMostMaxSessionsOpen(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.MaxSessions = 2 })
+	sb := mustCreate(t, e.m, CreateRequest{})
+	port := echoPort(t)
+	first := openBridge(t, e.m, sb.ID, port)
+	session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+
+	started := e.eng.Bridges() + e.eng.TTYs()
+	_, err := e.m.Bridge(context.Background(), sb.ID, port)
+	var limit *LimitError
+	if !errors.As(err, &limit) || !strings.Contains(limit.Msg, "2 terminal sessions and port bridges") {
+		t.Fatalf("a third session gave %v, want the limit of 2", err)
+	}
+	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); !errors.As(err, &limit) {
+		t.Fatalf("a third terminal session gave %v, want the limit", err)
+	}
+	if got := e.eng.Bridges() + e.eng.TTYs(); got != started {
+		t.Fatalf("the refused sessions started %d processes in the sandbox", got-started)
+	}
+
+	other := mustCreate(t, e.m, CreateRequest{})
+	openBridge(t, e.m, other.ID, port)
+
+	first.Close()
+	openBridge(t, e.m, sb.ID, port)
+}
+
+// The limit comes from the limit of processes of a sandbox by default.
+func TestTheLimitOfSessionsComesFromTheLimitOfProcesses(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.PidsLimit = 640 })
+	if got := e.m.cfg.MaxSessions; got != 640/SessionCost {
+		t.Fatalf("MaxSessions is %d for a limit of 640 processes, want %d", got, 640/SessionCost)
+	}
+}

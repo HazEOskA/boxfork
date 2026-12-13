@@ -215,12 +215,17 @@ func (m *Manager) sessionsOpen() error {
 // differ in the process that start begins; every rule below holds for both.
 func (m *Manager) openSession(ctx context.Context, id, mark string,
 	start func(ctx context.Context, containerID string) (*engine.ExecStream, error)) (*Shell, error) {
+	if err := m.takeSession(id); err != nil {
+		return nil, err
+	}
 	l, err := m.use(ctx, id)
 	if err != nil {
+		m.freeSession(id)
 		return nil, err
 	}
 	stream, err := start(ctx, l.containerID)
 	if err != nil {
+		m.freeSession(id)
 		l.done()
 		if errors.Is(err, engine.ErrSessionStarted) {
 			// The program of the session runs in the sandbox and the engine
@@ -264,6 +269,40 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 	m.shells[sh] = struct{}{}
 	m.mu.Unlock()
 	return sh, nil
+}
+
+// SessionCost is how many processes of a sandbox's limit one session or
+// port bridge may take, with room to spare: on Docker with gVisor a bridge
+// takes 3 tasks of the host, and on Kubernetes a session is two processes
+// of the helper, each with the threads of a Go program. MaxSessions is the
+// limit of processes over this by default.
+const SessionCost = 32
+
+// takeSession counts a session that starts in a sandbox, or refuses it at
+// MaxSessions: a sandbox at its limit of processes can start nothing, and
+// on Kubernetes such a sandbox ends.
+func (m *Manager) takeSession(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := m.sessionsIn[id]; n >= m.cfg.MaxSessions {
+		return &LimitError{fmt.Sprintf("the sandbox has %d terminal sessions and port bridges open, the most that one sandbox may have, as each is a process in it (--max-sessions); close one first", n)}
+	}
+	if m.sessionsIn == nil {
+		m.sessionsIn = map[string]int{}
+	}
+	m.sessionsIn[id]++
+	return nil
+}
+
+// freeSession counts a session of a sandbox that ended or did not start.
+func (m *Manager) freeSession(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessionsIn[id] <= 1 {
+		delete(m.sessionsIn, id)
+		return
+	}
+	m.sessionsIn[id]--
 }
 
 // EndSessions ends each session the daemon has open: it closes the session
@@ -600,6 +639,7 @@ func (s *Shell) Close() error {
 		s.m.mu.Lock()
 		delete(s.m.shells, s)
 		s.m.mu.Unlock()
+		s.m.freeSession(s.id)
 	})
 	return s.closeErr
 }

@@ -256,6 +256,7 @@ func runAPI(args []string) error {
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
 	maxSandboxes := fl.Int("max-sandboxes", 0, "most sandboxes at once (0 = no limit)")
+	maxSessions := fl.Int("max-sessions", 0, fmt.Sprintf("most terminal sessions and port bridges one sandbox may have open at once (0 = %d / %d, from the default limit of processes of a sandbox)", 4096, sandbox.SessionCost))
 	cpus := fl.Float64("default-cpus", 1, "CPUs of sandboxes that do not set them")
 	memory := fl.Int("default-memory-mb", 1024, "memory of sandboxes that do not set it, in MiB")
 	policy := fl.String("network-policy", "", "the network policy that keeps sandboxes apart; empty: none")
@@ -368,7 +369,7 @@ func runAPI(args []string) error {
 		StatePath: filepath.Join(*stateDir, "state.json"),
 		Runtime:   det.Runtime, Isolation: det.Isolation,
 		DefaultImage: *image, DefaultTimeout: *timeout, MaxTimeout: *maxTimeout,
-		MaxSandboxes: *maxSandboxes, DefaultCPUs: *cpus, DefaultMemoryMB: *memory,
+		MaxSandboxes: *maxSandboxes, MaxSessions: *maxSessions, DefaultCPUs: *cpus, DefaultMemoryMB: *memory,
 		Version: version, Log: log,
 	})
 	if err != nil {

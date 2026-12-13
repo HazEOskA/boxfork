@@ -49,6 +49,11 @@ api:
   defaultTimeout: 5m
   maxTimeout: 0s
   maxSandboxes: 0
+  # The most terminal sessions and port bridges one sandbox has open at
+  # once. Each is a process of the helper in the sandbox's pod, which counts
+  # against the limit of processes of its node (the kubelet's podPidsLimit),
+  # and a sandbox at that limit ends. 0 is 128.
+  maxSessions: 0
   defaultCPUs: 1
   defaultMemoryMB: 1024
   # The longest wait for a sandbox's pod to run, with its image pulled.
