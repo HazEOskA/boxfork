@@ -71,6 +71,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           sudo env URL="$URL" ISOLATION=gvisor RESTART="systemctl restart boxfork" \
+            KILL_API="systemctl kill -s KILL boxfork; systemctl restart boxfork" \
             sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
 
       # The checks of a port need python3 for the servers in the sandbox,

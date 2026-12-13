@@ -502,6 +502,7 @@ else
 	bad "a client that reads nothing for 75 seconds"
 fi
 check "no helper of a bridge is left after the stall" until_true 900 no_proc "$c" "guest bridge"
+check "and no helper of a session is left after the stall" until_true 900 no_proc "$c" "guest session"
 if [ -n "${conns_before:-}" ]; then
 	# What the cut leaves in the API service: client-go keeps the goroutine
 	# of its heartbeat and the connection of an exec whose write timed out,

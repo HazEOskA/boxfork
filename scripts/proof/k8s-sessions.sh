@@ -218,7 +218,7 @@ if [ -z "$ONLY" ] || [ "$ONLY" = shell ]; then
 	# its pod: the process of the API service is a process of the node.
 	sockets="nsenter -t \$(pgrep -o -f 'boxfork-operator api') -n ss -tno state established 'sport = :7070'"
 	conns="nsenter -t \$(pgrep -o -f 'boxfork-operator api') -n ss -tn state established 'dport = :443 or dport = :6443'"
-	proof -e RESTART=/opt/proof/restart -e SOCKETS="$sockets" -e API_CONNS="$conns" -e API_DEPLOY="$RELEASE-api" "$CLIENT" sh /src/scripts/proof/shell.sh 2>&1 | tee "$T/shell" | sed 's/^/      /'
+	proof -e RESTART=/opt/proof/restart -e KILL_API="kill -9 \$(pgrep -o -f 'boxfork-operator api')" -e SOCKETS="$sockets" -e API_CONNS="$conns" -e API_DEPLOY="$RELEASE-api" "$CLIENT" sh /src/scripts/proof/shell.sh 2>&1 | tee "$T/shell" | sed 's/^/      /'
 	n="$(grep -c '^FAIL' "$T/shell")"
 	if grep -q '^== done, 0 failed' "$T/shell"; then pass "shell.sh: $(grep -c '^PASS' "$T/shell") checks passed"; else bad "shell.sh: $n checks failed"; fi
 fi

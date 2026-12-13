@@ -37,6 +37,10 @@ URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
 RESTART="${RESTART:-}"
+# KILL_API is the command that kills the daemon or the API service with
+# SIGKILL, as a crash ends it, and has it start again: on a machine,
+# "systemctl kill -s KILL boxfork; systemctl restart boxfork".
+KILL_API="${KILL_API:-}"
 PLATFORM="${PLATFORM:-docker}"
 NS="${NS:-boxfork}"
 SOCKETS="${SOCKETS:-}"
@@ -616,7 +620,9 @@ if [ "$PLATFORM" = kubernetes ]; then
 	slow_session 75 'exec cat /dev/zero'
 	check "a client that takes nothing of an output without end is cut (status $status, after ${took}s)" test "$status" != 0
 	has "and it is told that the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+	has "and it is told that its own pause is why" "$(cat "$T/slow.err")" "left its output waiting"
 	check "and the program of the session is ended" until_true 600 no_proc "$(cid "$sb")" "cat /dev/zero"
+	check "and no helper of a session is left" until_true 600 no_proc "$(cid "$sb")" "guest session"
 	if [ -n "${conns_before:-}" ]; then
 		# What a cut leaves in the API service: client-go keeps the goroutine
 		# of its heartbeat and the connection of an exec whose write timed
@@ -627,6 +633,58 @@ if [ "$PLATFORM" = kubernetes ]; then
 		same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
 	fi
 fi
+echo "== 12b. nothing of a session is left after each kind of end"
+# Nothing reads what such a session writes, so its program and, on
+# Kubernetes, the helper of its session must end, or they hold processes of
+# the sandbox for good. The sandbox still runs; each count reads its
+# processes.
+# leftover <text...>: true when the sandbox answered and no helper of a
+# session and no process with one of the texts is left in it.
+leftover_none() {
+	list="$(procs_of "$(cid "$sb")")" || return 1
+	printf '%s\n' "$list" | grep -q -e 'guest session' && return 1
+	for text in "$@"; do printf '%s\n' "$list" | grep -q -- "$text" && return 1; done
+	return 0
+}
+counts() { procs_of "$(cid "$sb")" | grep -c -e 'guest session' -e "$1"; }
+# A client killed while its output is pending, five at once.
+for i in 1 2 3 4 5; do
+	( bx shell "$sb" -- /bin/sh -c 'exec seq 1 100000001' </dev/null >/dev/null 2>&1 & p=$!; sleep 2; kill -9 "$p" ) &
+done
+wait
+if until_true 900 leftover_none "seq 1 100000001"; then
+	pass "nothing is left of five sessions whose clients were killed with output pending"
+else
+	bad "of five sessions whose clients were killed, $(counts "seq 1 100000001") helpers and programs are left after 90s"
+fi
+if [ -n "$KILL_API" ]; then
+	# The daemon or the API service is killed under sessions: two that
+	# wait, and one whose output its client does not take.
+	bx shell "$sb" -- /bin/sh -c 'exec sleep 612' </dev/null >/dev/null 2>&1 &
+	k1=$!
+	bx shell "$sb" -- /bin/sh -c 'exec sleep 612' </dev/null >/dev/null 2>&1 &
+	k2=$!
+	rm -f "$T/stuck"
+	mkfifo "$T/stuck"
+	( exec 3<"$T/stuck"; sleep 600 ) &
+	stuckreader=$!
+	bx shell "$sb" -- /bin/sh -c 'exec seq 1 100000002' </dev/null >"$T/stuck" 2>/dev/null &
+	k3=$!
+	until_true 300 has_proc "$(cid "$sb")" "sleep 612" || bad "the sessions before the kill did not start"
+	sh -c "$KILL_API" >/dev/null 2>&1 || bad "the daemon could not be killed with: $KILL_API"
+	until_true 1800 curl -fsS "$URL/v1/health" >/dev/null || bad "the daemon is not back after: $KILL_API"
+	if until_true 1500 leftover_none "sleep 612" "seq 1 100000002"; then
+		pass "nothing is left of three sessions whose daemon was killed"
+	else
+		bad "of three sessions whose daemon was killed, $(counts "sleep 612") helpers and programs are left after 150s"
+	fi
+	kill -9 "$k1" "$k2" "$k3" "$stuckreader" 2>/dev/null
+	wait "$k1" "$k2" "$k3" "$stuckreader" 2>/dev/null
+	same "and the sandbox still runs a command" "$(bx exec "$sb" "echo alive" 2>&1)" "alive"
+else
+	echo "SKIP  a kill of the daemon under sessions: give KILL_API"
+fi
+
 # A peer that is really gone is found by TCP keep-alive, which Go puts on
 # each connection that it accepts.
 if [ -n "$SOCKETS" ] || command -v ss >/dev/null 2>&1; then
