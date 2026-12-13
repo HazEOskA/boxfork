@@ -228,3 +228,37 @@ func TestASessionEndsWithItsProgramAndNotWithItsBackgroundJob(t *testing.T) {
 		t.Fatalf("the output is %q, want %q", out.String(), want)
 	}
 }
+
+// A reader that takes its time gets the whole output and the status of the
+// program, also when the program ended long before: the end of the program
+// does not cut what its outputs still hold. Only an output that sits idle
+// once the program ended, as one that a job in the background holds, is
+// let go.
+func TestASessionKeepsTheOutputThatItsReaderHasNotTakenYet(t *testing.T) {
+	cmd := sessionCmd(t)
+	// Less than the pipes on the way hold, so the program ends while its
+	// output still waits for the reader.
+	const size = 128 << 10
+	cmd.Stdin = bytes.NewReader(specFrame(t, SessionSpec{Argv: []string{"sh", "-c", "head -c 131072 /dev/zero; exit 3"}}))
+	outR, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out := bufio.NewReader(outR)
+	line(t, out)
+	line(t, out)
+	// The program writes its output and ends while nobody reads.
+	time.Sleep(2 * time.Second)
+	got, _ := io.ReadAll(out)
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("the session ended with %v, want the program's status 3", err)
+	}
+	if len(got) != size {
+		t.Fatalf("the reader got %d bytes of the program's %d", len(got), size)
+	}
+}

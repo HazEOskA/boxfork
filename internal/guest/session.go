@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -168,8 +168,10 @@ func execSession(path string, spec SessionSpec, env []string, errOut io.Writer) 
 
 // superviseSession runs the program as a child, with this process's input,
 // and copies its two outputs to this process's own. Once the program ends,
-// the outputs get drainGrace more, as a command of `guest run` does, and
-// this process ends with the status of the program.
+// this process ends with its status as soon as each output is done: at its
+// end, or once it sat idle for drainGrace, as with a job that the program
+// left in the background. An output that still holds bytes for a reader
+// that is slow is not idle: what the program wrote all reaches the reader.
 //
 // The reason is the exec of Kubernetes: its stream ends only when the last
 // process that holds its output closes it. A job that the program leaves in
@@ -198,16 +200,10 @@ func superviseSession(path string, spec SessionSpec, env []string, in io.Reader,
 	}
 	outW.Close()
 	errW.Close()
-	var pumps sync.WaitGroup
-	pumps.Add(2)
-	go func() { defer pumps.Done(); io.Copy(out, outR) }()
-	go func() { defer pumps.Done(); io.Copy(errOut, errR) }()
+	pumps := []*pump{newPump(outR, out), newPump(errR, errOut)}
 	err = cmd.Wait()
-	drained := make(chan struct{})
-	go func() { pumps.Wait(); close(drained) }()
-	select {
-	case <-drained:
-	case <-time.After(drainGrace):
+	for _, p := range pumps {
+		p.finish()
 	}
 	var exit *exec.ExitError
 	switch {
@@ -221,5 +217,56 @@ func superviseSession(path string, spec SessionSpec, env []string, in io.Reader,
 	default:
 		fmt.Fprintf(errOut, "guest session: %s: %v\n", spec.Argv[0], err)
 		return 126
+	}
+}
+
+// pump copies one output of the program of a session.
+type pump struct {
+	r    *os.File
+	done chan struct{}
+	// idleSince is when the pump last began to wait in a read, in
+	// nanoseconds of the clock; 0 while it moves bytes. A read waits only
+	// on an empty pipe.
+	idleSince atomic.Int64
+}
+
+func newPump(r *os.File, w io.Writer) *pump {
+	p := &pump{r: r, done: make(chan struct{})}
+	go func() {
+		defer close(p.done)
+		buf := make([]byte, 32<<10)
+		for {
+			p.idleSince.Store(time.Now().UnixNano())
+			n, err := r.Read(buf)
+			p.idleSince.Store(0)
+			if n > 0 {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return p
+}
+
+// finish waits for the output to end, or to sit idle for drainGrace, and
+// then lets go of it.
+func (p *pump) finish() {
+	tick := time.NewTicker(drainGrace / 6)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-tick.C:
+		}
+		if since := p.idleSince.Load(); since != 0 && time.Since(time.Unix(0, since)) >= drainGrace {
+			p.r.Close()
+			<-p.done
+			return
+		}
 	}
 }
