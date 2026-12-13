@@ -360,6 +360,9 @@ func runAPI(args []string) error {
 		Engine: eng, Helper: helper,
 		StatePath: filepath.Join(*stateDir, "state.json"),
 		Runtime:   det.Runtime, Isolation: det.Isolation,
+		// Not in this step: a pod of a sandbox has one RuntimeClass, and
+		// nothing here has decided what a trusted one would be.
+		NoTrusted:    "the API service on Kubernetes has no trusted level: a trusted sandbox, a plain container without gVisor, exists only on a daemon with a container engine that its administrator starts with --allow-trusted. Leave isolation out",
 		DefaultImage: *image, DefaultTimeout: *timeout, MaxTimeout: *maxTimeout,
 		MaxSandboxes: *maxSandboxes, DefaultCPUs: *cpus, DefaultMemoryMB: *memory,
 		Version: version, Log: log,

@@ -21,6 +21,8 @@ func TestTheProcessIsolationModeRefusesWhatItCannotMeet(t *testing.T) {
 	}{
 		{"another container engine", map[string]bool{"docker-host": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--docker-host"},
 		{"name servers of its own", map[string]bool{"dns": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--dns"},
+		// A trusted sandbox is a plain container, and this mode makes none.
+		{"trusted sandboxes", map[string]bool{"allow-trusted": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--allow-trusted"},
 		{"an image to start from", map[string]bool{"default-image": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--default-image"},
 		{"the metadata service kept away", nil, metaRequire, sandbox.GPUCheckOff, "nvidia", 64, "--block-metadata require"},
 		{"the GPUs checked", nil, metaOff, sandbox.GPUCheckRequire, "nvidia", 64, "--gpu-check require"},

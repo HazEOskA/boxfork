@@ -142,6 +142,7 @@ func serve(args []string) error {
 	fl.Var(&passEnv, "pass-env", "with --isolation process: the name of a variable of this daemon's environment that every sandbox gets as well, beside PATH, LD_LIBRARY_PATH, LANG, LC_ALL, TZ and the NVIDIA_* and CUDA_* variables; may be repeated")
 	blockMetadata := fl.String("block-metadata", metaAuto, "keep sandboxes from the cloud's metadata service, which hands out the machine's credentials: auto (where the daemon can set the machine's firewall, with a warning where it cannot), require (do not start where it cannot), or off")
 	gpuCheck := fl.String("gpu-check", sandbox.GPUCheckAuto, "ask each new GPU sandbox which GPUs it sees: auto (remove it on a wrong answer, accept one that cannot look), require (remove that one too), or off")
+	allowTrusted := fl.Bool("allow-trusted", false, "permit a request to ask for a trusted sandbox: a plain container without gVisor and without Linux capabilities, for your own code that does not run under gVisor. The kernel of this machine is open to the code in such a sandbox, and a model that a client gives the tools can ask for one too, so permit it only where all code that clients run is trusted")
 	joinFlags := join.AddFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -196,6 +197,9 @@ func serve(args []string) error {
 		remote   bool
 		facts    *process.Facts
 		imageRef = *image
+		// trusted is the runtime of a trusted sandbox, and noTrusted why
+		// this daemon has no such level.
+		trusted, noTrusted string
 	)
 	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
 		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
@@ -212,6 +216,7 @@ func serve(args []string) error {
 		// container. The name says so, and it is the only one a create
 		// request may give.
 		imageRef = sandbox.ProcessImage
+		noTrusted = processNoTrusted
 		if !set["gpu-check"] {
 			// The engine checks the GPUs itself: it refuses a GPU whose
 			// device file it cannot find, and Landlock, not what a sandbox
@@ -265,6 +270,13 @@ func serve(args []string) error {
 		}
 		if iso == sandbox.IsolationContainer {
 			log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+		}
+		if *allowTrusted {
+			if trusted, err = trustedRuntime(einfo); err != nil {
+				return err
+			}
+			log.Warn("trusted sandboxes are permitted (--allow-trusted): a request, and a model that a client gives the tools, can ask for a sandbox without gVisor, and the kernel of this machine is open to the code in it. See docs/security.md.",
+				"runtime", trusted)
 		}
 		eng = dockerEng
 	}
@@ -342,6 +354,9 @@ func serve(args []string) error {
 		StatePath:      filepath.Join(*dataDir, "state.json"),
 		Runtime:        runtime,
 		Isolation:      iso,
+		AllowTrusted:   *allowTrusted,
+		TrustedRuntime: trusted,
+		NoTrusted:      noTrusted,
 		PidsLimit:      *pidsLimit,
 		GPUDriver:      *gpuDriver,
 		GPUCheck:       *gpuCheck,
@@ -391,7 +406,7 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
-		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
+		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from, AllowTrusted: *allowTrusted},
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -399,7 +414,7 @@ func serve(args []string) error {
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
-	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
+	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "allow_trusted", *allowTrusted, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
 	if tlsConf == nil && !isLoopback(ln.Addr().String()) {
 		log.Warn("the API is reachable from other machines over plain HTTP: the key and everything sent travel unencrypted. Put it behind TLS or listen on 127.0.0.1.")
 	}

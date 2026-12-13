@@ -937,3 +937,26 @@ func TestTools(t *testing.T) {
 		t.Fatalf("an unknown tool: %d %v", status, body)
 	}
 }
+
+// The control service says that trusted sandboxes are permitted only where
+// every cluster permits them: a request for one can go to any cluster.
+func TestTrustedSandboxesArePermittedOnlyWhereEveryClusterPermitsThem(t *testing.T) {
+	ctl := startControl(t, t.TempDir(), "", options{})
+	daemon := func(cluster string, allow bool) {
+		d, err := apitest.New(t.TempDir(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Server.Info.AllowTrusted = allow
+		joinAgain(t, d, ctl.addr, cluster, "tok-"+cluster, nil)
+		ctl.waitJoined(t, cluster)
+	}
+	daemon("a", true)
+	if info, err := ctl.api.Info(bg); err != nil || !info.AllowTrusted {
+		t.Fatalf("one cluster that permits them: %+v %v", info, err)
+	}
+	daemon("b", false)
+	if info, err := ctl.api.Info(bg); err != nil || info.AllowTrusted {
+		t.Fatalf("one cluster of two that permits them: %+v %v", info, err)
+	}
+}

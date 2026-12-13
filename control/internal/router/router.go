@@ -1051,7 +1051,7 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if answered == 0 {
-			out.NetworkIsolated, out.MetadataBlocked, out.Snapshots = true, true, true
+			out.NetworkIsolated, out.MetadataBlocked, out.Snapshots, out.AllowTrusted = true, true, true, true
 		}
 		answered++
 		if out.Isolation != sandbox.IsolationContainer {
@@ -1060,6 +1060,8 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		out.NetworkIsolated = out.NetworkIsolated && i.NetworkIsolated
 		out.MetadataBlocked = out.MetadataBlocked && i.MetadataBlocked
 		out.Snapshots = out.Snapshots && i.Snapshots
+		// A request for a trusted sandbox can go to any cluster.
+		out.AllowTrusted = out.AllowTrusted && i.AllowTrusted
 		out.GPUs += i.GPUs
 		out.Sandboxes += i.Sandboxes
 	}

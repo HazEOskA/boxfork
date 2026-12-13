@@ -20,6 +20,11 @@ const processMaxFiles = 8192
 // nor the memory of a sandbox, as a client that asks for either is told.
 const processNoLimits = "in the process isolation mode a sandbox is a set of processes of the container the daemon runs in, and that container's control groups are read-only, so nothing holds a sandbox to a number of CPUs or to an amount of memory"
 
+// processNoTrusted is why a daemon in the process isolation mode refuses a
+// request for a trusted sandbox. The two are not the same thing: that mode
+// is a mode of the whole daemon, and trusted is a level of one container.
+const processNoTrusted = "this daemon is in the process isolation mode, which makes no containers: each sandbox is a folder and a Linux user of its own, without gVisor and without a container. A trusted sandbox is a plain container without gVisor, a level of one sandbox on a daemon with a container engine, so this daemon has no such level. Leave isolation out"
+
 // processFlags refuses the settings that the process isolation mode cannot
 // meet. Each one is refused where the daemon starts, and not later where a
 // sandbox would quietly go without it.
@@ -29,6 +34,9 @@ func processFlags(set map[string]bool, blockMetadata, gpuCheck, gpuDriver string
 	}
 	if set["default-image"] {
 		return fmt.Errorf("--default-image cannot be used with --isolation %s: a sandbox of that mode has no image of its own. It runs the programs of this container, and every sandbox reports the image %s, so that no sandbox claims an image it is not", sandbox.IsolationProcess, sandbox.ProcessImage)
+	}
+	if set["allow-trusted"] {
+		return fmt.Errorf("--allow-trusted cannot be used with --isolation %s: a trusted sandbox is a plain container without gVisor, one level of one sandbox on a daemon with a container engine, and that mode makes no containers. Every sandbox of that mode runs without a container already; it is for your own code only", sandbox.IsolationProcess)
 	}
 	if set["dns"] {
 		return fmt.Errorf("--dns cannot be used with --isolation %s: the sandboxes of that mode use the name servers of this container, which is one file for all of them and not a sandbox's to write. Set the name servers of the container itself", sandbox.IsolationProcess)
