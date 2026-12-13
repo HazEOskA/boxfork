@@ -282,3 +282,57 @@ func TestTheOperatorWaitsForTheLeaseOfItsRelease(t *testing.T) {
 		t.Error("without --leader-elect the operator waits for a lease")
 	}
 }
+
+// The API service ends the sessions that it has before it stops, as a
+// daemon does (decision 24). Its clients lose their connection with it, and
+// the engine keeps the program of a session open, so only the hangup of the
+// API service ends that program. A rollout of the API service is such a
+// stop.
+func TestTheAPIServiceEndsItsSessionsWhenItStops(t *testing.T) {
+	d, err := apitest.New(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, slog.New(slog.DiscardHandler), d.Server, ln, nil) }()
+
+	c, err := client.New("http://"+ln.Addr().String(), apitest.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := c.Create(context.Background(), client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := true
+	sh, err := c.Shell(context.Background(), sb.ID, client.ShellOptions{TTY: &terminal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	if d.Engine.TTYsOpen() != 1 {
+		t.Fatalf("%d programs of sessions run, want 1", d.Engine.TTYsOpen())
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not return after its context ended")
+	}
+	if n := d.Engine.TTYsOpen(); n != 0 {
+		t.Fatalf("the stop of the API service left %d programs of sessions running", n)
+	}
+	if hung := d.Engine.HangUps(); len(hung) != 1 {
+		t.Fatalf("the stop sent %d hangups, want 1", len(hung))
+	}
+}

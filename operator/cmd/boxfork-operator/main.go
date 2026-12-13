@@ -472,6 +472,15 @@ func serve(ctx context.Context, log *slog.Logger, srv *api.Server, ln net.Listen
 	// The sandboxes keep running: they are recorded and taken up again on
 	// the next start.
 	log.Info("shutting down; sandboxes keep running")
+	// The sessions end first, as on a daemon (stopServing in cmd/boxfork):
+	// Shutdown does not wait for an upgraded connection, and the engine
+	// keeps the program of a session open after its client is gone, so the
+	// hangup is what ends it. Each step has a budget of its own, so a
+	// sandbox that answers its hangup slowly takes none of the time of the
+	// requests.
+	sessCtx, cancelSessions := context.WithTimeout(context.Background(), 5*time.Second)
+	srv.Manager.EndSessions(sessCtx)
+	cancelSessions()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutCtx); err != nil {
