@@ -93,6 +93,11 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// ExecPolicyLag is the longest an exec waits for the chart's admission
+	// policy to see the pod of a new sandbox. The operator puts the pod on
+	// the policy's list once it makes the pod, and the API server sees the
+	// list some time after that.
+	ExecPolicyLag time.Duration
 	// PolicyWait is the longest the network check waits for the operator to
 	// see the network policy in effect on the pods of its sandboxes.
 	PolicyWait time.Duration
@@ -154,6 +159,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.CloseGrace == 0 {
 		cfg.CloseGrace = 2 * time.Second
+	}
+	if cfg.ExecPolicyLag == 0 {
+		cfg.ExecPolicyLag = 10 * time.Second
 	}
 	if cfg.PolicyWait == 0 {
 		cfg.PolicyWait = 30 * time.Second

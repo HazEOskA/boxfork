@@ -493,3 +493,83 @@ func TestAMoveCutsASession(t *testing.T) {
 		t.Fatal("a session that a move cut has an exit status")
 	}
 }
+
+// denial is what client-go gives for an exec that the chart's admission
+// policy refuses, as the API server of Kubernetes 1.37 words it.
+func denial(pod string) error {
+	return fmt.Errorf(`unable to upgrade connection: pods %q is forbidden: ValidatingAdmissionPolicy 'boxfork-bf-exec' with binding 'boxfork-bf-exec' denied request: the API service of boxfork runs processes only in the pods of its sandboxes, and %s is not one`, pod, pod)
+}
+
+// The admission policy sees the pod of a new sandbox some time after the
+// operator lists it. A command and a session that the policy refuses in
+// that time run once it lets them; one that it keeps refusing gets the
+// refusal.
+func TestAnExecWaitsForThePolicyToSeeANewPod(t *testing.T) {
+	var mu sync.Mutex
+	refusals := 3
+	b := newBed(t, func(_ context.Context, pod string, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if refusals > 0 {
+			refusals--
+			return denial(pod)
+		}
+		io.WriteString(stdout, "ran")
+		return nil
+	})
+	id, err := b.e.Create(ctx, spec("boxfork-sbx_abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(s.Stdout)
+	if err != nil || string(got) != "ran" {
+		t.Fatalf("the command gave %q, %v after the policy let it run", got, err)
+	}
+
+	// A session too.
+	h := &theHelper{}
+	_, b2, sid := onKubernetes(t, h)
+	refused := 2
+	b2.e.cfg.Exec = sessionFunc(func(ctx context.Context, pod string, s SessionIO) error {
+		mu.Lock()
+		if refused > 0 {
+			refused--
+			mu.Unlock()
+			return denial(pod)
+		}
+		mu.Unlock()
+		return h.Session(ctx, ns, pod, v1alpha1.ContainerName, []string{guest.Path, "session"}, s)
+	})
+	st, err := b2.e.ExecPipes(ctx, sid, engine.ExecSpec{Argv: []string{"echo", "a session"}})
+	if err != nil {
+		t.Fatalf("the session after the policy let it: %v", err)
+	}
+	st.Close()
+
+	// A refusal that does not end is the answer, after the bound.
+	b2.e.cfg.ExecPolicyLag = 300 * time.Millisecond
+	b2.e.cfg.Exec = sessionFunc(func(_ context.Context, pod string, _ SessionIO) error { return denial(pod) })
+	start := time.Now()
+	_, err = b2.e.ExecPipes(ctx, sid, engine.ExecSpec{Argv: []string{"true"}})
+	if err == nil || !strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+		t.Fatalf("a session that the policy keeps refusing gave %v", err)
+	}
+	if took := time.Since(start); took < 300*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("the refusal came after %v, want after the bound of 300ms", took)
+	}
+}
+
+// sessionFunc stands in for the exec of a session alone.
+type sessionFunc func(ctx context.Context, pod string, s SessionIO) error
+
+func (f sessionFunc) Stream(context.Context, string, string, string, []string, io.Reader, io.Writer, io.Writer) error {
+	return errors.New("this test runs no command")
+}
+
+func (f sessionFunc) Session(ctx context.Context, _, pod, _ string, _ []string, s SessionIO) error {
+	return f(ctx, pod, s)
+}

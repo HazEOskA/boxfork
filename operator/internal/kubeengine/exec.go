@@ -190,6 +190,33 @@ func (e *Engine) watchMove(ctx context.Context, sb *v1alpha1.Sandbox, p *corev1.
 	}
 }
 
+// admitted runs an exec again while the chart's admission policy refuses
+// it, for a maximum of ExecPolicyLag: the policy sees the pod of a new
+// sandbox some time after the operator lists it. A refused exec moved no
+// byte, so the next try starts from the same input. Any other end of the
+// exec is its answer.
+func (e *Engine) admitted(ctx context.Context, run func() error) error {
+	deadline := time.Now().Add(e.cfg.ExecPolicyLag)
+	for {
+		err := run()
+		if !deniedByPolicy(err) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// deniedByPolicy says whether the API server refused an exec by an
+// admission policy. client-go gives the refusal of the upgrade in words
+// only when it fell back to SPDY, so the words are what is read.
+func deniedByPolicy(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "forbidden: ValidatingAdmissionPolicy")
+}
+
 type closer func() error
 
 func (c closer) Close() error { return c() }
@@ -224,7 +251,9 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 		cancel()
 	})
 	go func() {
-		err := e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
+		err := e.admitted(sctx, func() error {
+			return e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
+		})
 		var exited utilexec.ExitError
 		if errors.As(err, &exited) {
 			// It ran and ended. Its output ends as it would on Docker; what

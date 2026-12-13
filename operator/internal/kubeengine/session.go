@@ -182,7 +182,9 @@ func (e *Engine) session(ctx context.Context, id string, spec engine.ExecSpec, t
 		cancel()
 	})
 	go func() {
-		err := e.cfg.Exec.Session(sctx, e.cfg.Namespace, p.Name, v1alpha1.ContainerName, []string{guest.Path, "session"}, sio)
+		err := e.admitted(sctx, func() error {
+			return e.cfg.Exec.Session(sctx, e.cfg.Namespace, p.Name, v1alpha1.ContainerName, []string{guest.Path, "session"}, sio)
+		})
 		s.end(err)
 		inR.CloseWithError(io.ErrClosedPipe)
 		cancel()
