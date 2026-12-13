@@ -96,7 +96,11 @@ func obj(required []string, props map[string]any) map[string]any {
 
 func prop(typ, desc string) map[string]any { return map[string]any{"type": typ, "description": desc} }
 
-const sandboxIDDesc = "The sandbox to use, as returned by sandbox_create. In a session (the MCP server or an SDK tool session) it can be left out: the session's own sandbox is used, and started on first use."
+const sandboxIDDesc = "The sandbox to use, as returned by sandbox_create. In a session (the MCP server or an SDK tool session) it can be left out: the session's own sandbox is used, and started on first use. " + onlyOwn
+
+// onlyOwn is the rule of a session that the model must know before it names
+// a sandbox.
+const onlyOwn = "A session works only with the sandboxes it started, unless it is set to all sandboxes: the id of any other sandbox is not found."
 
 var list = []Tool{
 	{
@@ -106,8 +110,8 @@ var list = []Tool{
 			"Returns its sandbox_id. Use this when you need a specific image, a GPU, more memory, or a second sandbox; for ordinary work in a session, sandbox_exec starts one for you.",
 		InputSchema: obj(nil, map[string]any{
 			"image":           prop("string", "Container image to start from, for example \"python:3.12\". Left out, the host's default image is used."),
-			"snapshot":        prop("string", "A snapshot_id from sandbox_snapshot to start from instead of an image: the new sandbox has that sandbox's files."),
-			"gpu":             prop("integer", "How many whole GPUs to attach. Left out or 0, none. Fails if that many are not free."),
+			"snapshot":        prop("string", "A snapshot_id from sandbox_snapshot to start from instead of an image: the new sandbox has that sandbox's files. In a session, a snapshot this session made."),
+			"gpu":             prop("integer", "How many whole GPUs to attach. Left out or 0, none. Fails if that many are not free, or if a session would then hold more GPUs than its limit."),
 			"cpus":            prop("number", "CPU cores, for example 2."),
 			"memory_mb":       prop("integer", "Memory in MiB."),
 			"timeout_seconds": prop("number", "How long the sandbox lives before it is removed. Left out, the host's default."),
@@ -173,7 +177,7 @@ var list = []Tool{
 		Title:          "Fork a sandbox",
 		Description: "Make copies of a sandbox, each a new sandbox with the same files, to try several approaches side by side from one prepared state. " +
 			"The copies have the files but none of the running processes, and changes in one do not reach the others. Returns their sandbox_ids. " +
-			"A copy of a GPU sandbox needs a free GPU of its own unless gpu is set to 0.",
+			"A copy of a GPU sandbox needs a free GPU of its own unless gpu is set to 0, and it counts towards a session's limit of GPUs.",
 		InputSchema: obj(nil, map[string]any{
 			"sandbox_id":      prop("string", sandboxIDDesc),
 			"count":           prop("integer", fmt.Sprintf("How many copies, 1 to %d. Default 1.", sandbox.MaxFork)),
@@ -190,13 +194,14 @@ var list = []Tool{
 			"Everything written since is lost, and its running processes are stopped: a command still running in it at that moment fails.",
 		InputSchema: obj([]string{"snapshot_id"}, map[string]any{
 			"sandbox_id":  prop("string", sandboxIDDesc),
-			"snapshot_id": prop("string", "The snapshot whose files the sandbox gets."),
+			"snapshot_id": prop("string", "The snapshot whose files the sandbox gets. In a session, a snapshot this session made."),
 		}),
 	},
 	{
-		Name:        "sandbox_list",
-		Title:       "List sandboxes",
-		Description: "List the sandboxes that exist on this host, with their image, state, GPUs and when they expire.",
+		Name:  "sandbox_list",
+		Title: "List sandboxes",
+		Description: "List the sandboxes that exist on this host, with their image, state, GPUs and when they expire. " +
+			"A session lists only the sandboxes it started, unless it is set to all sandboxes.",
 		ReadOnly:    true,
 		InputSchema: obj(nil, map[string]any{}),
 	},
@@ -206,7 +211,7 @@ var list = []Tool{
 		Description: "Stop a sandbox and delete everything in it. Its GPUs are freed. This cannot be undone; take a snapshot first if the files matter.",
 		Destructive: true,
 		InputSchema: obj([]string{"sandbox_id"}, map[string]any{
-			"sandbox_id": prop("string", "The sandbox to remove."),
+			"sandbox_id": prop("string", "The sandbox to remove. "+onlyOwn),
 		}),
 	},
 	{
@@ -273,7 +278,11 @@ const (
 
 const needID = "sandbox_id is required here. Start a sandbox with sandbox_create and pass its id."
 
-// explain turns a failure into words a model can act on.
+// Explain turns a failure into words a model can act on. A session uses it to
+// answer for a sandbox it keeps from the model exactly as for one that does
+// not exist.
+func Explain(err error) Result { return explain(err) }
+
 func explain(err error) Result {
 	var (
 		inv   *sandbox.InvalidError

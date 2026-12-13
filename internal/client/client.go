@@ -506,6 +506,11 @@ func (c *Client) ListSnapshots(ctx context.Context) ([]sandbox.Snapshot, error) 
 	return out.Snapshots, c.call(ctx, "GET", "/v1/snapshots", nil, nil, &out)
 }
 
+func (c *Client) GetSnapshot(ctx context.Context, id string) (sandbox.Snapshot, error) {
+	var out sandbox.Snapshot
+	return out, c.call(ctx, "GET", "/v1/snapshots/"+url.PathEscape(id), nil, nil, &out)
+}
+
 func (c *Client) DeleteSnapshot(ctx context.Context, id string) error {
 	return c.call(ctx, "DELETE", "/v1/snapshots/"+url.PathEscape(id), nil, nil, nil)
 }

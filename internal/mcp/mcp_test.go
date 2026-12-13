@@ -49,6 +49,13 @@ func connect(t *testing.T, change func(*mcp.Session)) *agent {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return join(t, d, dir, change)
+}
+
+// join connects an agent, with a session of its own, to a daemon that may
+// serve other agents too.
+func join(t *testing.T, d *apitest.Daemon, dir string, change func(*mcp.Session)) *agent {
+	t.Helper()
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
 	c, err := client.New(ts.URL, apitest.Key)
@@ -406,15 +413,17 @@ func TestSandboxesLiveWhileUsed(t *testing.T) {
 		t.Fatalf("a sandbox with a chosen timeout of 60s now expires in %v", left(chosen))
 	}
 
-	// One the session did not start is not touched either.
-	outside, err := a.d.Manager.Create(context.Background(), sandbox.CreateRequest{})
+	// One the session did not start is not touched either, by a session
+	// that may use it.
+	all := connect(t, func(s *mcp.Session) { s.AllSandboxes = true })
+	outside, err := all.d.Manager.Create(context.Background(), sandbox.CreateRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.d.Manager.SetTimeout(outside.ID, time.Minute)
-	a.ok("sandbox_exec", obj{"sandbox_id": outside.ID, "command": "true"})
-	if left(outside.ID) > time.Minute {
-		t.Fatalf("someone else's sandbox had its expiry moved to %v", left(outside.ID))
+	all.d.Manager.SetTimeout(outside.ID, time.Minute)
+	all.ok("sandbox_exec", obj{"sandbox_id": outside.ID, "command": "true"})
+	if sb, _ := all.d.Manager.Get(outside.ID); time.Until(*sb.ExpiresAt) > time.Minute {
+		t.Fatalf("someone else's sandbox had its expiry moved to %v", time.Until(*sb.ExpiresAt))
 	}
 }
 

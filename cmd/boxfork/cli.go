@@ -963,7 +963,10 @@ func runMCP(args []string) error {
 	fl.IntVar(&opt.gpu, "gpu", 0, "GPUs for the session's own sandbox")
 	fl.DurationVar(&opt.idle, "idle-timeout", 30*time.Minute, "remove a sandbox the session started once it has gone unused this long")
 	fl.IntVar(&opt.maxSandboxes, "max-sandboxes", 16, "most sandboxes the session may have at once (0 = no limit)")
-	fl.BoolVar(&opt.keep, "keep", false, "leave the session's sandboxes running when it ends")
+	maxGPUs := fl.Int("max-gpus", 0, "most GPUs the session's sandboxes may hold at once (0 = no limit)")
+	name := fl.String("session", "", "name of the session: its sandboxes carry it, and a later session of that name takes them back (default: $BOXFORK_SESSION, else a new name)")
+	all := fl.Bool("all-sandboxes", false, "let the agent see and use every sandbox and snapshot of the daemon, not only the session's")
+	fl.BoolVar(&opt.keep, "keep", false, "leave the session's sandboxes running when it ends (default: on when the session has a name)")
 	if err := fl.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -981,13 +984,38 @@ func runMCP(args []string) error {
 	if opt.gpu < 0 {
 		return errors.New("--gpu cannot be negative")
 	}
+	if *maxGPUs < 0 {
+		return errors.New("--max-gpus cannot be negative")
+	}
+	if *maxGPUs > 0 && opt.gpu > *maxGPUs {
+		return fmt.Errorf("--gpu %d is more than --max-gpus %d: the session's own sandbox could never start", opt.gpu, *maxGPUs)
+	}
+	if *name == "" {
+		*name = os.Getenv("BOXFORK_SESSION")
+	}
+	if *name != "" {
+		if err := mcp.CheckName(*name); err != nil {
+			return err
+		}
+	}
+	// A session with a name is one that a later session carries on: what
+	// it leaves must still be there. Its sandboxes expire when unused.
+	keep := opt.keep || *name != ""
+	fl.Visit(func(f *flag.Flag) {
+		if f.Name == "keep" {
+			keep = opt.keep
+		}
+	})
 	c, err := client.New(*addr, *key)
 	if err != nil {
 		return err
 	}
 	// Standard output carries the protocol and nothing else.
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	session := &mcp.Session{Backend: c, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, Keep: opt.keep}
+	session := &mcp.Session{
+		Backend: c, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, MaxGPUs: *maxGPUs,
+		Keep: keep, Name: *name, AllSandboxes: *all,
+	}
 	srv := &mcp.Server{Session: session, Version: version, Log: log}
 
 	// However the agent goes, the session's sandboxes must not be left
