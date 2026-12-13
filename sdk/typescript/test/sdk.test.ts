@@ -722,9 +722,10 @@ describe("toolkit", () => {
     const chosen = data(await k.runTool("sandbox_create", { timeout_seconds: 60 })).id as string;
     await k.runTool("sandbox_exec", { sandbox_id: chosen, command: "true" });
     expect(await left(chosen)).toBeLessThan(61);
-    // Nor is a sandbox the toolkit did not start.
+    // Nor is a sandbox the toolkit did not start, by a toolkit that may use it.
     const outside = await Sandbox.create({ timeout: 60 });
-    await k.runTool("sandbox_exec", { sandbox_id: outside.id, command: "true" });
+    const every = kit({ allSandboxes: true });
+    expect((await every.runTool("sandbox_exec", { sandbox_id: outside.id, command: "true" })).isError).toBe(false);
     expect(await left(outside.id)).toBeLessThan(61);
   });
 
@@ -1258,6 +1259,145 @@ describe("toolkit rules", () => {
       expect([first, await Sandbox.list(), k.sandboxes]).toEqual([first, [], []]);
       // Each call either did its work before the close or says it was closed.
       for (const r of results) expect(["", "closed", "sandbox_not_found"]).toContain(r.code);
+    }
+  });
+});
+
+describe("a toolkit keeps to its own", () => {
+  const kits: Toolkit[] = [];
+  const kit = (options: ConstructorParameters<typeof Toolkit>[0] = {}) => {
+    const k = new Toolkit(options);
+    kits.push(k);
+    return k;
+  };
+  afterEach(async () => {
+    for (const k of kits.splice(0)) await k.close();
+  });
+  const data = (r: { data: unknown }) => r.data as Record<string, unknown>;
+
+  test("two toolkits on one daemon", async () => {
+    // Neither can see, use or destroy what the other made. A call that
+    // names it gets the answer an id that does not exist gets.
+    const a = kit();
+    const b = kit();
+    const f = p("theirs.txt");
+    await a.runTool("sandbox_exec", { command: "true" });
+    const theirs = data(await a.runTool("sandbox_create", { gpu: 1 })).id as string;
+    await a.runTool("sandbox_write_file", { sandbox_id: theirs, path: f, content: "a's work" });
+    const snap = data(await a.runTool("sandbox_snapshot", { sandbox_id: theirs })).snapshot_id as string;
+    await a.runTool("sandbox_fork", { sandbox_id: theirs, gpu: 0 });
+    const before = (await Sandbox.list()).length;
+
+    // What the daemon itself says of a sandbox and a snapshot that do not
+    // exist: a toolkit set to all sandboxes hands the ids on as they are.
+    const daemon = kit({ allSandboxes: true });
+    const missing = await daemon.runTool("sandbox_exec", { sandbox_id: "sbx_aaaaaaaaaaaaaaaa", command: "true" });
+    const noSnap = await daemon.runTool("sandbox_create", { snapshot: "snap_aaaaaaaaaaaaaaaa" });
+    expect([missing.code, noSnap.code]).toEqual(["sandbox_not_found", "snapshot_not_found"]);
+    const listed = await b.runTool("sandbox_list");
+    expect([listed.text, listed.data]).toEqual(["This session has no sandboxes.", { sandboxes: [] }]);
+    const calls: [string, Record<string, unknown>][] = [
+      ["sandbox_exec", { sandbox_id: theirs, command: `echo b > ${f}` }],
+      ["sandbox_read_file", { sandbox_id: theirs, path: f }],
+      ["sandbox_write_file", { sandbox_id: theirs, path: f, content: "b's" }],
+      ["sandbox_snapshot", { sandbox_id: theirs }],
+      ["sandbox_fork", { sandbox_id: theirs }],
+      ["sandbox_reset", { sandbox_id: theirs, snapshot_id: snap }],
+      ["sandbox_kill", { sandbox_id: theirs }],
+    ];
+    for (const [name, args] of calls) {
+      const r = await b.runTool(name, args);
+      expect([name, r.isError, r.code, r.text]).toEqual([name, true, missing.code, missing.text]);
+    }
+    for (const [name, args] of [["sandbox_create", { snapshot: snap }], ["sandbox_reset", { snapshot_id: snap }]] as const) {
+      const r = await b.runTool(name, args);
+      expect([name, r.isError, r.code, r.text]).toEqual([name, true, noSnap.code, noSnap.text]);
+    }
+    const gpuText = (await b.runTool("gpu_list")).text;
+    expect(gpuText).not.toContain(theirs);
+    expect(gpuText).toContain("in use by a sandbox of another session");
+
+    // None of it reached a's work, and b started nothing for it.
+    expect(readFileSync(f, "utf8")).toBe("a's work");
+    expect([(await Sandbox.list()).length, b.sandboxes]).toEqual([before, []]);
+    expect((data(await a.runTool("sandbox_list")).sandboxes as unknown[]).length).toBe(3);
+    expect((await a.runTool("gpu_list")).text).toContain("in use by " + theirs);
+    expect((await a.runTool("sandbox_reset", { sandbox_id: theirs, snapshot_id: snap })).isError).toBe(false);
+    expect((await a.runTool("sandbox_kill", { sandbox_id: theirs })).isError).toBe(false);
+  });
+
+  test("a toolkit set to all sandboxes", async () => {
+    const a = kit();
+    const theirs = data(await a.runTool("sandbox_create", {})).id as string;
+    const snap = data(await a.runTool("sandbox_snapshot", { sandbox_id: theirs })).snapshot_id as string;
+    const outside = await Sandbox.create();
+    const b = kit({ allSandboxes: true });
+    const listed = (await b.runTool("sandbox_list")).text;
+    expect(listed).toContain(theirs);
+    expect(listed).toContain(outside.id);
+    expect((await b.runTool("sandbox_exec", { sandbox_id: theirs, command: "echo b ran" })).text).toContain("b ran");
+    expect((await b.runTool("sandbox_create", { snapshot: snap })).isError).toBe(false);
+    expect((await b.runTool("sandbox_kill", { sandbox_id: theirs })).isError).toBe(false);
+    expect((await Sandbox.list()).map((s) => s.id)).not.toContain(theirs);
+  });
+
+  test("a toolkit with a name finds its own again", async () => {
+    const f = p("named.txt");
+    const first = new Toolkit({ session: "agent-1" });
+    expect(first.keep).toBe(true);
+    await first.runTool("sandbox_write_file", { path: f, content: "from before" });
+    const [own] = first.sandboxes;
+    const other = data(await first.runTool("sandbox_create", {})).id as string;
+    const snap = data(await first.runTool("sandbox_snapshot", { sandbox_id: other })).snapshot_id as string;
+    await first.close();
+    expect((await Sandbox.list()).length).toBe(2);
+
+    const again = kit({ session: "agent-1", keep: false });
+    const r = await again.runTool("sandbox_exec", { command: `cat ${f}` });
+    for (const say of ["from before", own!, "earlier session named agent-1"]) expect(r.text).toContain(say);
+    expect((await Sandbox.list()).length).toBe(2);
+    // What it had, by name, with no look at the list first.
+    expect((await again.runTool("sandbox_exec", { sandbox_id: other, command: "true" })).isError).toBe(false);
+    expect((await again.runTool("sandbox_create", { snapshot: snap })).isError).toBe(false);
+    expect((data(await again.runTool("sandbox_list")).sandboxes as unknown[]).length).toBe(3);
+
+    const stranger = kit({ session: "agent-2" });
+    expect((await stranger.runTool("sandbox_list")).text).toBe("This session has no sandboxes.");
+    expect((await stranger.runTool("sandbox_exec", { sandbox_id: other, command: "true" })).isError).toBe(true);
+    expect((await stranger.runTool("sandbox_exec", { command: "true" })).text).toContain("was started for this session");
+    await stranger.close();
+    // With keep false the toolkit removes all it has, what it took back included.
+    await again.close();
+    expect((await Sandbox.list()).map((s) => s.id)).toEqual(stranger.sandboxes);
+  });
+
+  test("the limit of GPUs", async () => {
+    // The test server has one GPU: without the limit, the daemon itself
+    // refuses a second, but with gpu_unavailable.
+    const k = kit({ maxGPUs: 1 });
+    const first = data(await k.runTool("sandbox_create", { gpu: 1 })).id as string;
+    for (const [name, args] of [["sandbox_create", { gpu: 1 }], ["sandbox_fork", { sandbox_id: first }]] as const) {
+      const r = await k.runTool(name, args);
+      expect([name, r.isError, r.code]).toEqual([name, true, "limit_reached"]);
+      for (const say of ["at most 1 GPU at once", "hold 1", first + " (1 GPU)", "sandbox_kill"]) expect(r.text).toContain(say);
+    }
+    expect((await k.runTool("sandbox_fork", { sandbox_id: first, gpu: 0 })).isError).toBe(false);
+    // A kill gives the share back; so does one from outside, found out
+    // before the next call is refused for it.
+    await k.runTool("sandbox_kill", { sandbox_id: first });
+    const second = await k.runTool("sandbox_create", { gpu: 1 });
+    expect(second.isError).toBe(false);
+    await (await Sandbox.connect(data(second).id as string)).kill();
+    expect((await k.runTool("sandbox_create", { gpu: 1 })).isError).toBe(false);
+  });
+
+  test("bad settings", () => {
+    for (const [options, say] of [
+      [{ maxGPUs: -1 }, "maxGPUs cannot be negative"],
+      [{ gpu: 2, maxGPUs: 1 }, "gpu 2 is more than maxGPUs 1"],
+      [{ session: "two words" }, `the session name "two words" must be`],
+    ] as const) {
+      expect(() => new Toolkit({ url: "http://127.0.0.1:1", apiKey: "abx_some_key_0000000000000", ...options })).toThrow(say);
     }
   });
 });
