@@ -574,8 +574,24 @@ The agent gets a sandbox of its own on its first call.
 - While the agent uses a sandbox that it started, the session moves the timeout of that sandbox later.
   A `sandbox_exec` command that still runs counts as use, but a command in the background does not.
 - The session does not change a timeout that the agent chose.
-- The agent can see, use and kill all sandboxes of the daemon, not only its own, because one API key gives access to all sandboxes.
-  Give an agent its own daemon when it must not touch the sandboxes of other agents or persons.
+- The agent sees and uses only the sandboxes and snapshots of its session. Thus two agents on one daemon do not touch the work of each other by accident.
+  Each other identifier gets the answer for a sandbox that does not exist.
+- `--all-sandboxes` gives the agent all sandboxes of the daemon. To give it one sandbox that you made, create it with the metadata `boxfork.session` set to the session name.
+- `--max-gpus 1` keeps the agent to one GPU at a time, so that other agents on the host get GPUs too.
+
+Give the session a name when the agent must find its sandboxes again after a restart:
+
+```sh
+claude mcp add boxfork -- boxfork mcp --session my-project
+```
+
+A session with a name takes back the sandboxes and snapshots of an earlier session with that name. It does not kill its sandboxes at its end.
+This needs a daemon of 0.4.2 or later. With an older daemon, the session writes a warning and kills its sandboxes at its end, and the other rules still apply.
+They expire when they go unused for the idle time, 30 minutes by default. Give two agents that run at the same time different names.
+
+The rule of the session is not a wall. One API key opens all sandboxes of the daemon, and an agent that reads the key can use it.
+Give an agent its own daemon when it must not touch the sandboxes of other agents or persons.
+The page [security.md](security.md#the-sandboxes-of-an-mcp-session) gives what the rule does and does not do.
 
 **With any model that calls tools.** The tools are plain JSON Schema, so they are compatible with these APIs:
 

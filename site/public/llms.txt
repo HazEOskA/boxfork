@@ -9,7 +9,9 @@
 - Ask the person before a command that needs `sudo`, and wait for a yes.
 - Ask the person before a command that installs software on a machine of the person, or that opens a port. Wait for a yes.
 - Never print, log or write the API key. Never put the API key or a different secret into a sandbox.
-- Kill each sandbox that you created. Do not touch a sandbox that you did not create: one API key opens all sandboxes of a daemon.
+- Kill each sandbox that you created. Over MCP or a tool kit, the session shows and accepts only its own sandboxes.
+  It gives each other ID the answer for an ID that does not exist.
+  With the CLI, an SDK or the HTTP API, no session holds that rule: do not touch a sandbox that you did not create. One API key opens all sandboxes of a daemon.
 - If the line `isolation` of `boxfork info` shows `container`, a sandbox uses the kernel of the machine. Do not run code from an unknown source there, and tell the person.
 - If it shows `process`, a sandbox is a folder and a Linux user of its own, and it uses the kernel of the machine. Do not run code from an unknown source there, and tell the person.
   Write files under the `workdir` of the sandbox, which `boxfork ls` shows as `WORKDIR`, and not under `/work`. `boxfork run` does not work there.

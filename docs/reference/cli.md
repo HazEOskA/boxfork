@@ -1235,7 +1235,10 @@ It accepts flags only. A word that is not a flag stops the command with exit sta
 | `--gpu <n>` | 0 | The number of GPUs of that sandbox. A negative number is an error. |
 | `--idle-timeout <duration>` | `30m` | Kill a sandbox of the session after this time without use. The value must be more than zero. |
 | `--max-sandboxes <n>` | 16 | The maximum number of sandboxes of the session at one time. `0` means no limit. |
-| `--keep` | off | Do not kill the sandboxes of the session when the session ends. |
+| `--max-gpus <n>` | 0 | The maximum number of GPUs that the sandboxes of the session hold at one time. `0` means no limit. |
+| `--session <name>` | `BOXFORK_SESSION`, then a new name | The session name. A later session with the same name takes back the sandboxes and snapshots of this session. |
+| `--all-sandboxes` | off | Let the agent see and use all sandboxes of the daemon. Without it, the agent sees and uses only the sandboxes and snapshots of the session. |
+| `--keep` | off; on for a session with a name on a daemon of 0.4.2 or later | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
 
 The command writes its log on the standard error output. The standard output has only the protocol.
 

@@ -46,10 +46,28 @@ const (
 	grace = 5 * time.Second
 )
 
-const instructions = "boxfork runs code in isolated Linux sandboxes on the user's own machine or server. " +
-	"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. " +
-	"Files stay between calls; shell state such as cd or exported variables does not. " +
-	"Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
+// instructions tell the agent how this session works, its rules included.
+func (s *Server) instructions() string {
+	text := "boxfork runs code in isolated Linux sandboxes on the user's own machine or server. " +
+		"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. " +
+		"Files stay between calls; shell state such as cd or exported variables does not. "
+	if s.Session.AllSandboxes {
+		text += "This session can see and use every sandbox of the host, also those of other agents and people: change or remove only the ones it started. "
+	} else {
+		text += "This session sees and uses only the sandboxes and snapshots it started; the id of any other one is not found. "
+	}
+	if s.Session.MaxGPUs > 0 {
+		text += fmt.Sprintf("Its sandboxes can hold at most %s at once. ", plural(s.Session.MaxGPUs, "GPU"))
+	}
+	switch {
+	case s.Session.Keep != nil && *s.Session.Keep:
+		return text + "Sandboxes started in this session stay when it ends, and are removed after they go unused for a while, so save what matters outside them."
+	case s.Session.Keep == nil && s.Session.Name != "":
+		// Whether they stay depends on the daemon, which is not asked yet.
+		return text + "Sandboxes started in this session are removed after they go unused for a while, so save what matters outside them."
+	}
+	return text + "Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
+}
 
 // Server speaks MCP over a pair of streams, one JSON-RPC message per line.
 type Server struct {
@@ -332,7 +350,7 @@ func (s *Server) one(ctx context.Context, raw []byte, to answer) {
 		to(envelope(msg.ID, s.result(map[string]any{
 			"supportedVersions": Supported(),
 			"capabilities":      map[string]any{"tools": map[string]any{}},
-			"instructions":      instructions,
+			"instructions":      s.instructions(),
 			// What this server is does not change while it runs.
 			"ttlMs":      3600000,
 			"cacheScope": "public",
@@ -361,7 +379,7 @@ func (s *Server) initialize(params json.RawMessage) map[string]any {
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
 		"serverInfo":      s.serverInfo(),
-		"instructions":    instructions,
+		"instructions":    s.instructions(),
 	}
 }
 

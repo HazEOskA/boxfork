@@ -206,7 +206,7 @@ A folder that is not there ends it with status 126.
 Three errors end the command with status 2 before the second line.
 They are a frame that is not a spec, a terminal without a size, and an input that ends before the spec.
 A program of the spec that is the helper itself, `/.boxfork/guest`, runs from the file of the helper that runs, whatever `PATH` holds. A port bridge is such a program.
-Decision 32 in [decisions.md](../decisions.md) gives the reasons.
+Decision 36 in [decisions.md](../decisions.md) gives the reasons.
 
 ### `hangup`
 

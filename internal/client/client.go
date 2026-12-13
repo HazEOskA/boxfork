@@ -506,6 +506,11 @@ func (c *Client) ListSnapshots(ctx context.Context) ([]sandbox.Snapshot, error) 
 	return out.Snapshots, c.call(ctx, "GET", "/v1/snapshots", nil, nil, &out)
 }
 
+func (c *Client) GetSnapshot(ctx context.Context, id string) (sandbox.Snapshot, error) {
+	var out sandbox.Snapshot
+	return out, c.call(ctx, "GET", "/v1/snapshots/"+url.PathEscape(id), nil, nil, &out)
+}
+
 func (c *Client) DeleteSnapshot(ctx context.Context, id string) error {
 	return c.call(ctx, "DELETE", "/v1/snapshots/"+url.PathEscape(id), nil, nil, nil)
 }
@@ -643,6 +648,14 @@ func (c *Client) Mkdir(ctx context.Context, id, path string) error {
 
 func (c *Client) Remove(ctx context.Context, id, path string) error {
 	return c.call(ctx, "DELETE", sb(id)+"/files", url.Values{"path": {path}}, nil, nil)
+}
+
+// Tools lists the tools as the daemon defines them.
+func (c *Client) Tools(ctx context.Context) ([]tools.Tool, error) {
+	var out struct {
+		Tools []tools.Tool `json:"tools"`
+	}
+	return out.Tools, c.call(ctx, "GET", "/v1/tools", nil, nil, &out)
 }
 
 // CallTool carries out one tool call. A call that did not do what was asked

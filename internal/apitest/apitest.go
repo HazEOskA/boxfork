@@ -88,6 +88,16 @@ func New(dir string, gpus int) (*Daemon, error) { return NewLimited(dir, gpus, 0
 // NewLimited is New with a longest sandbox life, as --max-timeout gives a
 // daemon one. Zero means no limit.
 func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error) {
+	return build(dir, gpus, maxTimeout, 0)
+}
+
+// NewSuspending is New for a daemon that suspends a sandbox with GPUs once
+// it has sat idle that long, as --gpu-idle-suspend makes the daemon do.
+func NewSuspending(dir string, gpus int, idle time.Duration) (*Daemon, error) {
+	return build(dir, gpus, 0, idle)
+}
+
+func build(dir string, gpus int, maxTimeout, gpuIdle time.Duration) (*Daemon, error) {
 	var alloc *gpu.Allocator
 	driver := &Prober{}
 	if gpus > 0 {
@@ -108,10 +118,13 @@ func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error)
 		Engine:     eng,
 		GPUs:       alloc,
 		MaxTimeout: maxTimeout,
-		Helper:     func(string) ([]byte, error) { return []byte("helper"), nil },
-		StatePath:  filepath.Join(dir, "state.json"),
-		Log:        log,
-		Now:        func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
+		// What --gpu-idle-suspend sets; the test daemon suspends only when
+		// its test asks.
+		GPUIdleSuspend: gpuIdle,
+		Helper:         func(string) ([]byte, error) { return []byte("helper"), nil },
+		StatePath:      filepath.Join(dir, "state.json"),
+		Log:            log,
+		Now:            func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
 	})
 	if err != nil {
 		return nil, err

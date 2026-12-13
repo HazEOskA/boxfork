@@ -113,7 +113,7 @@ At the end of the `with` block, the SDK kills the sandbox.
 | `sandbox_snapshot` | Saves the files of a sandbox, and gives a `snapshot_id`. | None in a session. |
 | `sandbox_fork` | Makes copies of a sandbox, with its files. | None in a session. Optional: `count` (1 to 64), `gpu`, `timeout_seconds`. |
 | `sandbox_reset` | Puts the files of a snapshot back into a sandbox, under the same ID. | `snapshot_id`. |
-| `sandbox_list` | Lists the sandboxes. | None. |
+| `sandbox_list` | Lists the sandboxes of the session. | None. |
 | `sandbox_kill` | Removes a sandbox and its files. | `sandbox_id`. |
 | `gpu_list` | Lists the GPUs, and who holds each one. | None. |
 
@@ -122,7 +122,8 @@ Each call is a new shell, so a `cd` or an `export` does not stay. Use `cwd`, or 
 
 ## Rules
 
-- **Kill what you create.** Do not kill a sandbox that you did not create.
+- **Kill what you create.** Over MCP or a tool kit, the session shows and accepts only its own sandboxes and snapshots. Each other ID gets the answer for an ID that does not exist.
+  With the CLI, an SDK or the HTTP API, no session holds that rule. Do not touch a sandbox that you did not create there.
   One API key opens all sandboxes of the daemon, also the sandboxes of other agents and of persons.
 - **Give a timeout.** A sandbox without its own timeout lives 5 minutes on a daemon with the defaults.
   In an MCP session, a sandbox lives while the session uses it.
@@ -138,11 +139,11 @@ The tool kit and the HTTP API give the code. Over MCP, the result gives only the
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `sandbox_not_found` | No sandbox has that ID. Its timeout ended, or a client killed it. | Create a new sandbox. Its files are gone, unless you made a snapshot. |
-| `snapshot_not_found` | No snapshot has that ID. | Use a `snapshot_id` that a tool gave you in this session. |
+| `sandbox_not_found` | No sandbox has that ID. Its timeout ended, or a client killed it. In a session, also a sandbox of a different session. | Create a new sandbox. Its files are gone, unless you made a snapshot. |
+| `snapshot_not_found` | No snapshot has that ID. In a session, also a snapshot of a different session. | Use a `snapshot_id` that a tool gave you in this session. |
 | `sandbox_paused` | A client paused the sandbox. | Tell the person. The MCP tools cannot resume a sandbox. |
 | `sandbox_reset` | A reset stopped the command. The sandbox now has the files of the snapshot. | Run the command again if that is safe. |
-| `limit_reached` | The daemon or the session is at a limit. | Kill the sandboxes that you created and do not need. Then try again once. |
+| `limit_reached` | The daemon or the session is at a limit: of sandboxes, or of the GPUs of the session. The text names the limit. | Kill the sandboxes that you created and do not need, or ask for fewer GPUs. Then try again once. |
 | `gpu_unavailable` | No GPU of the kind that you asked for is free. | Call `gpu_list`. Kill a GPU sandbox of your own, or tell the person. |
 | `in_use` | A different object uses the object. | Read the text. It names the object. |
 | `unsupported` | This host cannot do the operation. | Do not try again. Tell the person. |

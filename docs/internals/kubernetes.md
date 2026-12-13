@@ -254,7 +254,7 @@ The process sees the end of its input when the exec ends.
 ### Sessions
 
 A terminal session (decision 24) and a port bridge (decision 26) are the two kinds of session.
-On Kubernetes each session is one exec of the API server, and decision 32 gives the reasons for the design.
+On Kubernetes each session is one exec of the API server, and decision 36 gives the reasons for the design.
 The manager and the HTTP API are the same as on a daemon.
 Thus the routes, the frames, the codes, the lease, the mark and the hangup do not change.
 
@@ -1075,7 +1075,7 @@ When a policy with such a parameter is deleted, the API server stops that inform
 A policy made again then reads a list that never changes.
 
 On kind with Kubernetes 1.37, after `helm uninstall` and `helm install`, the policy refused the exec into each new sandbox until the API server restarted.
-A parameter of a custom resource gets an informer of its own for each policy. Decision 32 gives the record.
+A parameter of a custom resource gets an informer of its own for each policy. Decision 36 gives the record.
 The policy sees only the name of the pod of an exec, not its labels, so the list holds names.
 The check in the API service that the Sandbox controls the pod stays, as a second layer.
 

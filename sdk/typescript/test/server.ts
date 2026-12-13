@@ -15,9 +15,9 @@ export interface TestServer {
 }
 
 /** Starts a test server. With `tls` it serves HTTPS with that certificate and key. */
-export async function startServer(tls?: { cert: string; key: string }): Promise<TestServer> {
+export async function startServer(tls?: { cert: string; key: string }, more: string[] = []): Promise<TestServer> {
   const binary = process.env.BOXFORK_TESTSERVER || join(import.meta.dir, "..", "..", "..", "bin", "boxfork-testserver");
-  const args = ["--gpus", "1", ...(tls ? ["--tls-cert", tls.cert, "--tls-key", tls.key] : [])];
+  const args = ["--gpus", "1", ...(tls ? ["--tls-cert", tls.cert, "--tls-key", tls.key] : []), ...more];
   const server: ChildProcessWithoutNullStreams = spawn(binary, args);
   const first = await new Promise<string>((ok) => createInterface(server.stdout).once("line", ok));
   const hello = JSON.parse(first) as { url: string; key: string; dir: string };

@@ -3,10 +3,11 @@
 Starts "boxfork mcp" over stdio, as an MCP client does, and drives it with
 scripted tool calls: it lists the tools, runs code in the session's own
 sandbox, creates a sandbox, writes and reads a file, takes a snapshot,
-resets to it, forks, kills, and hangs up. Each check reads what the agent
-sees in the tool results, and the daemon's HTTP API makes sure of the state
-from the outside: the sandboxes the tools name exist, and the ones the
-session started are gone when it ends.
+resets to it, forks, kills, and hangs up. A second "boxfork mcp" on the
+same daemon must not see or kill what the first made. Each check reads what
+the agent sees in the tool results, and the daemon's HTTP API makes sure of
+the state from the outside: the sandboxes the tools name exist, and the
+ones the session started are gone when it ends.
 
     BOXFORK_URL=http://127.0.0.1:7070 BOXFORK_API_KEY=abx_... python3 -I scripts/proof/mcp_e2e.py
 
@@ -161,6 +162,16 @@ def main():
 
     text, _ = c.tool("sandbox_list", {})
     check("sandbox_list lists the sandboxes", all(i in text for i in [made] + copies), text)
+
+    # A second agent on the same daemon sees none of it and cannot touch it.
+    other = Client([os.environ.get("BOXFORK", "boxfork"), "mcp"])
+    text, err = other.tool("sandbox_list", {})
+    check("a second session lists none of the sandboxes of the first", not err and not any(i in text for i in [made] + copies), text)
+    for copy in copies[:1]:
+        text, err = other.tool("sandbox_kill", {"sandbox_id": copy})
+        check("a second session cannot kill a sandbox of the first", err and "No sandbox has that id" in text, text)
+        check("the daemon still has that sandbox", copy in sandbox_ids(), copy)
+    check("the second session ends when its agent hangs up", other.close() == 0)
 
     text, err = c.tool("sandbox_kill", {"sandbox_id": made})
     check("sandbox_kill removes the sandbox", not err and "Removed sandbox " + made in text, text)

@@ -1724,9 +1724,10 @@ class TestToolkit(Base):
         chosen = kit.run_tool("sandbox_create", {"timeout_seconds": 60}).data["id"]
         kit.run_tool("sandbox_exec", {"sandbox_id": chosen, "command": "true"})
         self.assertLess(left(chosen), 61)
-        # Nor is a sandbox the toolkit did not start.
+        # Nor is a sandbox the toolkit did not start, by a toolkit that may use it.
         outside = self.sandbox(timeout=60)
-        kit.run_tool("sandbox_exec", {"sandbox_id": outside.id, "command": "true"})
+        every = self.kit(all_sandboxes=True)
+        self.assertFalse(every.run_tool("sandbox_exec", {"sandbox_id": outside.id, "command": "true"}).is_error)
         self.assertLess(left(outside.id), 61)
 
     def test_a_sandbox_that_expired_is_replaced_and_said_so(self):
@@ -2135,6 +2136,200 @@ class TestToolkitRules(Base):
             # Each call either did its work before the close or says it was closed.
             for r in results:
                 self.assertIn(r.code, ("", "closed", "sandbox_not_found"), r.text)
+
+
+class TestToolkitKeepsToItsOwn(Base):
+    def kit(self, **options):
+        kit = Toolkit(**options)
+        self.addCleanup(kit.close)
+        return kit
+
+    def test_two_toolkits_on_one_daemon(self):
+        """Neither can see, use or destroy what the other made. A call that
+        names it gets the answer an id that does not exist gets."""
+        a, b = self.kit(), self.kit()
+        f = path("theirs.txt")
+        a.run_tool("sandbox_exec", {"command": "true"})
+        theirs = a.run_tool("sandbox_create", {"gpu": 1}).data["id"]
+        a.run_tool("sandbox_write_file", {"sandbox_id": theirs, "path": f, "content": "a's work"})
+        snap = a.run_tool("sandbox_snapshot", {"sandbox_id": theirs}).data["snapshot_id"]
+        a.run_tool("sandbox_fork", {"sandbox_id": theirs, "gpu": 0})
+        before = len(Sandbox.list())
+
+        # What the daemon itself says of a sandbox and a snapshot that do not
+        # exist: a toolkit set to all sandboxes hands the ids on as they are.
+        daemon = self.kit(all_sandboxes=True)
+        missing = daemon.run_tool("sandbox_exec", {"sandbox_id": "sbx_aaaaaaaaaaaaaaaa", "command": "true"})
+        no_snap = daemon.run_tool("sandbox_create", {"snapshot": "snap_aaaaaaaaaaaaaaaa"})
+        self.assertEqual((missing.code, no_snap.code), ("sandbox_not_found", "snapshot_not_found"))
+        listed = b.run_tool("sandbox_list")
+        self.assertEqual((listed.text, listed.data), ("This session has no sandboxes.", {"sandboxes": []}))
+        for name, args in (("sandbox_exec", {"sandbox_id": theirs, "command": f"echo b > {f}"}),
+                           ("sandbox_read_file", {"sandbox_id": theirs, "path": f}),
+                           ("sandbox_write_file", {"sandbox_id": theirs, "path": f, "content": "b's"}),
+                           ("sandbox_snapshot", {"sandbox_id": theirs}),
+                           ("sandbox_fork", {"sandbox_id": theirs}),
+                           ("sandbox_reset", {"sandbox_id": theirs, "snapshot_id": snap}),
+                           ("sandbox_kill", {"sandbox_id": theirs})):
+            r = b.run_tool(name, args)
+            self.assertEqual((r.is_error, r.code, r.text), (True, missing.code, missing.text), name)
+        for name, args in (("sandbox_create", {"snapshot": snap}), ("sandbox_reset", {"snapshot_id": snap})):
+            r = b.run_tool(name, args)
+            self.assertEqual((r.is_error, r.code, r.text), (True, no_snap.code, no_snap.text), name)
+        gpus = b.run_tool("gpu_list").text
+        self.assertNotIn(theirs, gpus)
+        self.assertIn("in use by a sandbox of another session", gpus)
+
+        # None of it reached a's work, and b started nothing for it.
+        with open(f) as written:
+            self.assertEqual(written.read(), "a's work")
+        self.assertEqual((len(Sandbox.list()), b.sandboxes), (before, []))
+        self.assertEqual(len(a.run_tool("sandbox_list").data["sandboxes"]), 3)
+        self.assertIn("in use by " + theirs, a.run_tool("gpu_list").text)
+        self.assertFalse(a.run_tool("sandbox_reset", {"sandbox_id": theirs, "snapshot_id": snap}).is_error)
+        self.assertFalse(a.run_tool("sandbox_kill", {"sandbox_id": theirs}).is_error)
+
+    def test_a_toolkit_set_to_all_sandboxes(self):
+        a = self.kit()
+        theirs = a.run_tool("sandbox_create", {}).data["id"]
+        snap = a.run_tool("sandbox_snapshot", {"sandbox_id": theirs}).data["snapshot_id"]
+        outside = self.sandbox()
+        b = self.kit(all_sandboxes=True)
+        listed = b.run_tool("sandbox_list").text
+        self.assertIn(theirs, listed)
+        self.assertIn(outside.id, listed)
+        self.assertIn("b ran", b.run_tool("sandbox_exec", {"sandbox_id": theirs, "command": "echo b ran"}).text)
+        self.assertFalse(b.run_tool("sandbox_create", {"snapshot": snap}).is_error)
+        self.assertFalse(b.run_tool("sandbox_kill", {"sandbox_id": theirs}).is_error)
+        self.assertNotIn(theirs, [s.id for s in Sandbox.list()])
+
+    def test_a_toolkit_with_a_name_finds_its_own_again(self):
+        f = path("named.txt")
+        first = Toolkit(session="agent-1")
+        self.assertIsNone(first.keep)  # as given: with a name, the daemon decides
+        first.run_tool("sandbox_write_file", {"path": f, "content": "from before"})
+        (own,) = first.sandboxes
+        other = first.run_tool("sandbox_create", {}).data["id"]
+        snap = first.run_tool("sandbox_snapshot", {"sandbox_id": other}).data["snapshot_id"]
+        first.close()
+        self.assertEqual(len(Sandbox.list()), 2)
+
+        again = self.kit(session="agent-1", keep=False)
+        r = again.run_tool("sandbox_exec", {"command": f"cat {f}"})
+        for say in ("from before", own, "earlier session named agent-1"):
+            self.assertIn(say, r.text)
+        self.assertEqual(len(Sandbox.list()), 2)
+        # What it had, by name, with no look at the list first.
+        self.assertFalse(again.run_tool("sandbox_exec", {"sandbox_id": other, "command": "true"}).is_error)
+        self.assertFalse(again.run_tool("sandbox_create", {"snapshot": snap}).is_error)
+        self.assertEqual(len(again.run_tool("sandbox_list").data["sandboxes"]), 3)
+
+        stranger = self.kit(session="agent-2")
+        self.assertEqual(stranger.run_tool("sandbox_list").text, "This session has no sandboxes.")
+        self.assertTrue(stranger.run_tool("sandbox_exec", {"sandbox_id": other, "command": "true"}).is_error)
+        self.assertIn("was started for this session", stranger.run_tool("sandbox_exec", {"command": "true"}).text)
+        stranger.close()
+        # With keep=False the toolkit removes all it has, what it took back included.
+        again.close()
+        self.assertEqual([s.id for s in Sandbox.list()], stranger.sandboxes)
+
+    def test_the_limit_of_gpus(self):
+        # The test server has one GPU: without the limit, the daemon itself
+        # refuses a second, but with gpu_unavailable.
+        kit = self.kit(max_gpus=1)
+        first = kit.run_tool("sandbox_create", {"gpu": 1}).data["id"]
+        for name, args in (("sandbox_create", {"gpu": 1}), ("sandbox_fork", {"sandbox_id": first})):
+            r = kit.run_tool(name, args)
+            self.assertEqual((r.is_error, r.code), (True, "limit_reached"), name)
+            for say in ("at most 1 GPU at once", "hold 1", first + " (1 GPU)", "sandbox_kill"):
+                self.assertIn(say, r.text)
+        self.assertFalse(kit.run_tool("sandbox_fork", {"sandbox_id": first, "gpu": 0}).is_error)
+        # A kill gives the share back; so does one from outside, found out
+        # before the next call is refused for it.
+        kit.run_tool("sandbox_kill", {"sandbox_id": first})
+        second = kit.run_tool("sandbox_create", {"gpu": 1})
+        self.assertFalse(second.is_error, second.text)
+        Sandbox.connect(second.data["id"]).kill()
+        self.assertFalse(kit.run_tool("sandbox_create", {"gpu": 1}).is_error)
+
+    def test_bad_settings(self):
+        for options, say in (({"max_gpus": -1}, "max_gpus cannot be negative"),
+                             ({"gpu": 2, "max_gpus": 1}, "gpu 2 is more than max_gpus 1"),
+                             ({"session": "two words"}, "the session name 'two words' must be")):
+            with self.assertRaises(BoxforkError) as caught:
+                Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000", **options)
+            self.assertIn(say, str(caught.exception))
+
+
+class TestToolkitOnADaemonOf041(unittest.TestCase):
+    """A daemon of 0.4.1, whose tools refuse metadata: the test server with
+    --like-0.4.1 answers as that release did."""
+
+    @classmethod
+    def setUpClass(cls):
+        binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
+        cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        hello = json.loads(cls.server.stdout.readline())
+        cls.url, cls.key, cls.dir = hello["url"], hello["key"], hello["dir"]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stdin.close()
+        cls.server.wait(timeout=10)
+        cls.server.stdout.close()
+
+    def kit(self, **options):
+        kit = Toolkit(url=self.url, api_key=self.key, **options)
+        self.addCleanup(kit.close)
+        return kit
+
+    def test_a_toolkit_works_there_and_keeps_to_its_own(self):
+        with self.assertLogs("boxfork", level="WARNING") as logs:
+            a = Toolkit(url=self.url, api_key=self.key, session="agent-1", max_gpus=1)
+            f = os.path.join(self.dir, "old.txt")
+            self.assertFalse(a.run_tool("sandbox_write_file", {"path": f, "content": "x"}).is_error)
+            theirs = a.run_tool("sandbox_create", {"gpu": 1}).data["id"]
+            snap = a.run_tool("sandbox_snapshot", {"sandbox_id": theirs}).data["snapshot_id"]
+            self.assertFalse(a.run_tool("sandbox_create", {"snapshot": snap}).is_error)
+            self.assertFalse(a.run_tool("sandbox_fork", {"sandbox_id": theirs, "gpu": 0}).is_error)
+            r = a.run_tool("sandbox_create", {"gpu": 1})
+            self.assertEqual((r.code, "at most 1 GPU at once" in r.text), ("limit_reached", True), r.text)
+            self.assertEqual(len(a.run_tool("sandbox_list").data["sandboxes"]), 4)
+            infos = Sandbox.list(url=self.url, api_key=self.key)
+            self.assertEqual([i.metadata for i in infos], [{}] * 4)
+
+            b = self.kit()
+            self.assertEqual(b.run_tool("sandbox_list").text, "This session has no sandboxes.")
+            self.assertEqual(b.run_tool("sandbox_kill", {"sandbox_id": theirs}).code, "sandbox_not_found")
+            self.assertEqual(b.run_tool("sandbox_create", {"snapshot": snap}).code, "snapshot_not_found")
+            self.assertFalse(a.run_tool("sandbox_kill", {"sandbox_id": theirs}).is_error)
+            # A later toolkit could not find them, so they go with this one.
+            a.close()
+        warnings_ = [r for r in logs.records if r.levelno == logging.WARNING]
+        self.assertEqual(len(warnings_), 1, logs.output)
+        for say in ("agent-1", "0.4.2 or later"):
+            self.assertIn(say, logs.output[0])
+        self.assertEqual(Sandbox.list(url=self.url, api_key=self.key), [])
+        for s in Snapshot.list(url=self.url, api_key=self.key):
+            s.delete()
+
+
+class TestToolkitOnADaemonOfThisBuild(Base):
+    def test_the_mark_is_put_and_nothing_is_said(self):
+        seen = []
+        handler = logging.Handler()
+        handler.emit = seen.append
+        logging.getLogger("boxfork").addHandler(handler)
+        self.addCleanup(logging.getLogger("boxfork").removeHandler, handler)
+        kit = Toolkit(session="agent-3", keep=False)
+        self.addCleanup(kit.close)
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        made = kit.run_tool("sandbox_create", {}).data["id"]
+        own = next(s for s in kit.sandboxes if s != made)
+        self.assertEqual(Sandbox.connect(own).info.metadata, {"boxfork.session": "agent-3", "boxfork.session_sandbox": "true"})
+        self.assertEqual(Sandbox.connect(made).info.metadata, {"boxfork.session": "agent-3"})
+        self.assertEqual(seen, [])
 
 
 class InTheSandbox:
