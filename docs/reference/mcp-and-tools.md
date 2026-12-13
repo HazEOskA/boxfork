@@ -12,9 +12,11 @@ Terms on this page:
 |---|---|
 | agent | The program that starts `boxfork mcp` and sends MCP messages to it. In the MCP specification, this program is the client. |
 | model | The AI model that selects the tool calls. |
-| session | One run of `boxfork mcp`, or one `Toolkit` object of the Python SDK. |
+| session | One run of `boxfork mcp`, or one `Toolkit` object of the Python SDK or the TypeScript SDK. |
+| session name | The name that the session puts on each sandbox and snapshot that it makes. It is the value of `--session`, or a name that the session makes. |
 | session sandbox | The sandbox that a session creates for itself. The session uses it for each call that has no `sandbox_id`. |
-| sandboxes of the session | The session sandbox, and each sandbox and fork that the agent created through the session. |
+| sandboxes of the session | Each sandbox with the session name in its metadata: the session sandbox, and each sandbox and fork that the agent created through the session or through an earlier session with the same name. |
+| snapshots of the session | Each snapshot with the session name in its metadata. |
 | managed sandbox | A sandbox of the session whose timeout the session controls. |
 | idle time | The value of `--idle-timeout` (MCP server) or `idle_timeout` (tool kit). |
 
@@ -23,6 +25,7 @@ Source:
 - [internal/tools/tools.go](../../internal/tools/tools.go) has the definitions of the tools and the code that does a tool call.
 - [internal/mcp/server.go](../../internal/mcp/server.go) has the protocol.
 - [internal/mcp/session.go](../../internal/mcp/session.go) has the rules of a session.
+- [internal/mcp/scope.go](../../internal/mcp/scope.go) has the rule that keeps a session to its own sandboxes and snapshots.
 - [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) has the command `boxfork mcp`, in the function `runMCP`.
 - [internal/api/server.go](../../internal/api/server.go) has the routes `GET /v1/tools` and `POST /v1/tools/{name}`.
 - [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py) has the tool kit of the Python SDK.
@@ -79,13 +82,18 @@ Release 0.4.1 and the releases before it have the program for Linux only. With t
 | `--gpu <n>` | `0` | The number of GPUs of the session sandbox. |
 | `--idle-timeout <duration>` | `30m` | The time that a managed sandbox lives without use. The value must be more than zero. |
 | `--max-sandboxes <n>` | `16` | The maximum number of sandboxes of the session at one time. `0` means no limit. |
-| `--keep` | off | Do not kill the sandboxes of the session when the session ends. |
+| `--max-gpus <n>` | `0` | The maximum number of GPUs that the sandboxes of the session hold at one time. `0` means no limit. See [Limit on GPUs](#limit-on-gpus). |
+| `--session <name>` | `BOXFORK_SESSION`, then a new name | The session name. A later session with the same name takes back the sandboxes and snapshots of this session. See [The sandboxes of a session](#the-sandboxes-of-a-session). |
+| `--all-sandboxes` | off | Let the agent see and use all sandboxes and snapshots of the daemon, not only those of the session. |
+| `--keep` | off, on with a session name | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
 
 Rules:
 
 - Put only flags after `boxfork mcp`. A word that is not a flag stops the command with exit status 1, and the error names the word.
 - `-h` prints the flags and gives status 0. A flag error gives status 2.
 - An `--idle-timeout` of zero or less gives status 1.
+- A negative `--max-gpus` gives status 1. A `--gpu` larger than a `--max-gpus` that is not 0 also gives status 1, because the session sandbox can never start.
+- A session name has 1 to 64 characters: letters, digits, `.`, `_` and `-`. A different name gives status 1.
 - If the command finds no API key, it stops with status 1 before it reads a message.
 - The command does not connect to the daemon when it starts. If the daemon does not answer, each tool call gives an error result. `tools/list` still works.
 - A wrong API key shows at the first tool call. The result text then starts with `The boxfork daemon refused the call:`.
@@ -96,6 +104,7 @@ Rules:
 |---|---|
 | `BOXFORK_URL` | The address of the daemon when you do not give `--url`. |
 | `BOXFORK_API_KEY` | The API key when you do not give `--key`. |
+| `BOXFORK_SESSION` | The session name when you do not give `--session`. |
 | `BOXFORK_DATA_DIR` | The data directory in which the command looks for the file `api-key`. |
 | `BOXFORK_PIN_CERT` | A certificate file in PEM format. The command then trusts an HTTPS daemon only if it gives exactly this certificate. |
 
@@ -151,6 +160,27 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | boxfork mcp
 ```
 
 The command writes one line with the list of tools. Then its input ends, and the command stops.
+
+#### More than one agent, and an agent that restarts
+
+Each session sees and uses only its own sandboxes. Thus two agents on one daemon do not see or kill the sandboxes of each other.
+A coding agent starts `boxfork mcp` again when it restarts. Without a session name, the new session does not find the sandboxes of the old session.
+Give the agent a session name if it must find them again:
+
+```json
+{
+  "mcpServers": {
+    "boxfork": {
+      "command": "boxfork",
+      "args": ["mcp", "--session", "my-project", "--max-gpus", "1"]
+    }
+  }
+}
+```
+
+Two agents with the same session name share their sandboxes. Give each agent that runs at the same time its own name.
+A session with a name does not kill its sandboxes at its end. They expire when the idle time passes with no use.
+`--max-gpus 1` keeps one agent from the other GPUs of the host. See [Limit on GPUs](#limit-on-gpus).
 
 #### An agent on a Mac, with the daemon on a Linux machine
 
@@ -242,11 +272,19 @@ The answers to `server/discover`, `tools/list` and `tools/call` also have these 
 `serverInfo` is `{"name": "boxfork", "title": "boxfork sandboxes", "version": <version>}`.
 The version is the version of the `boxfork` program. A build without a version gives `dev`.
 
-The `instructions` field has this text for the agent:
+The `instructions` field has this text for the agent, with the default flags:
 
 ```text
-boxfork runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
+boxfork runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. This session sees and uses only the sandboxes and snapshots it started; the id of any other one is not found. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
 ```
+
+The flags change three sentences of the text. The function `instructions` in [server.go](../../internal/mcp/server.go) makes it.
+
+| Flag | The text then has |
+|---|---|
+| `--all-sandboxes` | `This session can see and use every sandbox of the host, also those of other agents and people: change or remove only the ones it started.` in the place of the sentence about the sandboxes it started. |
+| `--max-gpus <n>` | `Its sandboxes can hold at most <n> GPUs at once.` before the last sentence. |
+| `--keep`, or a session name | `Sandboxes started in this session stay when it ends, and are removed after they go unused for a while, so save what matters outside them.` as the last sentence. |
 
 An example of a first `tools/call` in the protocol without handshake:
 
@@ -298,14 +336,66 @@ The answer is then a result with `isError: true`. Thus the model can read the re
 
 ## Session rules
 
-`boxfork mcp` and `Toolkit` apply the same rules. The Go code is in [internal/mcp/session.go](../../internal/mcp/session.go). The Python code is in [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py).
+`boxfork mcp` and `Toolkit` apply the same rules. The Go code is in [internal/mcp/session.go](../../internal/mcp/session.go) and [internal/mcp/scope.go](../../internal/mcp/scope.go).
+The Python code is in [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py), and the TypeScript code is in [sdk/typescript/src/toolkit.ts](../../sdk/typescript/src/toolkit.ts).
 This section uses the names of the MCP server. [python-sdk.md](python-sdk.md#toolkit) gives the names of the tool kit.
+
+### The sandboxes of a session
+
+A session shows and accepts only its own sandboxes and snapshots. Thus an agent cannot see, use or kill the work of a different agent on the same daemon by accident.
+The rule is in the session, not in the daemon. See decision 32 in [decisions.md](../decisions.md#32-an-mcp-session-keeps-to-its-own-sandboxes-with-its-name-in-their-metadata).
+
+The session puts its name in the metadata of each sandbox and each snapshot that it makes. The daemon keeps the metadata and does not read it.
+
+| Key of the metadata | Value | On |
+|---|---|---|
+| `boxfork.session` | The session name | Each sandbox and each snapshot that the session makes, and each fork. |
+| `boxfork.session_sandbox` | `true` | The session sandbox only. |
+
+The session adds the two keys to the arguments of `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` in the field `metadata`. A copy of a fork gets only the first key.
+
+A sandbox or a snapshot is of the session when its `boxfork.session` is the session name. The rule applies to these calls:
+
+| Call | What the session does with a sandbox or a snapshot that is not of the session |
+|---|---|
+| A tool with a `sandbox_id`: `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork`, `sandbox_reset` and `sandbox_kill` | It sends nothing to the daemon. The result is `sandbox_not_found`, with the text of a sandbox that does not exist. |
+| `sandbox_create` with `snapshot`, and `sandbox_reset` with `snapshot_id` | It sends nothing to the daemon. The result is `snapshot_not_found`, with the text of a snapshot that does not exist. |
+| `sandbox_list` | It removes the line and the object of the sandbox from the result. With no sandbox left, the text is `This session has no sandboxes.` |
+| `gpu_list` | It writes `a sandbox of another session` in the place of the identifier. The text still says that the GPU is in use. The tool kit does not change `data`. |
+
+The result is the same as for an identifier that does not exist, word for word. Thus a session does not learn which sandboxes other sessions have.
+For an identifier that the session does not know, it asks the daemon with `GET /v1/sandboxes/{id}` or `GET /v1/snapshots/{id}`. If the metadata has the session name, the session takes the sandbox or the snapshot as its own.
+
+The session name comes from `--session`, then from `BOXFORK_SESSION`. Without either, the session makes a name of 16 hexadecimal characters, which no other session has.
+`boxfork ls --json` shows the metadata of each sandbox, and thus the session of each sandbox.
+
+A session with a name continues an earlier session with the same name:
+
+- Its first call without `sandbox_id` takes back the newest sandbox with `boxfork.session_sandbox`. See [The session sandbox](#the-session-sandbox).
+- It accepts each sandbox and each snapshot with the name. The agent can give their identifiers from before the restart.
+- `sandbox_list` lists them.
+- It does not kill its sandboxes at its end, unless you give `--keep=false`. See [End of the session](#end-of-the-session).
+
+A sandbox that the session takes back is a managed sandbox if it has a timeout. A sandbox without a timeout keeps no timeout.
+
+To give the agent one sandbox that a person made, create it with the metadata `boxfork.session` set to the session name.
+This example uses the Python SDK:
+
+```python
+from boxfork import Sandbox
+
+sbx = Sandbox.create("python:3.12", metadata={"boxfork.session": "my-project"})
+```
+
+To give the agent all sandboxes of the daemon, start the session with `--all-sandboxes`. The session then applies none of the rules of this section.
+It still puts its name on what it makes, and its limits count only the sandboxes of the session.
 
 ### The session sandbox
 
 - The session creates no sandbox when it starts. `initialize`, `tools/list`, `server/discover`, `sandbox_list` and `gpu_list` create nothing.
 - Six tools accept a call without `sandbox_id`: `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork` and `sandbox_reset`.
-- For these five tools, the session uses the session sandbox when `sandbox_id` is absent, `null` or `""`.
+- For these six tools, the session uses the session sandbox when `sandbox_id` is absent, `null` or `""`.
+- If the session has a name and no session sandbox yet, it looks for one that an earlier session with the same name left. It takes the newest.
 - If there is no session sandbox yet, the session creates it first with `sandbox_create`.
 - Calls that start at the same time get the same session sandbox. The session creates only one.
 - A `sandbox_id` of a different JSON type, for example a number, stays in the call. The daemon refuses the call with `invalid_request`. The session creates nothing for it.
@@ -317,12 +407,21 @@ The session sandbox gets these arguments:
 | `timeout_seconds` | The idle time. |
 | `image` | The value of `--image`. Absent when you do not give `--image`. |
 | `gpu` | The value of `--gpu`. Absent when `--gpu` is 0 or less. |
+| `metadata` | `boxfork.session` with the session name, and `boxfork.session_sandbox` with `true`. |
 
 When the session creates the session sandbox, the result text starts with this note and an empty line:
 
 ```text
 Sandbox sbx_k3v7q2mzj5xw4n6a was started for this session and is used whenever sandbox_id is left out.
 ```
+
+When it takes back the session sandbox of an earlier session, the note is this text:
+
+```text
+Sandbox sbx_k3v7q2mzj5xw4n6a, which an earlier session named my-project started, is this session's sandbox again and is used whenever sandbox_id is left out. Its files are as that session left them.
+```
+
+A session sandbox that the session takes back keeps its image and its GPUs. `--image` and `--gpu` apply only to a new session sandbox.
 
 If the daemon refuses the sandbox, the result is an error. Its text starts with `A sandbox for this session could not be started.` and then gives the reason.
 If the daemon does not answer, the result is an error with the text of the connection error.
@@ -361,7 +460,7 @@ The session changes the timeout of a managed sandbox with `POST /v1/sandboxes/{i
 - When no `sandbox_exec` call runs in the sandbox, the next timeout is the idle time again.
 
 Thus a managed sandbox does not expire while a `sandbox_exec` call runs in it.
-The session does not change the timeout of a sandbox that it did not create.
+The session does not change the timeout of a sandbox that is not of the session.
 If the daemon refuses a new timeout, the session ignores the error. The session finds a sandbox that is gone at its next use.
 
 A command with `background: true` returns at once. After the call, the background process does not count as use.
@@ -406,6 +505,38 @@ If a call fails, the session gives back the count that it added for the call.
 A `sandbox_kill` of a sandbox of the session makes the count smaller.
 The limit applies only to this session. The daemon has its own limits for all sandboxes. See [configuration.md](configuration.md#sandboxes).
 
+### Limit on GPUs
+
+`--max-gpus` limits the GPUs that the sandboxes of the session hold at one time. The default, `0`, gives no limit.
+The daemon gives each GPU to one sandbox only. Without this limit, one agent can take all GPUs of the host, and the other agents then get none.
+
+The session counts the GPUs of each sandbox of the session, and the GPUs that calls under way can take. Before a call can create sandboxes, it adds their GPUs:
+
+| Call | GPUs |
+|---|---|
+| A call that needs a new session sandbox | The value of `--gpu` |
+| `sandbox_create` | The value of `gpu` |
+| `sandbox_fork` with `gpu` | The value of `gpu`, multiplied by the number of copies |
+| `sandbox_fork` without `gpu`, or with `null` | The GPUs of the original, multiplied by the number of copies |
+
+A value that the daemon refuses, for example `1.5`, counts as 0. The daemon then refuses the call.
+If the count goes above `--max-gpus`, the session sends nothing to the daemon. The result is an error with the code `limit_reached` and a text such as this one:
+
+```text
+This session may hold at most 2 GPUs at once, and its sandboxes hold 2; this call needs 1 more. They are held by sbx_k3v7q2mzj5xw4n6a (1 GPU), sbx_a6r3n5wq2zk7m4xc (1 GPU). A suspended sandbox keeps its share, as it takes its GPUs back on its next use. Remove a sandbox that holds GPUs with sandbox_kill first, or ask for fewer GPUs.
+```
+
+These rules give the count:
+
+- After a create or a fork, the session counts the GPUs that the daemon gave each new sandbox.
+- A `sandbox_kill` of a sandbox of the session gives its GPUs back.
+- A sandbox can expire, or a person can kill it. Before the session refuses a call for GPUs, it asks the daemon for each sandbox that holds GPUs. A sandbox that is gone gives its GPUs back.
+- A suspended sandbox keeps its GPUs in the count, but the daemon frees them. Its next command takes GPUs again, in a call that the session cannot tell from a different call.
+  Thus the session cannot refuse the wake. If it gave the GPUs of a suspended sandbox to a new sandbox, the wake can take the session above the limit.
+- A sandbox that the session takes back from an earlier session counts with the GPUs that it holds at that time.
+
+The limit applies only to this session. The daemon has no limit on the GPUs of one client.
+
 ### End of the session
 
 The session ends in one of these cases:
@@ -426,10 +557,13 @@ Then `boxfork mcp` does these steps:
 In the two other cases, step 2 has no wait. With `--keep`, step 4 kills no sandbox.
 The command ignores the signal `SIGPIPE`. Thus a closed standard output does not stop the process before step 4.
 
+A session with a name has `--keep` on unless you give `--keep=false`. Its sandboxes stay for a later session with the same name, and expire when the idle time passes with no use.
+With `--keep=false`, step 4 also kills the sandboxes that the session took back from an earlier session.
+
 The session does not kill these:
 
 - the snapshots that the agent made with `sandbox_snapshot`
-- the sandboxes that the session did not create
+- the sandboxes that are not of the session
 
 ## Tools
 
@@ -476,6 +610,10 @@ A tool with required fields also has `required`. Each property has a `type` and 
 - A value of the wrong JSON type gives an error result. Its text starts with `Invalid arguments:`. For example, an integer field refuses `2.5`.
 - A duration is a JSON number of seconds. A fraction is permitted.
 - The tool changes a positive duration smaller than 1 millisecond to 1 millisecond. It changes a duration larger than 100 years to 100 years.
+- In a session, `sandbox_id` must name a sandbox of the session, and `snapshot` and `snapshot_id` a snapshot of the session. See [The sandboxes of a session](#the-sandboxes-of-a-session).
+- `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` also accept `metadata`, an object with text keys and text values. The daemon keeps it on the new sandbox, the snapshot or the copies.
+  On copies, it replaces the metadata of the original. No input schema has `metadata`: a session uses it, and a model has no use for it.
+  A daemon from before this field refuses it as an unknown field.
 
 ### The result
 
@@ -499,11 +637,11 @@ An empty cell means that the code does not make the answer certain. Then call `s
 | Code | Cause | Safe to send again | What to do |
 |---|---|---|---|
 | `invalid_request` | An argument is wrong. The text gives the argument. | Yes. The daemon checks the arguments before it does the work. | Correct the argument that the text names. |
-| `sandbox_not_found` | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. | | Create a new sandbox. A snapshot that you made keeps the files. |
-| `snapshot_not_found` | No snapshot has that identifier. | Yes. The daemon looks for the snapshot before it starts a container, or it removes the container. | Use a `snapshot_id` that `sandbox_snapshot` gave. |
+| `sandbox_not_found` | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. In a session, also a sandbox that is not of the session. | | Create a new sandbox. A snapshot that you made keeps the files. |
+| `snapshot_not_found` | No snapshot has that identifier. In a session, also a snapshot that is not of the session. | Yes. The daemon looks for the snapshot before it starts a container, or it removes the container. | Use a `snapshot_id` that `sandbox_snapshot` gave. |
 | `sandbox_paused` | The sandbox is paused. A client must resume it first. | Yes. The daemon refuses before it starts the work. | A client with the HTTP API or the CLI resumes it. The tools cannot resume a sandbox. |
 | `sandbox_reset` | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. | | Send the call again only if the command can run two times. |
-| `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes`. | Yes. The daemon or the session checks the limit before it does the work. | Kill the sandboxes that you created and do not need. |
+| `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes` or `--max-gpus`. | Yes. The daemon or the session checks the limit before it does the work. | Kill the sandboxes that you created and do not need, or ask for fewer GPUs. |
 | `gpu_unavailable` | The host cannot give the GPUs that the call asks for. | Yes. The daemon gives the GPUs before it starts the container. | Call `gpu_list`. Wait for a free GPU, or ask for fewer GPUs. |
 | `gpu_check_failed` | The container does not see the GPUs it was given, or its GPU driver fails. | Yes. A create or fork leaves no sandbox; a failed reset keeps the sandbox as it was; a failed wake leaves it suspended with its files. | Check the engine's GPU setup, then try again. |
 | `in_use` | The daemon cannot do the operation while a different object uses the object. | Yes. The daemon deleted nothing. | Read the text. It names the object that uses it. |
@@ -540,8 +678,8 @@ Start a new isolated Linux machine to run code in. It has its own filesystem and
 | Field | Type | Required | Default | Rules |
 |---|---|---|---|---|
 | `image` | string | no | The default image of the daemon | The image to start from. Do not give it with `snapshot`. |
-| `snapshot` | string | no | none | A `snapshot_id` from `sandbox_snapshot`. The new sandbox gets the files of the snapshot. |
-| `gpu` | integer | no | `0` | The number of full GPUs. A negative value is an error. If not enough GPUs are free, the result is `gpu_unavailable`. |
+| `snapshot` | string | no | none | A `snapshot_id` from `sandbox_snapshot`. The new sandbox gets the files of the snapshot. In a session, a snapshot of the session. |
+| `gpu` | integer | no | `0` | The number of full GPUs. A negative value is an error. If not enough GPUs are free, the result is `gpu_unavailable`. In a session, the GPUs count for `--max-gpus`. |
 | `cpus` | number | no | The default of the daemon | CPU cores. A fraction is permitted. |
 | `memory_mb` | integer | no | The default of the daemon | Memory in MiB. |
 | `timeout_seconds` | number | no | In a session: the idle time. Without a session: the default timeout of the daemon. | The life of the sandbox. `0` means no timeout, if the daemon permits it. A negative value, or a value above `--max-timeout` of the daemon, is an error. |
@@ -737,7 +875,7 @@ Saved the files of sbx_k3v7q2mzj5xw4n6a as snapshot snap_p4c6w2yzr7mq3b5d. Start
 ### `sandbox_fork`
 
 ```text
-Make copies of a sandbox, each a new sandbox with the same files, to try several approaches side by side from one prepared state. The copies have the files but none of the running processes, and changes in one do not reach the others. Returns their sandbox_ids. A copy of a GPU sandbox needs a free GPU of its own unless gpu is set to 0.
+Make copies of a sandbox, each a new sandbox with the same files, to try several approaches side by side from one prepared state. The copies have the files but none of the running processes, and changes in one do not reach the others. Returns their sandbox_ids. A copy of a GPU sandbox needs a free GPU of its own unless gpu is set to 0, and it counts towards a session's limit of GPUs.
 ```
 
 | Field | Type | Required | Default | Rules |
@@ -776,7 +914,7 @@ Put a sandbox back to the files of a snapshot from sandbox_snapshot. It keeps it
 | Field | Type | Required | Default | Rules |
 |---|---|---|---|---|
 | `sandbox_id` | string | Yes without a session. No in a session. | The session sandbox | The sandbox to reset. |
-| `snapshot_id` | string | yes | | The snapshot. It can be a snapshot of a different sandbox. |
+| `snapshot_id` | string | yes | | The snapshot. It can be a snapshot of a different sandbox. In a session, a snapshot of the session. |
 
 The result:
 
@@ -800,16 +938,16 @@ Reset sbx_k3v7q2mzj5xw4n6a to snapshot snap_d7k2m5xq4w6zr3pa: it has that snapsh
 ### `sandbox_list`
 
 ```text
-List the sandboxes that exist on this host, with their image, state, GPUs and when they expire.
+List the sandboxes that exist on this host, with their image, state, GPUs and when they expire. A session lists only the sandboxes it started, unless it is set to all sandboxes.
 ```
 
 The tool has no fields.
-It lists all sandboxes of the daemon, the oldest first. The list also has the sandboxes that the session did not create.
+Without a session, it lists all sandboxes of the daemon, the oldest first. A session lists only the sandboxes of the session, unless it has `--all-sandboxes`.
 It does not show the waiting sandboxes of a pool.
 
 The result:
 
-- `text`: the line of each sandbox, one on each line. With no sandbox, the text is `There are no sandboxes.`
+- `text`: the line of each sandbox, one on each line. With no sandbox, the text is `There are no sandboxes.` In a session with no sandbox, it is `This session has no sandboxes.`
 - `data`: `sandboxes`, an array of sandbox objects.
 
 Example arguments and result text:
@@ -831,9 +969,9 @@ Stop a sandbox and delete everything in it. Its GPUs are freed. This cannot be u
 
 | Field | Type | Required | Default | Rules |
 |---|---|---|---|---|
-| `sandbox_id` | string | yes | none | The sandbox to kill. A session does not supply it. |
+| `sandbox_id` | string | yes | none | The sandbox to kill. A session does not supply it. In a session, a sandbox of the session. |
 
-The tool can kill each sandbox of the daemon, not only the sandboxes of the session.
+Without a session, the tool can kill each sandbox of the daemon. A session kills only the sandboxes of the session, unless it has `--all-sandboxes`.
 The daemon completes the kill also when the caller disconnects. The time limit of the kill is 1 minute.
 
 The result:
@@ -873,6 +1011,8 @@ The result:
 | `held by <sandbox>, but it has stopped answering` | That sandbox holds the GPU, and the driver does not list the GPU. |
 | `not answering; it cannot be used` | No sandbox holds the GPU, and the driver does not list it. |
 | `free, but the last sandbox given it could not use it; it is handed out only when no other GPU will do` | The last sandbox that got the GPU failed the GPU check. |
+
+In a session, the text has `a sandbox of another session` in the place of the identifier of a sandbox that is not of the session, for example `in use by a sandbox of another session`.
 
 Example arguments and result text:
 
@@ -950,7 +1090,13 @@ A `Toolkit` is one session with the rules of this page. [python-sdk.md](python-s
 | `gpu` | `--gpu` | `0` |
 | `idle_timeout` | `--idle-timeout` | `1800`, in seconds |
 | `max_sandboxes` | `--max-sandboxes` | `16` |
-| `keep` | `--keep` | `False` |
+| `max_gpus` | `--max-gpus` | `0` |
+| `session` | `--session` | A new name. The tool kit does not read `BOXFORK_SESSION`. |
+| `all_sandboxes` | `--all-sandboxes` | `False` |
+| `keep` | `--keep` | `False`, and `True` with a `session` name |
+
+The tool kit of the TypeScript SDK has the same options, with the names `maxGPUs`, `session`, `allSandboxes` and `keep`. See [typescript-sdk.md](typescript-sdk.md#toolkit).
+A tool kit and a `boxfork mcp` with the same session name are one session: they put the same metadata on what they make.
 
 The methods:
 
@@ -1012,9 +1158,14 @@ stdout:
 
 ## Limits
 
-- The session does not keep the agent in its own sandboxes. `sandbox_list` shows all sandboxes of the daemon.
-- The agent can run a command in each sandbox whose identifier it knows, and `sandbox_kill` can kill each sandbox. The daemon has one API key. See decision 9 in [decisions.md](../decisions.md#9-one-api-key-for-one-daemon).
-- The tools cannot create or mount a volume, pause or resume a sandbox, create or change a pool, or delete a snapshot.
+- The rule of [The sandboxes of a session](#the-sandboxes-of-a-session) is not a wall. The daemon has one API key, and the key opens each sandbox of the daemon. See decision 9 in [decisions.md](../decisions.md#9-one-api-key-for-one-daemon).
+  A program with the key can use and kill each sandbox through the HTTP API or the CLI. So can an agent that reads the key from its configuration.
+- The metadata of a sandbox is not secret and not signed. A client with the key can put a session name on a sandbox, and the session then takes it as its own.
+- Two sessions with the same name share their sandboxes. A session finds a sandbox of the other session at its next use of that identifier, or at its next `sandbox_list`.
+- A session with a name finds the sandboxes of an earlier session only while they exist. A sandbox expires when the idle time passes with no use.
+- `boxfork mcp` of this release needs a daemon of this release or later. An earlier daemon refuses the field `metadata`, and each create of the session fails.
+- A session counts 0 GPUs for a suspended sandbox that it takes back from an earlier session, until the sandbox holds GPUs again. A suspended sandbox shows no GPUs.
+- The tools cannot create or mount a volume, pause or resume a sandbox, create or change a pool, or delete a snapshot. No tool lists snapshots.
 - The snapshots that an agent makes stay after the session. A person must delete them, for example with `boxfork rmsnapshot`.
 - The MCP server sends only text to the agent. It does not send `data` or `code`.
 - The MCP server gives the tools of its own program, and the daemon does the calls. Use the same version of boxfork for both.
@@ -1032,5 +1183,7 @@ stdout:
 - The unit tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine.
   In CI, [mcp_e2e.py](../../scripts/proof/mcp_e2e.py) and [toolkit_e2e.py](../../scripts/proof/toolkit_e2e.py) run `boxfork mcp` and the tool kit against Docker with gVisor on x86_64, with a scripted client and a scripted model.
 - On macOS, the release workflow sends `boxfork mcp` an `initialize` request and a `tools/list` request only ([macos_client_check.sh](../../scripts/macos_client_check.sh)). No tool call from a Mac to a daemon runs in CI.
-- The GPU fields of the tools ran only against stand-ins, not against a real GPU.
+- The GPU fields of the tools ran only against stand-ins, not against a real GPU. The same applies to `--max-gpus`.
+- The rules of [The sandboxes of a session](#the-sandboxes-of-a-session) and of [Limit on GPUs](#limit-on-gpus) ran against the test engine and `boxfork-testserver`.
+  The tests start two `boxfork mcp` processes on one daemon, and a session with a name after the end of an earlier one. No real agent program restarted in a test.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.

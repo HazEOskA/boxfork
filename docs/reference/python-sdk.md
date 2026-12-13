@@ -1161,7 +1161,7 @@ The daemon has the tool definitions. The tool kit gets them from `GET /v1/tools`
 
 ```python
 Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
-        max_sandboxes=16, keep=False)
+        max_sandboxes=16, max_gpus=0, keep=None, session=None, all_sandboxes=False)
 ```
 
 | Parameter | Type | Default | Meaning |
@@ -1171,20 +1171,28 @@ Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
 | `gpu` | `int` | `0` | The number of GPUs of that sandbox. A negative number is an error. |
 | `idle_timeout` | `float` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `max_sandboxes` | `int` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
-| `keep` | `bool` | `False` | `True` does not kill the sandboxes at `close()`. |
+| `max_gpus` | `int` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `max_gpus` that is not 0, is an error. |
+| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. `None` gives `True` with a `session` name, and `False` without one. |
+| `session` | `Optional[str]` | `None` | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. `None` gives a new name. |
+| `all_sandboxes` | `bool` | `False` | `True` lets the model see and use all sandboxes and snapshots of the daemon. |
 
-The parameters `image`, `gpu`, `idle_timeout`, `max_sandboxes` and `keep` are also attributes of the object.
+The parameters `image`, `gpu`, `idle_timeout`, `max_sandboxes`, `max_gpus`, `keep`, `session` and `all_sandboxes` are also attributes of the object.
+The attribute `name` is the session name that the tool kit puts on what it makes: `session`, or the name that it made.
 
 A `Toolkit` is one session. It applies these rules:
 
 - The first tool call that needs a sandbox and gives no `sandbox_id` makes the tool kit create a sandbox. The tool kit uses this sandbox for each subsequent call without `sandbox_id`.
-- This applies to `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot` and `sandbox_fork`.
+- This applies to `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork` and `sandbox_reset`.
 - If that sandbox is gone, the tool kit creates a new one and does the call again. The text of the result tells the model.
 - When the model creates a sandbox or a fork without `timeout_seconds`, the tool kit sets the timeout to `idle_timeout`.
 - After each call in such a sandbox, the tool kit sets its timeout to `idle_timeout` again.
 - While a `sandbox_exec` call runs, the tool kit adds the longest time of a call, 1800 seconds, to that timeout.
-- A call that goes above `max_sandboxes` gets an error result with the code `limit_reached`.
-- `close()` kills all sandboxes that the tool kit started, unless `keep` is `True`.
+- The tool kit shows and accepts only its own sandboxes and snapshots, unless `all_sandboxes` is `True`. A call that names a different one gets the result for one that does not exist.
+- A tool kit with a `session` name takes back the sandboxes and snapshots of an earlier tool kit or `boxfork mcp` with that name.
+- A call that goes above `max_sandboxes` or `max_gpus` gets an error result with the code `limit_reached`.
+- `close()` kills all sandboxes of the tool kit, unless `keep` is `True`.
+
+[mcp-and-tools.md](mcp-and-tools.md#session-rules) gives each rule of a session in full: the metadata, the texts and the count of GPUs.
 
 You can use one `Toolkit` from more than one thread. A `Toolkit` is a context manager: the end of a `with` block calls `close()`.
 
@@ -1229,7 +1237,7 @@ This is also true when the daemon refuses the call or does not answer.
 | `""` | The call was good. |
 | `unknown_tool` | No tool has that name. The tool kit sends nothing to the daemon. |
 | `invalid_request` | The arguments are not a JSON object, or the daemon refused an argument. |
-| `limit_reached` | The call goes above `max_sandboxes`, or above a limit of the host. |
+| `limit_reached` | The call goes above `max_sandboxes` or `max_gpus`, or above a limit of the host. |
 | `closed` | The tool kit is closed. |
 | `unreachable` | The daemon does not answer, or the SDK cannot make the request. |
 | `timed_out` | The time limit of `sandbox_exec` killed the command. |

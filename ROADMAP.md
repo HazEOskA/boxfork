@@ -101,8 +101,8 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | Preview URLs for a port in a sandbox ([#20](https://github.com/mvplab-ai/boxfork/issues/20)) | Open |
 | Dashboard in the binary ([#21](https://github.com/mvplab-ai/boxfork/issues/21)) | Open |
 | Snapshots that agents make through MCP are never deleted ([#49](https://github.com/mvplab-ai/boxfork/issues/49)) | Open. Needs a design. |
-| Limit the GPUs that one MCP session can take ([#60](https://github.com/mvplab-ai/boxfork/issues/60)) | Open |
-| Decide if an MCP session can see and use the sandboxes of other sessions ([#61](https://github.com/mvplab-ai/boxfork/issues/61)) | Open. Needs a decision. |
+| Limit the GPUs that one MCP session can take ([#60](https://github.com/mvplab-ai/boxfork/issues/60)) | Done on branch `feat/mcp-session-scope`, not released. `boxfork mcp --max-gpus` and `max_gpus` and `maxGPUs` of the tool kits, 0 by default. A suspended sandbox keeps its share ([decision 33](docs/decisions.md#33-a-limit-of-gpus-for-one-session-in-which-a-suspended-sandbox-keeps-its-share)). Not proven on a real GPU. |
+| Decide if an MCP session can see and use the sandboxes of other sessions ([#61](https://github.com/mvplab-ai/boxfork/issues/61)) | Done on branch `feat/mcp-session-scope`, not released. A session shows and accepts only its own sandboxes and snapshots, marked with its name in their metadata. `--session` finds them again after a restart, and `--all-sandboxes` turns the rule off ([decision 32](docs/decisions.md#32-an-mcp-session-keeps-to-its-own-sandboxes-with-its-name-in-their-metadata)). It is not a wall: the API key opens each sandbox. |
 | An allowlist for what a sandbox can reach on the network ([#106](https://github.com/mvplab-ai/boxfork/issues/106)) | Open. Needs a design. Asked for by users. |
 | An audit log: a record of what was done to each sandbox ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) | Open. Needs a design. Asked for by users. |
 

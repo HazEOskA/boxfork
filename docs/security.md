@@ -21,6 +21,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
+- An MCP session keeps its agent to the sandboxes of the session. That rule prevents accidents between agents, but it is not a wall: the API key opens each sandbox.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
 ## Trusted and not trusted
@@ -619,6 +620,28 @@ Each route but `/v1/health` needs the API key, and `auth` in [internal/api/serve
   The default of the first three and of `--max-timeout` is 0, which means no limit.
 - If a client closes the connection before a create finishes, the daemon kills the sandbox that nobody got.
 
+### The sandboxes of an MCP session
+
+`boxfork mcp` and the tool kits of the SDKs keep a model to the sandboxes and snapshots of its session. See [The sandboxes of a session](reference/mcp-and-tools.md#the-sandboxes-of-a-session).
+The session puts its name in the metadata of what it makes. It gives the answer for an identifier that does not exist to a call that names a different sandbox or snapshot.
+`--max-gpus` limits the GPUs that the sandboxes of one session hold. [scope.go](../internal/mcp/scope.go) and [session.go](../internal/mcp/session.go) have the code.
+
+What the rule does:
+
+- Two agents on one daemon do not see, use or kill the sandboxes of each other by accident.
+- An agent does not learn the identifiers of the sandboxes of other sessions from `sandbox_list` or `gpu_list`.
+- An agent cannot take all GPUs of the host when the session has `--max-gpus`.
+
+What the rule does not do:
+
+- It is in the session, which runs as the user of the agent. The daemon applies no rule for sessions, and it has one API key (decision 9 in [decisions.md](decisions.md#9-one-api-key-for-one-daemon)).
+- A program with the key reaches each sandbox through the HTTP API or the CLI. This includes an agent that can read the key, for example from the configuration file of its MCP servers.
+- The metadata is not signed. A holder of the key can put the name of a session on a sandbox, and that session then takes the sandbox as its own.
+- Two sessions with the same name share their sandboxes. A session name is a label, not a secret.
+- `--all-sandboxes` switches the rule off for one session.
+
+To keep two agents apart against a deliberate attack, give each agent its own daemon and its own key.
+
 ## Boundary 3: what the daemon reads from a sandbox
 
 All traffic between the daemon and a sandbox goes through the engine, as the input and the output of a helper process.
@@ -967,6 +990,7 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
 - **One API key for all clients.** The key has no scopes, no users and no expiry. Each holder can read, change and kill each sandbox, snapshot, volume and pool.
   To change the key, stop the daemon, delete the file and start the daemon. [decisions.md](decisions.md) gives the reason for one key.
+  An MCP session keeps its agent to its own sandboxes, but a holder of the key is not held by that rule. See [The sandboxes of an MCP session](#the-sandboxes-of-an-mcp-session).
 - **The process isolation mode.** With `--isolation process` there is no container at all, and each sandbox calls the kernel of the machine directly.
   [The process isolation mode](#the-process-isolation-mode) gives what keeps two sandboxes apart there, and the longer list of what that mode does not protect.
   Run only your own code in it.

@@ -296,6 +296,7 @@ Most limits come from a flag of `boxfork serve`, and the daemon does not start a
 | `requested <n> GPU(s) but only <m> free:` | 409 `gpu_unavailable` | The free GPUs | Kill a GPU sandbox that you do not need. The message gives why each other GPU is not free. |
 | `a sandbox mounts at most 16 volumes` | 400 `invalid_request` | 16 volumes in one sandbox | Mount fewer volumes. The volumes of `boxfork serve --volume` also count. |
 | `This session may have at most <n> sandboxes at once` | A tool result with the code `limit_reached` | `--max-sandboxes` of `boxfork mcp` (default 16) | Kill a sandbox with the tool `sandbox_kill`, or start `boxfork mcp` with a larger `--max-sandboxes`. |
+| `This session may hold at most <n> GPUs at once` | A tool result with the code `limit_reached` | `--max-gpus` of `boxfork mcp` (default 0: no limit) | Kill a sandbox that the text names, or ask for fewer GPUs. A suspended sandbox keeps its GPUs in the count. |
 
 `--max-sandboxes` counts each sandbox that a client owns (running, paused and suspended) and each create in progress.
 It does not count the waiting sandboxes of the pools.
@@ -522,6 +523,10 @@ To keep a sandbox for a longer time, use one of these methods:
 
 The column `EXPIRES` of `boxfork ls` shows the time that is left.
 The timeout also runs while a sandbox is suspended, and a wake does not extend it.
+
+An MCP session or a tool kit gives the answer `No sandbox has that id` also for a sandbox of a different session. The sandbox is then still in `boxfork ls`.
+`boxfork ls --json` shows the session of each sandbox in the key `boxfork.session` of `metadata`.
+To give a sandbox to the agent, see [The sandboxes of a session](reference/mcp-and-tools.md#the-sandboxes-of-a-session).
 
 ### A sandbox is suspended
 

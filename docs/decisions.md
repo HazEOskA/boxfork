@@ -39,6 +39,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
 | 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
+| 32 | An MCP session keeps to its own sandboxes, with its name in their metadata | Accepted on 13 December 2026 |
+| 33 | A limit of GPUs for one session, in which a suspended sandbox keeps its share | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1330,3 +1332,83 @@ The source of Bun 1.3.11 gives the reason. When Bun takes a kept connection for 
   The test [once.test.ts](../sdk/typescript/test/once.test.ts) runs under Bun and under Node, and it fails if a request comes two times.
 - The Python SDK needs no change. Its sync client opens a connection for each request, and its async client sends each request one time.
   A test in [test_async.py](../sdk/python/tests/test_async.py) holds both clients.
+
+## 32. An MCP session keeps to its own sandboxes, with its name in their metadata
+
+**Context.** One API key opens each sandbox of a daemon (decision 9). Before this record, `boxfork mcp` let an agent list, use and kill each sandbox of its daemon.
+Thus two agents on one daemon can destroy the work of each other by accident (issue [#61](https://github.com/mvplab-ai/boxfork/issues/61)).
+The issue gave three choices: no change, a rule in the session, or a wait for more than one key (issue [#39](https://github.com/mvplab-ai/boxfork/issues/39)). The maintainer selected the rule in the session.
+
+A coding agent starts `boxfork mcp` when its session starts, and again when it restarts. A session that knows only what its process made loses its sandboxes at each restart.
+
+**Decision.**
+
+- A session shows and accepts only its own sandboxes and snapshots. A call that names a different one gets the answer for one that does not exist, word for word.
+  `sandbox_list` shows only the sandboxes of the session. `gpu_list` says `a sandbox of another session` in the place of a different identifier.
+- The session puts its name in the metadata of each sandbox and snapshot that it makes: `boxfork.session`. The session sandbox also gets `boxfork.session_sandbox`.
+  A sandbox or a snapshot with the name is of the session. The tools `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` take `metadata` for this. No input schema shows it to a model.
+- `--session <name>` or `BOXFORK_SESSION` gives the name. A session with a name takes back the session sandbox, the other sandboxes and the snapshots of an earlier session with that name.
+  It does not kill its sandboxes at its end: they expire when the idle time passes with no use. `--keep=false` kills them all the same.
+- Without a name, the session makes a random name. It kills its sandboxes at its end, as before.
+- `--all-sandboxes` gives the agent all sandboxes of the daemon. A person who gives the agent one sandbox creates it with the metadata `boxfork.session` set to the session name.
+- The tool kits of the Python SDK and of the TypeScript SDK apply the same rules, with the same keys and texts.
+
+**Reason.**
+
+- The metadata survives a restart of the agent, of `boxfork mcp` and of the daemon: the daemon keeps it in its state file. The daemon needs no change and knows nothing of sessions.
+  `boxfork ls --json` shows the name of the session of each sandbox.
+- The same answer as for an identifier that does not exist tells a session nothing of what other sessions have.
+- A session with a name is one that a later session continues. If it killed its sandboxes at its end, a restart of the agent after a clean exit found nothing.
+  Two agents with the same name share their sandboxes, and the end of one must not destroy the work of the other.
+- A random name for a session without one keeps the old lifetime: the sandboxes end with the session. Nobody can give a name that is the same by accident.
+- A model has no use for `metadata`. An argument in the schema is one more thing for the model to get wrong.
+- The mark on a sandbox is also the way to hand one sandbox to an agent. It needs no new flag.
+- `llms.txt` and the skill told an agent not to touch a sandbox that it did not create. The session now holds that rule itself.
+
+**Other choices.**
+
+- The sandboxes of a session end with the session, with no name. Not selected: an agent that restarts loses its work.
+- A list of sandboxes in a file on the machine of the agent. Not selected: an agent on a different machine does not find it, and the file can go out of step with the daemon.
+- A rule in the daemon, with a session field in each request. Not selected: the maintainer put the change in the session, and keys of their own are issue #39.
+- A flag that names single sandboxes for the agent. Not selected: the metadata does the same, and a person with the SDK or the HTTP API can set it.
+
+**Cost.**
+
+- The rule is not a wall. A program with the key, or an agent that reads the key, reaches each sandbox through the HTTP API. The metadata is not signed: a client with the key can put any name on a sandbox.
+- `boxfork mcp` of this release needs a daemon of this release or later. An earlier daemon refuses `metadata` as an unknown field, and each create of the session fails.
+- A session with a name leaves its sandboxes until they expire. A person who wants them gone at the end gives `--keep=false`.
+- Each call that names a sandbox or a snapshot that the session does not know costs one more request to the daemon.
+- `boxfork create` and `boxfork snapshot` of the CLI have no metadata flag. A person who hands a sandbox to an agent uses an SDK or the HTTP API.
+
+## 33. A limit of GPUs for one session, in which a suspended sandbox keeps its share
+
+**Context.** `boxfork mcp --max-sandboxes` limits the sandboxes of a session, but nothing limited its GPUs. One agent can take all GPUs of a host, and the other agents then get none (issue [#60](https://github.com/mvplab-ai/boxfork/issues/60)).
+A suspended sandbox frees its GPUs (decision 6 and [suspend.go](../internal/sandbox/suspend.go)). Its next command takes GPUs again, inside that call.
+
+**Decision.**
+
+- `boxfork mcp --max-gpus <n>` limits the GPUs that the sandboxes of the session hold at one time. The tool kits have `max_gpus` and `maxGPUs`. The default is 0: no limit.
+- The session counts the GPUs of a create or a fork before it sends the call. A copy without `gpu` counts the GPUs of its original.
+- A call above the limit gets `limit_reached`, with the limit, the GPUs that the session holds and the sandboxes that hold them.
+- A kill gives the GPUs back. Before a refusal, the session asks the daemon if each sandbox that holds GPUs still exists.
+- A suspended sandbox keeps its GPUs in the count of the session.
+
+**Reason.**
+
+- The default of 0 is the issue's, and it keeps what an agent can do today. Most hosts have one GPU, and there a limit changes nothing.
+  A default of 1 stops a single agent that uses more GPUs on purpose. The administrator who shares a host with many GPUs sets the limit.
+- The session cannot see a wake coming: the daemon wakes the sandbox inside an ordinary command or file operation. A session that gave the share of a suspended sandbox to a new sandbox can then go above the limit on the next command.
+  With its share kept, a wake never takes the session above the limit. The GPU itself is free for other clients while the sandbox is suspended.
+- The count before the call is what the issue asked for. A count after the call cannot refuse.
+
+**Other choices.**
+
+- A suspended sandbox frees its share, and the session refuses a call that wakes one above the limit. Not selected: the session must ask the daemon for the state before each call.
+  Also, the sweep can suspend the sandbox between the question and the call.
+- A limit of GPUs in the daemon for each key. Not selected: the daemon has one key (decision 9).
+
+**Cost.**
+
+- With a suspended GPU sandbox, a session can be at its limit while it holds no GPU. The model must kill the suspended sandbox to start a different GPU sandbox. The refusal names the sandboxes that hold the GPUs.
+- A suspended sandbox shows no GPUs. Thus a session that takes back a suspended sandbox from an earlier session counts 0 GPUs for it until it holds GPUs again.
+- The limit is for one session. Many sessions together can still take all GPUs.

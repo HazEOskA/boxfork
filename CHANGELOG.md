@@ -30,6 +30,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Changed
 
+- An MCP session, and a tool kit of the Python SDK or the TypeScript SDK, shows and accepts only its own sandboxes and snapshots ([#61](https://github.com/mvplab-ai/boxfork/issues/61)).
+  Before, an agent saw and used each sandbox of its daemon, and it was able to kill each one. Now a call that names a different sandbox or snapshot gets the answer for one that does not exist.
+  `sandbox_list` lists only the sandboxes of the session, and `gpu_list` writes `a sandbox of another session` in the place of a different identifier.
+- For the old behavior, start `boxfork mcp --all-sandboxes`, or give `all_sandboxes=True` or `allSandboxes: true` to the tool kit.
+  The rule of the session is not a wall: one API key still opens each sandbox through the HTTP API. See [the sandboxes of a session](docs/reference/mcp-and-tools.md#the-sandboxes-of-a-session).
+- The session puts its name in the metadata of what it makes, in the key `boxfork.session`. `boxfork mcp --session <name>`, or `BOXFORK_SESSION`, gives the name.
+  A session with a name takes back the sandboxes and snapshots of an earlier session with that name, its own sandbox included. Thus an agent that restarts finds its work again.
+  A session with a name does not kill its sandboxes at its end: they expire when unused. `--keep=false` kills them.
+- `boxfork mcp --max-gpus <n>`, and `max_gpus` and `maxGPUs` of the tool kits, limit the GPUs that the sandboxes of one session hold ([#60](https://github.com/mvplab-ai/boxfork/issues/60)).
+  The default, 0, gives no limit. A suspended sandbox keeps its GPUs in the count.
+- The tools `sandbox_create`, `sandbox_snapshot` and `sandbox_fork` take `metadata`. No input schema shows it to a model. `boxfork mcp` of this release needs a daemon of this release or later.
 - On a Mac, `install.sh` of a release gives the command of `install-client.sh` of the same release. As before, it installs nothing on a Mac.
 - A fork keeps the model and minimum memory of the original GPU request. A count
   without a model or memory requirement for `gpu` asks for any free GPU.
