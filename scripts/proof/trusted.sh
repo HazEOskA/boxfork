@@ -254,6 +254,11 @@ has "control: this machine reaches the server in the second trusted sandbox at $
 lacks "attack: the trusted sandbox connects to the sandbox under gVisor" "$(tcp "$tr" "$gip" 8000)" hello
 lacks "attack: the trusted sandbox connects to another trusted sandbox" "$(tcp "$tr" "$tip" 8001)" hello
 lacks "attack: the sandbox under gVisor connects to a trusted sandbox" "$(tcp "$gv" "$tip" 8001)" hello
+# A trusted sandbox gets the name servers of every other sandbox, so a name
+# lookup in it does not find another sandbox. getent says 2: not found.
+same "the trusted sandbox has the name servers of the sandbox under gVisor" "$(bx exec "$tr" 'grep ^nameserver /etc/resolv.conf')" "$(bx exec "$gv" 'grep ^nameserver /etc/resolv.conf')"
+has "control: a container outside boxfork on the network boxfork finds the name of a sandbox" "$(docker run --rm --network boxfork "$IMAGE" getent hosts "boxfork-$gv" 2>&1)" "boxfork-$gv"
+same "attack: a name lookup in the trusted sandbox finds another sandbox" "$(bx exec "$tr" "getent hosts boxfork-$gv; echo status=\$?" 2>&1)" "status=2"
 same "GET /v1/info says the metadata service is blocked" "$(api GET /v1/info | j 'str(d["metadata_blocked"]).lower()')" true
 if docker run --rm --network bridge "$IMAGE" timeout 5 bash -c "exec 3<>/dev/tcp/$METADATA/80" >/dev/null 2>&1; then
 	pass "control: a plain container outside boxfork connects to $METADATA:80"

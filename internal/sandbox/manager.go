@@ -1511,8 +1511,11 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	if err := m.probe(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("the sandbox started but its helper does not answer: %w", err))
 	}
-	// Only under gVisor is the engine's own name server out of reach.
-	if rec.Network && (runtime == RuntimeGVisor || len(m.cfg.DNS) > 0) {
+	// Under gVisor the engine's own name server is out of reach, so the
+	// daemon names others. Every sandbox of such a daemon gets the same
+	// ones, a trusted sandbox too: the engine's server answers with the
+	// addresses of the other sandboxes on the network.
+	if rec.Network && (m.cfg.Runtime == RuntimeGVisor || len(m.cfg.DNS) > 0) {
 		m.setDNS(ctx, rec.ID, l.containerID)
 	}
 	var writable []string

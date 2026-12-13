@@ -126,12 +126,16 @@ func TestATrustedSandboxIsAPlainContainerWithNoCapabilities(t *testing.T) {
 	if levels[tr.ID] != IsolationTrusted || levels[gv.ID] != IsolationGVisor {
 		t.Fatalf("list: %v", levels)
 	}
-	// The engine's own name server works outside gVisor, so a trusted
-	// sandbox is not told another one when the daemon names none.
+	// A trusted sandbox gets the name servers of every other sandbox of
+	// the daemon, and not the engine's own resolver, which answers with the
+	// addresses of the other sandboxes on the network.
+	given := map[string][]string{}
 	for _, c := range e.eng.DNSCalls() {
-		if c.ID == containerOf(t, e, tr.ID) {
-			t.Fatalf("the trusted sandbox was given name servers: %+v", c)
-		}
+		given[c.ID] = c.Servers
+	}
+	tDNS, ok := given[containerOf(t, e, tr.ID)]
+	if gDNS, gok := given[containerOf(t, e, gv.ID)]; !ok || !gok || !slices.Equal(tDNS, gDNS) {
+		t.Fatalf("name servers: the trusted sandbox %v (%v), the one under gVisor %v (%v)", tDNS, ok, gDNS, gok)
 	}
 }
 

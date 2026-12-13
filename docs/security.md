@@ -213,8 +213,9 @@ A program that changes to another user also fails, because root cannot change it
 Put the packages that the sandbox needs in its image.
 Root can still write files in the directories that root owns, so an install into such a directory works, for example with `pip`.
 
-A trusted sandbox keeps the name server that the engine gives it, because outside gVisor a sandbox reaches the name server of Docker.
-`--dns` still sets the name servers of each sandbox.
+A trusted sandbox gets the same name servers as each other sandbox of the daemon, in its file `/etc/resolv.conf`.
+On a daemon with gVisor these are the servers of `--dns`, or the servers to which the name server of Docker sends its questions.
+Thus a name lookup in a trusted sandbox does not find the names `boxfork-<ID>` of the other sandboxes. The proof script tries it.
 
 ### Who can use it, and who must not
 
@@ -294,6 +295,10 @@ The cost is that each such sandbox keeps its exposure to the kernel of the host 
 
 - **A volume carries files across the levels.** A trusted sandbox can mount a volume that a sandbox under gVisor wrote.
   The daemon keeps no record of which sandbox wrote a file in a volume. Do not run a program from such a volume in a trusted sandbox.
+- **The name server of Docker answers a direct question.** Docker keeps its own name server at `127.0.0.11` in the network of each container on the network `boxfork`.
+  A program in a trusted sandbox that asks that address directly gets the address of another sandbox for its name `boxfork-<ID>`.
+  A run on Docker 29.10.2 showed this, and under gVisor that address did not answer.
+  The daemon cannot close that address, because it sets no firewall rule in the network of a container. The rules of the network still stop a connection to the other sandbox.
 - **One permission for the whole daemon.** No API key, client or model has a permission of its own.
 - **Kubernetes.** The API service on Kubernetes has no trusted level. It answers a request for one with 501 `unsupported`.
 - **A daemon with `--isolation container`.** Each sandbox there shares the host kernel already. The daemon accepts `--allow-trusted` there, and a trusted sandbox differs from the others in its capabilities: it has none.
