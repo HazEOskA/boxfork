@@ -179,7 +179,9 @@ It writes the line `BOXFORK-SESSION-START` and starts the program.
 - With a terminal, the helper replaces its own process with the program, with `execve`.
   From there the exec is the program's own: its terminal, its signals and its exit status.
 - Without a terminal, the helper stays as the parent of the program and copies its two outputs.
-  When the program ends, the outputs get 300 ms more, as in `run`, and the helper ends with the status of the program.
+  When the program ends, the helper waits for each output to end, or to sit empty for 300 ms.
+  Then it ends with the status of the program.
+  An output that still holds bytes for a slow reader is not empty, so the reader gets all of them.
   The reason is that the exec of Kubernetes ends only when the last process that holds its output closes it.
   A job that the program left in the background holds it, but the session ends with the program.
 

@@ -290,6 +290,9 @@ The stream has these properties:
 | The exit status | `Wait` gives the status from the stream of the exec for errors, once the exec ended with its process. |
 | A cut | An exec that ended in another way, and a move that holds the pod, give the reader an error and not the end of the stream. `Wait` then gives an error too. |
 
+The API service ends its sessions with their hangups before it stops, as a daemon does (decision 24).
+A rollout of the API service is such a stop.
+
 A helper of an earlier build does not know the command, and says so on its error output, or on the terminal.
 The engine then gives `engine.ErrHelperTooOld`, which the API answers with 409 and the code `helper_too_old`.
 
