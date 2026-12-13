@@ -22,7 +22,7 @@ func TestTheCreateToolSaysWhatATrustedSandboxGivesUp(t *testing.T) {
 		t.Fatalf("enum = %v", iso["enum"])
 	}
 	desc := iso["description"].(string)
-	for _, want := range []string{"Leave this out", "without gVisor", "kernel of the host", "take over the machine", "Never ask for it for code from an unknown source", "refuses it unless its administrator permits"} {
+	for _, want := range []string{"Leave this out: the sandbox then has the host's own isolation, which is gVisor where the host has it", "sandbox_list", "without gVisor", "kernel of the host", "take over the machine", "Never ask for it for code from an unknown source", "refuses it unless its administrator permits"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("the description lacks %q: %s", want, desc)
 		}
