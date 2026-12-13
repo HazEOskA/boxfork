@@ -56,6 +56,9 @@ func TestATagOfASnapshotIsACopyOfItsFiles(t *testing.T) {
 	if err := e.Tag(ctx, SnapshotPrefix+"disk", SnapshotPrefix+"copy"); err != nil {
 		t.Fatal(err)
 	}
+	if got, err := os.ReadFile(filepath.Join(src, "work", "mark")); err != nil || string(got) != "saved" {
+		t.Fatalf("the files under the first name hold %q, %v", got, err)
+	}
 	if err := e.RemoveImage(ctx, SnapshotPrefix+"disk"); err != nil {
 		t.Fatal(err)
 	}

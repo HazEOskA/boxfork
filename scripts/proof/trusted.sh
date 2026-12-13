@@ -379,7 +379,11 @@ restart "$DENY" false
 same "the trusted sandbox is still there, and says it is trusted" "$(level "$tr") $(state "$tr")" "trusted running"
 same "docker: in the same container" "$(cid "$tr")" "$trcid"
 same "it runs its commands in it" "$(bx exec "$tr" 'cat /root/mark')" trusted-files
-has "boxfork ls still shows it as trusted" "$(bx ls | grep "^$tr ")" " trusted "
+has "boxfork ls still shows it as trusted" "$(bx ls 2>/dev/null | grep "^$tr ")" " trusted "
+# Under the table, on the error output: why this daemon cannot bring it back.
+has "boxfork ls says why it cannot come back" "$(bx ls 2>&1 >/dev/null | grep "^$tr: ")" "--allow-trusted"
+same "GET says it too, in stuck" "$(api GET "/v1/sandboxes/$tr" | j '"--allow-trusted" in d.get("stuck", "")')" True
+same "the sandbox under gVisor says nothing of the kind" "$(api GET "/v1/sandboxes/$gv" | j 'd.get("stuck", "")')" ""
 api POST /v1/sandboxes '{"isolation":"trusted"}' >/dev/null
 refused "a new trusted sandbox" not_permitted
 api POST /v1/sandboxes "{\"snapshot\":\"$st\",\"isolation\":\"trusted\"}" >/dev/null
