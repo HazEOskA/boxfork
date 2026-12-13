@@ -569,7 +569,7 @@ Each attack is a check that passes when the attack fails, and a control shows th
 | 7. A restart without `--allow-trusted` | The trusted sandbox stays in the same container, reports `trusted` and runs its commands. `boxfork ls` and the field `stuck` of `GET` say why the daemon cannot bring it back. These get 403: a new trusted sandbox, also from the trusted snapshot, a fork that keeps the level or asks for it, a reset, a wake of the suspended trusted sandbox, a new trusted pool, the tool kit and MCP. A fork that asks for `gvisor` and a sandbox from the trusted snapshot run under `runsc`. A snapshot of the suspended trusted sandbox works, and the sandbox stays suspended with no container. A sandbox under gVisor from that snapshot has its files. The trusted pool has 0 ready, and `last_error` names the flag. `docker` shows no new container without gVisor, and the waiting sandbox of the pool is gone. |
 | End | No sandbox and no container of boxfork are left. |
 
-On 13 December 2026, 114 checks passed, none failed and none was skipped, on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+On 13 December 2026, 122 checks passed, none failed and none was skipped, on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
 That machine has no metadata service of a cloud, so the script put its stand-in at `169.254.169.254`.
 A break-it run with a daemon that kept the capabilities and did not refuse the level failed 10 checks.
 In a break-it run without the rule of the daemon for the metadata address, a trusted sandbox connected to the stand-in.
