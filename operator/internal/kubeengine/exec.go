@@ -65,6 +65,11 @@ func (r RemoteExec) Stream(ctx context.Context, namespace, pod, container string
 	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 }
 
+// inputEndSafe is how long after its last write of input client-go can still
+// write the end of the input: its deadline of 60 seconds, less room for the
+// write.
+const inputEndSafe = 45 * time.Second
+
 // maxStderr is as much of a process's stderr as is kept for error messages.
 const maxStderr = 16 << 10
 
@@ -293,6 +298,8 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	pod := p.Name
 
 	inR, inW := io.Pipe()
+	var lastInput atomic.Int64
+	in := sentInput{r: inR, since: &lastInput, keep: true}
 	outR, outW := io.Pipe()
 	errs := &stderrBuf{}
 	// The process outlives ctx, as the engine's contract has it, and ends
@@ -305,7 +312,7 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	})
 	go func() {
 		err := e.admitted(sctx, pod, func() error {
-			return e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
+			return e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, in, outW, errs)
 		})
 		var exited utilexec.ExitError
 		if errors.As(err, &exited) {
@@ -327,7 +334,19 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 		// Close ends stdin first: most processes then end by themselves, and
 		// their stream with them. Cutting a stream that is still open makes
 		// client-go log errors, so it is cut only if the process lingers.
+		//
+		// Not after a long time without input. client-go writes the end of
+		// the input of a WebSocket with the deadline of its last write of
+		// input, 60 seconds after it, and once that write timed out the
+		// heartbeat of the connection goes on for as long as the API
+		// service runs. The connection for commands of a sandbox closes
+		// after a minute without a command. Such an exec is cut at once, and
+		// its process sees the end of its input then.
 		Closer: closer(func() error {
+			if last := lastInput.Load(); last != 0 && time.Since(time.Unix(0, last)) > inputEndSafe {
+				cancel()
+				return nil
+			}
 			inW.Close()
 			time.AfterFunc(e.cfg.CloseGrace, cancel)
 			return nil

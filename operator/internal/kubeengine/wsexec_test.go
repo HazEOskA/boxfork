@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // fakeAPIServer stands in for the API server of Kubernetes: it takes the exec
@@ -316,13 +317,28 @@ func TestEachEndOfASessionLeavesNothingInTheAPIService(t *testing.T) {
 	// client-go writes the end of the input of an exec with the deadline of
 	// its last write of input, 60 seconds after it: an end of the input
 	// after that times out, and the heartbeat of client-go goes on for good.
-	t.Run("a client that goes away after a minute without input", func(t *testing.T) {
+	// A session, and the connection for commands of a sandbox, which closes
+	// after a minute without a command, are such execs.
+	t.Run("a session and a command that end after a minute without input", func(t *testing.T) {
 		st, err := b.e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"sleep", "120"}})
 		if err != nil {
 			t.Fatal(err)
 		}
+		cmd, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{guest.Path, "serve"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := make([]byte, 64)
+		if _, err := cmd.Stdout.Read(hello); err != nil {
+			t.Fatal(err)
+		}
+		// One frame of input, which serve takes and drops.
+		if err := guest.WriteMux(cmd.Stdin, guest.FrameSignal, 9, []byte("TERM")); err != nil {
+			t.Fatal(err)
+		}
 		time.Sleep(62 * time.Second)
 		st.Close()
+		cmd.Close()
 		a.nothingLeft(t)
 	})
 
