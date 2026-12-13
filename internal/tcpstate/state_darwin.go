@@ -1,4 +1,4 @@
-package api
+package tcpstate
 
 // tcpInfo is TCP_CONNECTION_INFO of macOS, whose first byte is the state of
 // the connection, and tcpClosed is TCPS_CLOSED, the state of a connection

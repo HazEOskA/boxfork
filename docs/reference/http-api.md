@@ -970,6 +970,8 @@ The daemon resets the connection for five ends:
 The exit status is how the daemon knows the first end from the last one.
 The helper ends with 0 for one thing only: the program in the sandbox closed its side of the connection to the port.
 A program that reset its connection gives another status.
+The helper's write of the client's bytes can take that reset first.
+Its read of the port then gets an ordinary end, and a write that failed with `ECONNRESET` makes that end a cut.
 A helper that a signal killed inside the sandbox, and a container that died by itself, give one as well.
 The record of the sandbox says nothing about those three, because the daemon ended none of them.
 

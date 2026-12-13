@@ -42,7 +42,7 @@ On the test machine, a command after the first in a sandbox then took a median o
 |---|---|
 | [cmd/boxfork-guest/main.go](../../cmd/boxfork-guest/main.go) | The `main` function. It calls `guest.Main`. |
 | [internal/guest/main.go](../../internal/guest/main.go) | `Main` (the switch of modes), `Version`, `runInit`, `runDial`, `runListen`. |
-| [internal/guest/bridge.go](../../internal/guest/bridge.go) | `runBridge` (`bridge`), `dialLoopback`, `BridgeOK`, `BridgeErr`. |
+| [internal/guest/bridge.go](../../internal/guest/bridge.go) | `runBridge` (`bridge`), `resetUnderTheEnd`, `dialLoopback`, `BridgeOK`, `BridgeErr`. |
 | [internal/guest/proto.go](../../internal/guest/proto.go) | Frame types, `WriteFrame`, `ReadFrame`, `WriteMux`, `ReadMux`, the JSON types, `Path`. |
 | [internal/guest/run.go](../../internal/guest/run.go) | `start`, `command.wait`, `command.lose`, `runCmd` (`run`), `runServe` (`serve`), `ParseSignal`. |
 | [internal/guest/fs.go](../../internal/guest/fs.go) | `runFS`, `fsRead`, `fsWrite`, `EncodeFSSpec`. |
@@ -563,6 +563,7 @@ Three details of `read` and `write` are important:
 | Name servers in the file | `maxNameServers` | 3 | [resolv.go](../../internal/guest/resolv.go) |
 | Wait for a TCP connection in `dial` | none, in `runDial` | 5 s | [main.go](../../internal/guest/main.go) |
 | Wait for a TCP connection in `bridge` | `bridgeDial` | 5 s | [bridge.go](../../internal/guest/bridge.go) |
+| Wait in `bridge` for a write to the port that took a reset, before the end of the port is read as a cut | `resetWait` | 2 s | [bridge.go](../../internal/guest/bridge.go) |
 | Answer line of `bridge` that the daemon reads | `maxBridgeAnswer` | 4 KiB | [bridge.go](../../internal/sandbox/bridge.go) |
 | Error output of `bridge` that the daemon keeps | `maxBridgeStderr` | 4 KiB | [bridge.go](../../internal/sandbox/bridge.go) |
 | Wait for the answer line of `bridge` | `bridgeOpen` | 30 s | [bridge.go](../../internal/sandbox/bridge.go) |
