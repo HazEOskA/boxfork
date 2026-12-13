@@ -580,7 +580,8 @@ A connection that the other side reset is closed. `recv` then raises `BridgeCut`
 
 The forward does the same for its bridge, and resets its local client. This works on Linux and macOS.
 Over HTTPS, the TLS session that a send broke fails the next read, and each failure of TLS on an open bridge is `BridgeCut`.
-The async client needs no check: asyncio gives the failure of a send to the reader.
+The async client needs no check: asyncio gives the failure of a send to the reader of the same connection.
+That failure is a reset on Linux and a broken pipe on macOS. The async client reads each of them as `BridgeCut`.
 
 ```python
 from boxfork import BridgeCut

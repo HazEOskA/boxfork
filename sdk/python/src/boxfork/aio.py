@@ -273,11 +273,11 @@ class AsyncPortStream:
 
         A bridge that the sandbox ended raises :class:`~boxfork.BridgeCut`,
         so that the end of the stream of the program in the sandbox is the
-        only end that reads as one. See :data:`._api.BRIDGE_CUT_ERRORS`.
+        only end that reads as one. See :data:`._api.ASYNC_READ_CUT_ERRORS`.
         """
         try:
             return await self._reader.read(size)
-        except _api.BRIDGE_CUT_ERRORS as e:
+        except _api.ASYNC_READ_CUT_ERRORS as e:
             self._cut_said = True
             raise _api.bridge_cut(e) from None
 
@@ -345,7 +345,9 @@ class AsyncPortStream:
             with contextlib.suppress(OSError, RuntimeError):
                 writer.close()
             end = await _closed_how(writer)
-            if isinstance(end, Exception) and not isinstance(end, _api.BRIDGE_CUT_ERRORS):
+            # A bridge whose cut recv already raised has nothing more to
+            # confirm: a failure of its close says nothing new.
+            if isinstance(end, Exception) and not isinstance(end, _api.BRIDGE_CUT_ERRORS) and not self._cut_said:
                 raise CloseNotConfirmed(f"{_api.CLOSE_NOT_KNOWN_ASYNC_TLS} ({end})")
         if end is _STILL_OPEN:
             raise CloseNotConfirmed(_api.CLOSE_NOT_KNOWN)
@@ -431,7 +433,7 @@ class AsyncPortForward(PortForwardFields):
             # end of it says nothing about the sandbox: the local client
             # gets the end of its stream, and the bytes it did not read
             # yet reach it.
-            cut = isinstance(ended, _api.BRIDGE_CUT_ERRORS) and not self._closed
+            cut = isinstance(ended, _api.ASYNC_READ_CUT_ERRORS) and not self._closed
             if cut:
                 # The bridge did not end on its own, so what the local
                 # client has is not a whole answer: it gets a reset, which
@@ -628,7 +630,7 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end: bo
 
     What comes back is the failure of the first stream, or None where it
     reached the end of what it sends or the other side stopped taking what
-    it is given. A caller reads it against :data:`._api.BRIDGE_CUT_ERRORS`:
+    it is given. A caller reads it against :data:`._api.ASYNC_READ_CUT_ERRORS`:
     a bridge that did not end on its own is the one thing a raw stream says
     that is not an end of a stream, and only the first stream's own end is
     that.

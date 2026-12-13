@@ -1038,6 +1038,13 @@ BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
 #: else (CLOSE_NOT_KNOWN_ASYNC_TLS).
 READ_CUT_ERRORS = (ConnectionResetError, BrokenPipeError, ssl.SSLError)
 
+#: What the read of a bridge of the async client takes as a cut: the first
+#: list and a broken pipe. asyncio gives the failure of a send to the reader
+#: of the same connection, so a send that took the reset makes the next read
+#: fail with that error: a reset on Linux, and a broken pipe on macOS, where
+#: a send after a reset fails with one. The stream did not end on its own.
+ASYNC_READ_CUT_ERRORS = (ConnectionResetError, BrokenPipeError, ssl.SSLEOFError)
+
 
 def bridge_cut(why: BaseException) -> BridgeCut:
     return BridgeCut(f"{BRIDGE_CUT} ({why})")
