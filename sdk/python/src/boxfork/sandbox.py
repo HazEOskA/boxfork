@@ -182,7 +182,7 @@ class PortStream:
         """
         try:
             piece = self._sock.recv(size)
-        except _api.BRIDGE_CUT_ERRORS as e:
+        except _api.READ_CUT_ERRORS as e:
             self._cut_said = True
             raise _api.bridge_cut(e) from None
         if not piece and not self._ended and _api.reset_seen(self._sock):
@@ -381,7 +381,7 @@ class PortForward(PortForwardFields):
             # end of it says nothing about the sandbox: the local client
             # gets the end of its stream, and the bytes it did not read
             # yet reach it.
-            cut = isinstance(ended, _api.BRIDGE_CUT_ERRORS) and not self._closed
+            cut = isinstance(ended, _api.READ_CUT_ERRORS) and not self._closed
             if cut:
                 # The bridge did not end on its own, so what the local
                 # client has is not a whole answer: it gets a reset, which
