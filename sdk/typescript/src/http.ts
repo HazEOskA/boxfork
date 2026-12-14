@@ -97,15 +97,20 @@ export type Body = { json: unknown } | { bytes: Uint8Array | ReadableStream<Uint
 // limit of its own, as the Python SDK and the Go client set none: the daemon
 // ends a command at its timeout and with its sandbox.
 
-/** The dispatcher of Node's fetch: the one in the globals that Node itself reads, newest first. */
 interface Dispatcher {
   dispatch(options: object, handler: object): boolean;
 }
-const NODE_DISPATCHERS = [Symbol.for("undici.globalDispatcher.2"), Symbol.for("undici.globalDispatcher.1")];
 
+/**
+ * The dispatcher of Node's fetch, from the global that Node itself reads:
+ * undici 8 (Node 26) reads the second one, an earlier undici the first.
+ * Measured on Node 20, 22, 24 and 26.
+ */
 function nodeDispatcher(): Dispatcher | undefined {
-  const globals = globalThis as unknown as Record<symbol, Dispatcher | undefined>;
-  return NODE_DISPATCHERS.map((key) => globals[key]).find((d) => typeof d?.dispatch === "function");
+  const major = Number(process.versions.undici?.split(".")[0] ?? 0);
+  const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
+  const d = (globalThis as unknown as Record<symbol, Dispatcher | undefined>)[key];
+  return typeof d?.dispatch === "function" ? d : undefined;
 }
 
 let unlimited: Promise<Dispatcher | undefined> | undefined;
