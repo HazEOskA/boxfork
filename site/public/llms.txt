@@ -63,6 +63,7 @@ With the MCP tools: `sandbox_exec` with `command`, `sandbox_write_file` and `san
 - [Python SDK](https://boxfork.dev/reference/python-sdk/)
 - [TypeScript SDK](https://boxfork.dev/reference/typescript-sdk/)
 - [HTTP API](https://boxfork.dev/reference/http-api/)
+- [OpenAPI file](https://boxfork.dev/openapi.json): each route of the HTTP API with its fields, statuses and error codes, as OpenAPI 3.1 JSON, to make a client or to call the API directly
 - [Security model](https://boxfork.dev/security/): what a sandbox can reach, and what boxfork does not protect
 - [Host boxfork yourself](https://boxfork.dev/self-hosting/): which machine needs what, the install, the safety rules
 - [Troubleshooting](https://boxfork.dev/troubleshooting/)
