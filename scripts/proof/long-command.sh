@@ -10,6 +10,9 @@
 # The clients: the TypeScript SDK under Node and under Bun (run, run with a
 # stream, the tool kit, runSteps), the Python SDK (sync and async, with and
 # without a stream, the tool kit, run_steps), boxfork exec and boxfork mcp.
+# Also the Python SDK and the CLI of the oldest and the newest release,
+# 0.1.0 and 0.4.1, which the script builds from their tags: they ask for no
+# empty line in a stream, and the stream that they get must stay as it was.
 # The fetch of Node and of Bun stops a request after 300 seconds without a
 # byte, so the default of 330 seconds is past that limit. The test server
 # runs each command as a process of this machine, so the script reads the
@@ -27,6 +30,12 @@ for p in "$ROOT/bin/boxfork-testserver" "$ROOT/bin/boxfork" "$ROOT/bin/boxfork-c
 done
 (cd "$ROOT/sdk/typescript" && { [ -d node_modules ] || bun install --frozen-lockfile >/dev/null; } &&
 	./node_modules/.bin/tsc -p tsconfig.json --outDir "$T/sdk") || { echo "long-command.sh: the TypeScript SDK did not build" >&2; exit 2; }
+OLD="v0.1.0 v0.4.1"
+for t in $OLD; do
+	mkdir -p "$T/$t"
+	{ git -C "$ROOT" archive "$t" | tar -x -C "$T/$t"; } 2>/dev/null && (cd "$T/$t" && make build >/dev/null 2>&1) ||
+		{ echo "long-command.sh: the release $t did not build; run git fetch --tags" >&2; exit 2; }
+done
 
 mkfifo "$T/direct.in" "$T/control.in"
 "$ROOT/bin/boxfork-testserver" --gpus 0 <"$T/direct.in" >"$T/direct.out" 2>"$T/direct.err" &
@@ -40,6 +49,20 @@ for f in direct control; do
 	until [ -s "$T/$f.out" ] || [ $i -gt 300 ]; do sleep 0.1; i=$((i + 1)); done
 done
 field() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get(sys.argv[2]) or open(d['key_file']).read().strip())" "$1" "$2"; }
+
+# cli <boxfork> <name>: one command through boxfork exec of that build.
+cli() {
+	(
+		id=$("$1" create --timeout "$((SECS + 300))s")
+		t0=$(date +%s)
+		if "$1" exec "$id" "echo start >> $T/$label/$2; sleep $SECS; echo end >> $T/$label/$2" >/dev/null 2>"$T/$label/$2.err"; then
+			echo "{\"at\": $(($(date +%s) - t0)), \"result\": 0}"
+		else
+			echo "{\"at\": $(($(date +%s) - t0)), \"error\": \"$(tr -d '"\n' <"$T/$label/$2.err")\"}"
+		fi
+		"$1" rm "$id" >/dev/null 2>&1
+	) >"$T/$label/$2.json" &
+}
 
 # each <label>: runs every client against the server of that label, at once.
 each() {
@@ -56,23 +79,21 @@ each() {
 		PYTHONPATH="$ROOT/sdk/python/src" python3 "$ROOT/scripts/proof/long_command_client.py" $mode "$SECS" "$T/$label/python-$mode" "$ROOT/bin/boxfork" \
 			>"$T/$label/python-$mode.json" 2>&1 &
 	done
-	(
-		id=$("$ROOT/bin/boxfork" create --timeout "$((SECS + 300))s")
-		t0=$(date +%s)
-		if "$ROOT/bin/boxfork" exec "$id" "echo start >> $T/$label/cli-exec; sleep $SECS; echo end >> $T/$label/cli-exec" >/dev/null 2>"$T/$label/cli-exec.err"; then
-			echo "{\"at\": $(($(date +%s) - t0)), \"result\": 0}"
-		else
-			echo "{\"at\": $(($(date +%s) - t0)), \"error\": \"$(tr -d '"\n' <"$T/$label/cli-exec.err")\"}"
-		fi
-		"$ROOT/bin/boxfork" rm "$id" >/dev/null 2>&1
-	) >"$T/$label/cli-exec.json" &
+	cli "$ROOT/bin/boxfork" cli-exec
+	for t in $OLD; do
+		for mode in run stream arun astream; do
+			PYTHONPATH="$T/$t/sdk/python/src" python3 "$ROOT/scripts/proof/long_command_client.py" $mode "$SECS" "$T/$label/python-$t-$mode" \
+				>"$T/$label/python-$t-$mode.json" 2>&1 &
+		done
+		cli "$T/$t/bin/boxfork" "cli-$t-exec"
+	done
 }
 each direct
 each control
-# The two servers run until the end, so wait for the 32 outcomes, and at
+# The two servers run until the end, so wait for the 52 outcomes, and at
 # most 300 seconds past the command.
 deadline=$(($(date +%s) + SECS + 300))
-while [ "$(find "$T/direct" "$T/control" -name '*.json' -size +0 | wc -l)" -lt 32 ] && [ "$(date +%s)" -lt $deadline ]; do sleep 5; done
+while [ "$(find "$T/direct" "$T/control" -name '*.json' -size +0 | wc -l)" -lt 52 ] && [ "$(date +%s)" -lt $deadline ]; do sleep 5; done
 
 for f in "$T"/direct/*.json "$T"/control/*.json; do
 	what="$(basename "$(dirname "$f")") $(basename "$f" .json)"
