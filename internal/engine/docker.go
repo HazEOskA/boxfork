@@ -409,9 +409,27 @@ func (d *Docker) Create(ctx context.Context, spec CreateSpec) (string, error) {
 		query.Set("name", spec.Name)
 	}
 	if err := d.call(ctx, "POST", "/containers/create", query, body, &out); err != nil {
-		return "", err
+		return "", nameTaken(err)
 	}
 	return out.Id, nil
+}
+
+var _ Renamer = (*Docker)(nil)
+
+// Rename gives a container a new name. The engine's name server answers for
+// the new name from then on, and no more for the old one.
+func (d *Docker) Rename(ctx context.Context, id, name string) error {
+	return nameTaken(d.call(ctx, "POST", "/containers/"+id+"/rename", url.Values{"name": {name}}, nil, nil))
+}
+
+// nameTaken is ErrExists for the answer 409 of a create or a rename: another
+// container has the name.
+func nameTaken(err error) error {
+	var api *APIError
+	if errors.As(err, &api) && api.Status == http.StatusConflict {
+		return fmt.Errorf("%w: %w", ErrExists, err)
+	}
+	return err
 }
 
 func (d *Docker) CopyIn(ctx context.Context, id string, files []File) error {
@@ -512,8 +530,10 @@ func (d *Docker) List(ctx context.Context, label string) ([]Container, error) {
 	var raw []struct {
 		Id     string
 		Names  []string
+		Image  string
 		Labels map[string]string
 		State  string
+		Mounts []struct{ Type, Name string }
 	}
 	err := d.call(ctx, "GET", "/containers/json", url.Values{"all": {"true"}, "filters": {string(filters)}}, nil, &raw)
 	if err != nil {
@@ -532,10 +552,17 @@ func (d *Docker) List(ctx context.Context, label string) ([]Container, error) {
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
+		var volumes []string
+		for _, m := range c.Mounts {
+			if m.Type == "volume" {
+				volumes = append(volumes, m.Name)
+			}
+		}
 		out = append(out, Container{
 			ID: c.Id, Name: name, Labels: c.Labels,
 			Running: c.State == "running" || c.State == "paused",
 			Paused:  c.State == "paused",
+			Image:   c.Image, Volumes: volumes,
 		})
 	}
 	return out, nil

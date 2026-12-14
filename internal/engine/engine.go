@@ -151,6 +151,12 @@ type Container struct {
 	// of the process isolation mode, which is also the one place such a
 	// sandbox may write. Only Inspect fills it in.
 	WorkDir string
+	// Image is the image the container was made from, as its create named
+	// it, and Volumes are the names of the volumes it mounts. Only List
+	// fills them in: they say what a container holds that a call to delete
+	// a snapshot or a volume waits for.
+	Image   string
+	Volumes []string
 }
 
 // ExecStream is a running process's stdio. The process outlives the call that
@@ -202,6 +208,8 @@ type Engine interface {
 	// NetworkSubnets returns the address ranges of a network, such as
 	// "172.18.0.0/16": what its containers' traffic comes from.
 	NetworkSubnets(ctx context.Context, name string) ([]string, error)
+	// Create makes a container and does not start it. A name that another
+	// container has is ErrExists, and then the engine made nothing.
 	Create(ctx context.Context, spec CreateSpec) (id string, err error)
 	// CopyIn places files in a container, which need not be running.
 	CopyIn(ctx context.Context, id string, files []File) error
@@ -309,7 +317,17 @@ type Killer interface {
 	Kill(ctx context.Context, id string) error
 }
 
-// ErrExists reports a volume whose name is taken.
+// Renamer is an engine whose name server gives the name of a container to the
+// other containers of its network, and that can give a container that runs a
+// new name. At its start the daemon renames each container that an earlier
+// build named after its sandbox.
+type Renamer interface {
+	// Rename gives the container a new name. A name that another container
+	// has is ErrExists.
+	Rename(ctx context.Context, id, name string) error
+}
+
+// ErrExists reports a volume or a container whose name is taken.
 var ErrExists = errors.New("already exists")
 
 // ErrInUse reports an image or a volume that containers still depend on.

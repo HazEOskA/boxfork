@@ -222,7 +222,10 @@ Root can still write files in the directories that root owns, so an install into
 
 A trusted sandbox gets the same name servers as each other sandbox of the daemon, in its file `/etc/resolv.conf`.
 On a daemon with gVisor these are the servers of `--dns`, or the servers to which the name server of Docker sends its questions.
-Thus a name lookup in a trusted sandbox does not find the names `boxfork-<ID>` of the other sandboxes. The proof script tries it.
+Thus a name lookup in a trusted sandbox does not find the containers of the other sandboxes. The proof script tries it.
+
+A program can still ask the name server of Docker directly. The name of a container holds no ID of a sandbox, so the answer gives no ID.
+[Limits of the trusted level](#limits-of-the-trusted-level) gives what the answer gives.
 
 ### Who can use it, and who must not
 
@@ -310,9 +313,18 @@ The cost is that each such sandbox keeps its exposure to the kernel of the host 
 - **The name server of Docker answers a direct question.** Docker keeps its own name server at `127.0.0.11` in the network of each container on the network `boxfork`.
   The daemon cannot close that address, because it sets no firewall rule in the network of a container.
   A run on Docker 29.10.2 showed these answers to a trusted sandbox. Under gVisor, that address did not answer.
-  - A question for the name `boxfork-<ID>` gives the address of that sandbox.
-  - A reverse question (`PTR`) for an address gives the name of the sandbox at that address. Thus a program can get the IDs and addresses of all sandboxes on the network.
+  - A reverse question (`PTR`) for an address gives the name of the container at that address, for example `boxfork-k3z5x2m7q4wb9t1a`.
+    The daemon makes the part after `boxfork-` from random bytes. It holds no ID of a sandbox.
+  - A question for that name gives the address of the container.
+  - Thus a program can get the address and the name of the container of each sandbox with network, and so the number of these sandboxes.
+    It does not see a sandbox without network, because such a sandbox is not on the network `boxfork`.
+  - A question for the name `boxfork-<ID>` gets no address, because no container has that name.
+  - The ID of a sandbox is in the label `boxfork.id` of its container. A sandbox cannot read the labels, because no sandbox has the socket of Docker.
   - The program gets no file of another sandbox. The rules of the network still stop a connection to the other sandbox.
+  - Each sandbox of a daemon with `--isolation container` gets the same answers. Its file `/etc/resolv.conf` names `127.0.0.11` when `--dns` gives no server.
+  - A daemon of 0.4.1 or earlier names a container `boxfork-<ID>`, and the answers then give the ID.
+    At its start, a daemon of this build gives each such container of a sandbox in its state file a new name. Docker then answers only for the new name.
+    The daemon writes a warning for a container that the engine does not rename. That container keeps its old name until a reset or a kill of its sandbox.
   - An ID opens nothing without the API key. Each call of the API needs the key, also a call with the ID of a sandbox.
 - **One permission for the whole daemon.** No API key, client or model has a permission of its own.
 - **Kubernetes.** The API service on Kubernetes has no trusted level. It answers a request for one with 501 `unsupported`.
@@ -1392,8 +1404,20 @@ Use `boxfork cp` or `--out`.
 At its start, the daemon removes the containers that it left from an earlier run.
 These rules limit what it removes and what it reads:
 
-- It removes each container that has the label `boxfork.managed=true`, a name that starts with `boxfork-` and no record in the state file.
+- It removes each container with no record in the state file that has the mark of this daemon. The container must also have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
   It does not remove a container that has only the label or only the name.
+- The mark is the label `boxfork.daemon`. The daemon makes its mark at its first start and keeps it in the state file.
+  The trial containers of its checks of gVisor also have the mark, so a start removes them when a daemon stopped before it did.
+- The mark belongs to one data directory. The state file keeps with the mark the identity of the directory: the identity of its file system and its inode.
+  A copy of the directory gets a new mark at its first start. Thus a daemon on the copy does not remove the containers of the original.
+  A restart, a move of the directory on the same file system, and an upgrade keep the mark. [Decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the identity.
+- The mark is not a secret. `GET /v1/info` gives it, and each container has it in a label.
+- It does not remove a container with the mark of a different daemon, or with no mark. A container of 0.4.1 or earlier has no mark.
+  It writes the ID, the name and the two marks of each such container to its log. While such a container runs, the daemon gives its GPUs to no sandbox.
+  Such a container can hold a volume, a snapshot or a GPU. The refusal of the call then names the container and gives the command that removes it.
+- It finds the container of each record by the ID of the container in the state file, not by the name.
+  If it drops a record because the container stopped, it removes that container. The record proves that the container is its own, also without a mark.
+- It gives a new name to each container of a record that has the ID of its sandbox in its name. A daemon of 0.4.1 or earlier made such names.
 - It filters the list of containers itself. It does not rely on the label filter of the engine.
 - It does not start with a state file that it cannot read, and it does not replace the file with an empty one.
 
@@ -1432,7 +1456,13 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **A forwarded port on an address of others.** `boxfork port-forward` on an address that is not your loopback hands the port of the sandbox to each client that reaches that address.
   Such a client needs no API key.
 - **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
-- **Two daemons on one engine.** The second daemon removes the sandboxes of the first one, and no code refuses the second daemon.
+- **Two daemons on one engine.** The second daemon does not remove the containers of the first one, because they have the mark of the first daemon.
+  The two daemons still share the volumes and the network `boxfork`, and no code refuses the second daemon.
+  A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
+- **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
+  Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.
+- **A file system that gives itself no stable identity.** On such a file system a remount can change the identity of the data directory. The daemon then takes a new mark, as for a copy.
+  It removes nothing for that, but it leaves the leftovers with the old mark, and a person must remove them.
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
 - **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox, and code there can change them.
   The effect stays in that sandbox: for example, a sandbox can stop its own suspend.
@@ -1547,6 +1577,14 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - The tests of the rules in this page use the test engine. [testing.md](testing.md) says what the test engine cannot show.
 - The trusted level ran in the proof script [scripts/proof/trusted.sh](../scripts/proof/trusted.sh): 122 checks passed, none failed and none was skipped.
   It ran by hand on arm64 with kernel 7.1.8, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+- On 14 December 2026, the checks of the name server of Docker ran in `trusted.sh`, in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
+  127 checks passed and none failed. With the build of `main` before this change, the three checks of an ID failed.
+  The reverse question of each address of the network, and a count of the sandboxes from it, did not run.
+- On 14 December 2026, a copy of a data directory ran beside its original on one Docker, by hand. The copy took a new mark.
+  The original then made a sandbox and wrote a file in it. A restart of the copy left that sandbox and its file, and its log said that the sandbox belongs to the original.
+- In the same run, a restart, a move of the directory and a bind mount of it kept the mark. So did an upgrade from the first build with a mark.
+  A remount of an ext4 file system on another loop device kept it too, with the device number 1792 before and 1793 after. A copy on the same file system got a new mark.
+  A remount of other file systems, for example XFS and overlayfs, is not proven.
   The e2e workflow runs it on x86_64. [testing.md](testing.md#what-trustedsh-proves) gives each check.
 - That machine has no metadata service of a cloud. The script put a stand-in at `169.254.169.254` for the check of the firewall rule.
 - The trusted level on Podman is not proven. The API of Podman can accept the name of a runtime and use another one. The daemon then removes the sandbox, because the check of the runtime fails.

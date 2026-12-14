@@ -96,12 +96,12 @@ python3 -I scripts/ste_check.py --warnings docs/development.md
 ## Run the daemon on your computer
 
 **Caution:** Use one daemon for one engine. Do not start a second daemon on an engine that a daemon already uses.
-At its start, a daemon removes each sandbox container that its own state file does not list.
-Thus the second daemon removes the sandboxes of the first daemon.
+The two daemons share the volumes and the network `boxfork`.
+A daemon of 0.4.1 or earlier also removes each sandbox container that its own state file does not list. It thus removes the sandboxes of the other daemon.
 
 **Caution:** Use a development daemon only on an engine where you can lose the sandboxes.
-The daemon removes only containers that have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
-It does not remove other containers.
+The daemon removes only containers that have the label `boxfork.managed=true`, a name that starts with `boxfork-` and its own mark in the label `boxfork.daemon`.
+It does not remove other containers. The state file keeps the mark.
 
 ### How the daemon finds the engine
 
@@ -464,7 +464,7 @@ All names are constants in [internal/sandbox](../internal/sandbox) and [internal
 
 | Object | Name | Labels |
 |---|---|---|
-| Container of a sandbox | `boxfork-<sandbox id>` | `boxfork.managed=true`, `boxfork.id=<sandbox id>`, `boxfork.gpus=<UUIDs of its GPUs>` |
+| Container of a sandbox | `boxfork-<16 random characters>` | `boxfork.managed=true`, `boxfork.id=<sandbox id>`, `boxfork.gpus=<UUIDs of its GPUs>`, `boxfork.daemon=<mark of the daemon>` |
 | Trial container for gVisor | `boxfork-probe-<random>` | `boxfork.managed=true`, `boxfork.id=probe` |
 | Trial container for snapshots | `boxfork-check-<random>` | `boxfork.managed=true`, `boxfork.id=check` |
 | Network | `boxfork` | `boxfork.managed=true` |
@@ -513,7 +513,7 @@ The first command prints the version of the helper. `Version` in [internal/guest
 | `make test-typescript` fails before the first test | The packages are missing or old. `make test` installs them only when `node_modules` does not exist. | Run `cd sdk/typescript && bun install --frozen-lockfile`. |
 | The daemon stops with `cannot reach the container engine` | The engine does not run, or the socket has a different path. | See "How the daemon finds the engine" above. |
 | The CLI says `no API key` | The daemon uses a different data directory, or the daemon is not local. | Set `BOXFORK_API_KEY`, or set `BOXFORK_DATA_DIR` to the directory of the daemon. |
-| Your sandboxes went when you started a second daemon | Two daemons used one engine. | Use one daemon for one engine. |
+| Your sandboxes went when you started a second daemon | Two daemons used one engine, and one of them is of 0.4.1 or earlier. | Use one daemon for one engine. |
 | A change to the helper has no effect | The sandbox has the helper from the time of its create. | Run `make build`, start the daemon again and create a new sandbox. |
 
 [troubleshooting.md](troubleshooting.md) has the problems of a daemon that runs, with the text of each error.

@@ -481,7 +481,7 @@ To use your own build, run `sudo docker build -t boxfork .` in the source tree, 
 - The log of the daemon gives a warning that the API is on plain HTTP outside the machine.
   The cause is that the daemon sees the address of the container, not the `-p 127.0.0.1:` in front of it.
 - **Caution:** Run only one daemon for each Docker.
-  A second daemon removes the sandboxes of the first daemon when it starts.
+  The two daemons share the volumes and the network `boxfork`. A daemon of 0.4.1 or earlier also removes the sandboxes of the other daemon when it starts.
 
 ## In a container that you rent
 

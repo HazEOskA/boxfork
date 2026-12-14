@@ -382,7 +382,7 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 		if gerr == nil && e.ours(old.Labels) && maps.Equal(old.Spec.Labels, spec.Labels) && old.DeletionTimestamp.IsZero() {
 			return old.Name, nil
 		}
-		return "", fmt.Errorf("a Sandbox named %s exists already", sb.Name)
+		return "", fmt.Errorf("%w: a Sandbox named %s exists already", engine.ErrExists, sb.Name)
 	}
 	if err != nil {
 		return "", err

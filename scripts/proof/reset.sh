@@ -43,10 +43,11 @@ stats() {
 		  printf "%-48s n=%-3d median %7.1f ms   p95 %7.1f ms   max %7.1f ms\n", name, NR, m, p, v[NR] }'
 }
 boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
-# containers <id>: the containers of a sandbox, whatever their name ends in.
-containers() { docker ps -aq --no-trunc --filter "name=boxfork-$1" | wc -l | tr -d ' '; }
+# containers <id>: the containers with the label of a sandbox. The name of a
+# container holds no ID of a sandbox.
+containers() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1" | wc -l | tr -d ' '; }
 # cid <id>: the container of a sandbox, as the daemon's state file has it. A
-# container from a pool keeps the name of the sandbox that waited in it.
+# container from a pool keeps the label of the sandbox that waited in it.
 STATE="${STATE:-/var/lib/boxfork/state.json}"
 cid() { awk -v id="\"id\": \"$1\"" 'index($0, id) { f = 1 } f && /"container_id"/ { gsub(/[",]/, "", $2); print $2; exit }' "$STATE"; }
 ready() { call GET "/v1/pools/$1" | num ready; }

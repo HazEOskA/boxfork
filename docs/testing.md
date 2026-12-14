@@ -425,6 +425,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 | [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |
+| [scripts/proof/upgrade.sh](../scripts/proof/upgrade.sh) | The HTTP API and the CLI, with `docker` to look from the outside | An upgrade from a daemon of 0.4.1 or earlier and a downgrade back, on one data directory and one Docker. See [What `upgrade.sh` proves](#what-upgradesh-proves). |
 | [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut, and no session, no connection and no helper of a session may be left. The header of the script gives the command of each cut. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
@@ -462,6 +463,8 @@ In that mode the daemon makes no container, and `docker` inside the container pr
   The header of the script gives the two commands for the service of the installer, and the script leaves the daemon as `DENY` makes it.
   Where the machine reaches no metadata service at `169.254.169.254:80`, the script puts a stand-in there and removes it at the end.
   The stand-in is a server in a network namespace of its own, which the machine reaches by forwarding, as a service of a cloud.
+- For `upgrade.sh`: `python3`, `bash`, and the two commands `OLD` and `NEW`. `OLD` stops the daemon and starts a daemon of 0.4.1 or earlier on the same data directory and the same Docker. `NEW` does the same for this build.
+  The script leaves the daemon as `NEW` makes it.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
   A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
@@ -637,17 +640,38 @@ Each attack is a check that passes when the attack fails, and a control shows th
 | 1. Without `--allow-trusted` | A trusted sandbox is refused through the HTTP API, the CLI, a pool, the tool kit, MCP and a fork, with 403 `not_permitted` and a message that names the flag. MCP gives the description of the argument. An explicit `gvisor` gives a sandbox under `runsc`, and a level that does not exist gets 400. |
 | 2. With `--allow-trusted` | A trusted sandbox runs under `runc` beside a sandbox under `runsc`. Its container has `CapDrop` `ALL`, no added capability, no privileged mode, only `no-new-privileges` in `SecurityOpt`, the limits of the other sandbox, and the network `boxfork`. `uname -r` gives the kernel of the machine in it, and the kernel of gVisor in the other. The API, `boxfork ls` and `boxfork info` show the level. |
 | 3. No privilege of the host kernel | In `/proc/self/status` the five sets of capabilities are 0, `NoNewPrivs` is 1 and `Seccomp` is 2. As root, these operations fail: `chown` to another user, `mknod`, `mount`, a raw socket, a change of the clock, and a hard limit of open files made larger. The same `chown` works under gVisor. The sandbox sees only its own processes. |
-| 4. The network | A trusted sandbox cannot connect to a sandbox under gVisor or to another trusted sandbox. A sandbox under gVisor cannot connect to a trusted sandbox. The machine reaches each server. A trusted sandbox has the name servers of the sandbox under gVisor, and a name lookup in it does not find another sandbox, which a container outside boxfork on the network does. A trusted sandbox and a sandbox under gVisor cannot connect to `169.254.169.254:80`, and a plain container outside boxfork can. |
+| 4. The network | A trusted sandbox cannot connect to a sandbox under gVisor or to another trusted sandbox. A sandbox under gVisor cannot connect to a trusted sandbox. The machine reaches each server. A trusted sandbox has the name servers of the sandbox under gVisor, and a name lookup in it does not find another sandbox, which a container outside boxfork on the network does. A question from the trusted sandbox to the name server of Docker at `127.0.0.11` gets the name and the address of the container of another sandbox, but no ID: a reverse question for the address, and a question for the name `boxfork-<ID>`. A trusted sandbox and a sandbox under gVisor cannot connect to `169.254.169.254:80`, and a plain container outside boxfork can. |
 | 5. The tool kit and MCP | Each makes a trusted sandbox, and its text says `trusted (no gVisor)`. `sandbox_list` over MCP gives the level. |
 | 6. Fork, snapshot, reset and pool | A fork of a trusted sandbox is trusted, and a fork that asks for `gvisor` runs under `runsc`. A snapshot keeps the level. A trusted snapshot starts a trusted sandbox and a sandbox under gVisor, with its files. A reset of a sandbox under gVisor to a trusted snapshot keeps it under gVisor. A pool of trusted sandboxes gives none to a request of the default level. A trusted sandbox with an idle time is suspended. |
 | 7. A restart without `--allow-trusted` | The trusted sandbox stays in the same container, reports `trusted` and runs its commands. `boxfork ls` and the field `stuck` of `GET` say why the daemon cannot bring it back. These get 403: a new trusted sandbox, also from the trusted snapshot, a fork that keeps the level or asks for it, a reset, a wake of the suspended trusted sandbox, a new trusted pool, the tool kit and MCP. A fork that asks for `gvisor` and a sandbox from the trusted snapshot run under `runsc`. A snapshot of the suspended trusted sandbox works, and the sandbox stays suspended with no container. A sandbox under gVisor from that snapshot has its files. The trusted pool has 0 ready, and `last_error` names the flag. `docker` shows no new container without gVisor, and the waiting sandbox of the pool is gone. |
 | End | No sandbox and no container of boxfork are left. |
 
 On 13 December 2026, 122 checks passed, none failed and none was skipped, on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
+
+On 14 December 2026, with the checks of `127.0.0.11`, 127 checks passed and none failed, with Docker 29.10.2 and gVisor `release-20261130.0`.
+With the build of `main` before [decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon), the three checks of an ID failed.
 That machine has no metadata service of a cloud, so the script put its stand-in at `169.254.169.254`.
 A break-it run with a daemon that kept the capabilities and did not refuse the level failed 10 checks.
 In a break-it run without the rule of the daemon for the metadata address, a trusted sandbox connected to the stand-in.
 The check of section 4 fails on that.
+
+### What `upgrade.sh` proves
+
+The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgrade back does.
+0.4.1 names the container of a sandbox `boxfork-<sandbox ID>`, and this build gives it a random name ([decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)).
+
+| Section | What it proves |
+|---|---|
+| 1. The earlier build makes the sandboxes | A sandbox with a volume, a suspended sandbox, a paused sandbox and a pool of one. Their containers have the name `boxfork-<sandbox ID>` and no mark of a daemon. |
+| 2. This build starts on them | The sandboxes of clients keep their containers, in their states. The start gives the containers new names, and the name server of Docker no longer knows `boxfork-<ID>`. The pool makes its waiting sandbox again, as at each change of the build. Then a command, a copy of a file in and out, a terminal session, a port bridge, a snapshot, a fork, a reset, a wake and a resume work. A create of the shape of the pool gets the waiting container. Each new container has a name without an ID and the mark of the daemon. |
+| 3. The earlier build starts again | It removes no container, each sandbox runs its commands, also those with the new names, and a kill removes each one. |
+| 4. Containers without a record | This build leaves a container with only a name of boxfork, one with the mark of another daemon, and one of an earlier build. The earlier build leaves the first one and removes the two others. |
+| End | No sandbox and no container of boxfork are left. |
+
+On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
+It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
+Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
+A GPU sandbox did not run in the script, because that machine has no GPU.
 
 ### When you write a proof script
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +175,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `[]`)
 		}
 
+	case p == "/containers/create" && r.URL.Query().Get("name") == "taken":
+		// The words of Docker 29.
+		f.fail(w, 409, `Conflict. The container name "/taken" is already in use by container "abc". You have to remove (or rename) that container to be able to reuse that name.`)
+
 	case p == "/containers/create":
 		f.mu.Lock()
 		f.createName = r.URL.Query().Get("name")
@@ -187,6 +192,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.archive = b
 		f.mu.Unlock()
+
+	case p == "/containers/c1/rename" && r.Method == "POST":
+		if r.URL.Query().Get("name") == "taken" {
+			f.fail(w, 409, `Error when allocating new name: Conflict. The container name "/taken" is already in use by container "abc". You have to remove (or rename) that container to be able to reuse that name.`)
+			return
+		}
+		w.WriteHeader(204)
 
 	case p == "/containers/c1/start", p == "/containers/c1/pause", p == "/containers/c1/unpause":
 		w.WriteHeader(204)
@@ -742,6 +754,25 @@ func TestErrorsAreMappedToSentinels(t *testing.T) {
 	}
 	if err := d.RemoveImage(ctx, "busy:1"); !errors.Is(err, ErrInUse) {
 		t.Fatalf("removing an image in use: %v", err)
+	}
+	// The manager tries another name on ErrExists, and removes nothing.
+	if _, err := d.Create(ctx, CreateSpec{Name: "taken", Image: "ubuntu:24.04"}); !errors.Is(err, ErrExists) || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("a create with a name that another container has: %v", err)
+	}
+	if err := d.Rename(ctx, "c1", "taken"); !errors.Is(err, ErrExists) {
+		t.Fatalf("a rename to a name that another container has: %v", err)
+	}
+}
+
+func TestRenameGivesTheContainerTheNewName(t *testing.T) {
+	f, d := startFakeAPI(t)
+	if err := d.Rename(context.Background(), "c1", "boxfork-abc"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Contains(f.requests, "POST /containers/c1/rename?name=boxfork-abc") {
+		t.Fatalf("the requests: %v", f.requests)
 	}
 }
 
