@@ -708,13 +708,16 @@ func TestRestartRecovery(t *testing.T) {
 	}
 
 	containerOf := map[string]string{}
+	var mark string
 	for _, c := range e.eng.Containers() {
 		containerOf[c.Spec.Labels[LabelID]] = c.ID
+		mark = c.Spec.Labels[LabelDaemon]
 	}
 	// While the daemon is down: one container dies, and a container appears
-	// that carries the label but that no record knows.
+	// that carries the label and the mark of this daemon but that no record
+	// knows.
 	e.eng.Stop(containerOf[died.ID])
-	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray"}})
+	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "boxfork-stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray", LabelDaemon: mark}})
 	e.eng.Start(ctx, stray)
 	// And one that is not boxfork's at all.
 	other, _ := e.eng.Create(ctx, engine.CreateSpec{Labels: map[string]string{"app": "db"}})
@@ -1168,8 +1171,10 @@ func TestAGPUStaysHeldWhileItsContainerCannotBeRemoved(t *testing.T) {
 		if got := e.eng.Containers()[0].Spec.Labels[LabelGPUs]; got != "GPU-a" {
 			t.Fatalf("GPU label = %q", got)
 		}
-		// The record is lost; the container, with its GPU, is not.
-		if err := os.Remove(e.cfg.StatePath); err != nil {
+		// The record is lost, as when the daemon stops after it made the
+		// container and before it wrote the record. The container, with its
+		// GPU and the mark of this daemon, is not.
+		if err := forgetSandboxes(e.cfg.StatePath); err != nil {
 			t.Fatal(err)
 		}
 		alloc, err := gpu.NewAllocator(ctx, prober{{Index: 0, UUID: "GPU-a", Name: "NVIDIA A100", MemoryMB: 40960}}, 0)

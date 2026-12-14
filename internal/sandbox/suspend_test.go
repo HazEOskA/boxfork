@@ -128,7 +128,9 @@ func TestAnIdleSandboxIsSuspendedAndComesBack(t *testing.T) {
 		t.Fatalf("%d containers after coming back", len(cs))
 	}
 	c := cs[0]
-	if c.ID == first.ID || c.Spec.Image != images[0] || c.Spec.Name != first.Spec.Name ||
+	// Its name says nothing of the sandbox: the label does.
+	if c.ID == first.ID || c.Spec.Image != images[0] ||
+		!strings.HasPrefix(c.Spec.Name, "boxfork-") || strings.Contains(c.Spec.Name, sb.ID) ||
 		c.Spec.Labels[LabelID] != sb.ID || c.Spec.Labels[LabelManaged] != "true" ||
 		c.Spec.CPUs != first.Spec.CPUs || c.Spec.MemoryMB != first.Spec.MemoryMB || c.Spec.Network != first.Spec.Network ||
 		c.Spec.Env[gpuEnv] != "void" || string(c.Files[guest.Path].Data) != "helper" {

@@ -123,10 +123,7 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 	// From here a command waits, and a kill leaves the GPUs to this.
 	rec.resetDone = make(chan struct{})
 	m.resetting[rec.ID] = true
-	b := bootSpec{
-		source: snapshotRef(snap.ID), saved: true, env: req.Env,
-		name: "boxfork-" + rec.ID + "-" + randID("")[:6],
-	}
+	b := bootSpec{source: snapshotRef(snap.ID), saved: true, env: req.Env}
 	if suspended {
 		b.want = rec.Want
 	} else {

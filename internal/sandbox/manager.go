@@ -33,6 +33,14 @@ const (
 	// LabelGPUs carries the UUIDs of the GPUs a sandbox's container was
 	// given, so they are known even when the record of the sandbox is lost.
 	LabelGPUs = "boxfork.gpus"
+	// LabelDaemon carries the mark of the daemon that made a container: the
+	// one its state file keeps. At its start a daemon removes a container
+	// it has no record of only when the mark is its own.
+	LabelDaemon = "boxfork.daemon"
+	// containerPrefix starts the name of each container boxfork makes. The
+	// rest of a sandbox's name is random and says nothing of the sandbox:
+	// the engine's name server gives the name to whoever asks.
+	containerPrefix = "boxfork-"
 	// NetworkName is the bridge sandboxes share without reaching each other.
 	NetworkName = "boxfork"
 
@@ -542,8 +550,9 @@ func tryRuntime(ctx context.Context, eng engine.Engine, runtime string, noCaps b
 	if err != nil {
 		return "", err
 	}
-	// It carries the sandbox label, so a daemon that dies half-way through
-	// has it cleaned up as a leftover on the next start.
+	// It carries the sandbox label but no daemon's mark: it is made before
+	// the state file is read. A daemon that dies half-way through leaves it,
+	// and the next start names it in the log and leaves it alone.
 	id, err := eng.Create(ctx, engine.CreateSpec{
 		Name:       "boxfork-probe-" + newID(),
 		Image:      image,
@@ -603,6 +612,12 @@ type Manager struct {
 	// by id or name, with the owner their GPUs are held under. The GPUs stay
 	// held until the container is really gone.
 	orphans map[string]string
+	// strangers are the containers of boxfork without this daemon's mark
+	// that New found and left alone, by id, with the owner their GPUs are
+	// held under while they run. See New.
+	strangers map[string]string
+	// daemon is this daemon's mark, which the state file keeps.
+	daemon string
 
 	snaps        map[string]*snapRecord
 	snapsPending int // snapshots being taken, counted against MaxSnapshots
@@ -663,14 +678,15 @@ type Manager struct {
 const RuntimeGVisor = "runsc"
 
 // New loads the sandboxes that survived a restart and removes what no longer
-// matches: records whose container is gone, and containers nobody remembers.
+// matches: records whose container is gone, and containers of this daemon
+// that nobody remembers.
 func New(ctx context.Context, cfg Config) (*Manager, error) {
 	cfg.defaults()
 	if cfg.Engine == nil || cfg.Helper == nil {
 		return nil, errors.New("sandbox: an engine and a helper source are required")
 	}
 	m := &Manager{
-		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, resetting: map[string]bool{}, snaps: map[string]*snapRecord{},
+		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, strangers: map[string]string{}, resetting: map[string]bool{}, snaps: map[string]*snapRecord{},
 		trash: map[string]time.Time{}, committing: map[string]bool{}, forks: map[string]bool{},
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
@@ -685,6 +701,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	state, err := loadState(cfg.StatePath)
 	if err != nil {
 		return nil, err
+	}
+	// A state file of an earlier build has no mark: this daemon makes its
+	// own, and the save below keeps it.
+	m.daemon = state.Daemon
+	if m.daemon == "" {
+		m.daemon = randID("")
 	}
 	saved := state.Sandboxes
 	for id, at := range state.Discarded {
@@ -735,7 +757,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		// A snapshot's image carries the labels of the sandbox it was taken
 		// from, so a container someone starts from it by hand has them too.
 		// Only containers boxfork named are its own.
-		if !strings.HasPrefix(c.Name, "boxfork-") {
+		if !strings.HasPrefix(c.Name, containerPrefix) {
 			continue
 		}
 		live[c.ID] = c
@@ -817,6 +839,21 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		}
 	}
 	for id, c := range live {
+		if c.Labels[LabelDaemon] != m.daemon {
+			// Not this daemon's to remove: another daemon's on the same
+			// engine, or a container of an earlier build, which has no mark.
+			// It stays as it is, and so do its GPUs while it runs.
+			cfg.Log.Warn("leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it", "container", id, "name", c.Name)
+			if uuids := c.Labels[LabelGPUs]; uuids != "" && cfg.GPUs != nil {
+				owner := "leftover-" + id
+				if _, err := cfg.GPUs.Restore(owner, strings.Split(uuids, ",")); err != nil {
+					cfg.Log.Error("could not hold the GPUs of a container this daemon leaves alone", "container", id, "error", err)
+				} else {
+					m.strangers[id] = owner
+				}
+			}
+			continue
+		}
 		cfg.Log.Warn("removing a leftover sandbox container", "container", id)
 		if err := cfg.Engine.Remove(ctx, id); err != nil {
 			cfg.Log.Error("could not remove a leftover container; will retry", "container", id, "error", err)
@@ -1388,10 +1425,16 @@ type bootSpec struct {
 	// sandbox's if it fails.
 	want *gpu.Request
 	held []gpu.Device
-	// name is the container's name. Empty: the sandbox's own, which a
-	// container the sandbox still has would hold.
-	name string
 }
+
+// containerName is a new name for a container of a sandbox. The engine's
+// name server gives a container's name to each container on its network that
+// asks, so the name holds nothing of the sandbox: its id is in a label only.
+func containerName() string { return containerPrefix + randID("") }
+
+// nameTries is how many names boot tries before it gives up on the engine's
+// answer that the name is taken.
+const nameTries = 3
 
 // boot gives a sandbox its GPUs and makes, starts and checks its container.
 // Of rec it reads only what never changes while the caller holds rec.opMu,
@@ -1419,19 +1462,15 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	maps.Copy(env, b.env)
 	// No GPUs, whatever the image's own environment asks for.
 	env[gpuEnv] = "void"
-	name := b.name
-	if name == "" {
-		name = "boxfork-" + rec.ID
-	}
 	spec := engine.CreateSpec{
-		Name:       name,
+		Name:       containerName(),
 		Image:      source,
 		Entrypoint: []string{guest.Path, "init"},
 		Env:        env,
 		// Every label is set on every container: a snapshot carries the
 		// labels of the sandbox it was taken from, and a copy must not
-		// inherit, say, that sandbox's GPUs.
-		Labels:    map[string]string{LabelManaged: "true", LabelID: rec.ID, LabelGPUs: ""},
+		// inherit, say, that sandbox's GPUs, or the mark of another daemon.
+		Labels:    map[string]string{LabelManaged: "true", LabelID: rec.ID, LabelGPUs: "", LabelDaemon: m.daemon},
 		CPUs:      rec.CPUs,
 		MemoryMB:  rec.MemoryMB,
 		ShmMB:     rec.MemoryMB / 2,
@@ -1540,7 +1579,20 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	}
 
 	createTried = true
-	if l.containerID, err = eng.Create(ctx, spec); err != nil {
+	for tries := 1; ; tries++ {
+		l.containerID, err = eng.Create(ctx, spec)
+		if !errors.Is(err, engine.ErrExists) {
+			break
+		}
+		// Another container has the name: the engine made nothing for this
+		// sandbox, and the one with the name is not the sandbox's to remove.
+		if tries == nameTries {
+			createTried = false
+			return fail(fmt.Errorf("creating the sandbox: each of %d new names was taken: %w", nameTries, err))
+		}
+		spec.Name = containerName()
+	}
+	if err != nil {
 		return fail(fmt.Errorf("creating the sandbox: %w", err))
 	}
 	if err := eng.CopyIn(ctx, l.containerID, []engine.File{{Path: guest.Path, Mode: 0o755, Data: helper}}); err != nil {
@@ -2178,6 +2230,14 @@ func (m *Manager) Reconcile(ctx context.Context) []string {
 		}
 	}
 	m.mu.Lock()
+	// A container New left alone runs on its GPUs no more.
+	var freed []string
+	for id, owner := range m.strangers {
+		if !alive[id] {
+			delete(m.strangers, id)
+			freed = append(freed, owner)
+		}
+	}
 	type lost struct {
 		rec         *record
 		containerID string
@@ -2197,6 +2257,9 @@ func (m *Manager) Reconcile(ctx context.Context) []string {
 		}
 	}
 	m.mu.Unlock()
+	for _, owner := range freed {
+		m.cfg.GPUs.Release(owner)
+	}
 
 	for _, id := range drifted {
 		m.syncPaused(ctx, id)

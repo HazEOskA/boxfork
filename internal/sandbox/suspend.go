@@ -206,8 +206,7 @@ func (m *Manager) wakeLocked(ctx context.Context, rec *record) error {
 		return nil
 	}
 	if m.hasOrphan(rec.ID) {
-		// Its name is taken and its GPUs are held until that container is
-		// gone.
+		// Its GPUs are held until that container is gone.
 		m.mu.Unlock()
 		return fmt.Errorf("sandbox %s cannot come back yet: its earlier container is still being removed; try again in a moment. Its files are saved", rec.ID)
 	}

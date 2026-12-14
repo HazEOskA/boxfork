@@ -553,7 +553,7 @@ func (m *Manager) checkSnapshots(ctx context.Context) string {
 			Image:      image,
 			Entrypoint: []string{guest.Path, "init"},
 			Env:        map[string]string{gpuEnv: "void"},
-			Labels:     map[string]string{LabelManaged: "true", LabelID: "check", LabelGPUs: ""},
+			Labels:     map[string]string{LabelManaged: "true", LabelID: "check", LabelGPUs: "", LabelDaemon: m.daemon},
 			CPUs:       1,
 			MemoryMB:   256,
 			PidsLimit:  64,

@@ -14,7 +14,10 @@ import (
 // stateFile is what is kept on disk. It holds no environment variables or
 // other values a sandbox was given: those may be secrets.
 type stateFile struct {
-	Version   int           `json:"version"`
+	Version int `json:"version"`
+	// Daemon is the mark this daemon puts on its containers (LabelDaemon).
+	// A state file of an earlier build has none.
+	Daemon    string        `json:"daemon,omitempty"`
 	Sandboxes []*record     `json:"sandboxes"`
 	Snapshots []*snapRecord `json:"snapshots,omitempty"`
 	Pools     []*poolRecord `json:"pools,omitempty"`
@@ -49,7 +52,7 @@ func (m *Manager) save() error {
 	if path == "" {
 		return nil
 	}
-	st := stateFile{Version: 1, Sandboxes: make([]*record, 0, len(m.boxes))}
+	st := stateFile{Version: 1, Daemon: m.daemon, Sandboxes: make([]*record, 0, len(m.boxes))}
 	for _, rec := range m.boxes {
 		st.Sandboxes = append(st.Sandboxes, rec)
 	}
