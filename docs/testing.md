@@ -668,9 +668,9 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 | 4. Containers without a record | This build leaves a container with only a name of boxfork, one with the mark of another daemon, and one of an earlier build. The earlier build leaves the first one and removes the two others. |
 | End | No sandbox and no container of boxfork are left. |
 
-On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 43 checks passed and none failed.
+On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 44 checks passed and none failed.
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
-With the build of `main` before decision 43 as the new build, 8 checks failed. They are the checks of the names, of the mark and of section 4.
+Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
 
 ### When you write a proof script

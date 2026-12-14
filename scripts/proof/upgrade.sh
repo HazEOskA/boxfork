@@ -154,6 +154,7 @@ same "a reset to the snapshot gives it the files of the snapshot" "$(bx exec "$a
 same "docker: the old container of the earlier build is gone" "$(dk ps -aq --no-trunc --filter "id=$old_a")" ""
 lacks "docker: its new container has a name without an ID" "$(name "$(cid "$a")")" "sbx_"
 check "docker: and the mark of this daemon" [ -n "$(mark "$(cid "$a")")" ]
+same "boxfork info gives that mark" "$(bx info --json | j 'd.get("mark")')" "$(mark "$(cid "$a")")"
 same "the suspended sandbox wakes for a command, with its files" "$(bx exec "$s" 'cat /root/mark')" "suspended-file"
 lacks "docker: its new container has a name without an ID" "$(name "$(cid "$s")")" "sbx_"
 api POST "/v1/sandboxes/$p/resume" >/dev/null

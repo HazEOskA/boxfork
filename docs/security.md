@@ -1580,6 +1580,11 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - On 14 December 2026, the checks of the name server of Docker ran in `trusted.sh`, in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
   127 checks passed and none failed. With the build of `main` before this change, the three checks of an ID failed.
   The reverse question of each address of the network, and a count of the sandboxes from it, did not run.
+- On 14 December 2026, a copy of a data directory ran beside its original on one Docker, by hand. The copy took a new mark.
+  The original then made a sandbox and wrote a file in it. A restart of the copy left that sandbox and its file, and its log said that the sandbox belongs to the original.
+- In the same run, a restart, a move of the directory and a bind mount of it kept the mark. So did an upgrade from the first build with a mark.
+  A remount of an ext4 file system on another loop device kept it too, with the device number 1792 before and 1793 after. A copy on the same file system got a new mark.
+  A remount of other file systems, for example XFS and overlayfs, is not proven.
   The e2e workflow runs it on x86_64. [testing.md](testing.md#what-trustedsh-proves) gives each check.
 - That machine has no metadata service of a cloud. The script put a stand-in at `169.254.169.254` for the check of the firewall rule.
 - The trusted level on Podman is not proven. The API of Podman can accept the name of a runtime and use another one. The daemon then removes the sandbox, because the check of the runtime fails.
