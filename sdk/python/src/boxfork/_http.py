@@ -14,8 +14,8 @@ import urllib.request
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
 from ._api import (MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
-                   is_local, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, sandbox_path,
-                   unreachable_message, upgrade_head)
+                   is_local, lost_message, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused,
+                   sandbox_path, unreachable_message, upgrade_head)
 from .errors import BoxforkError, DaemonUnreachable
 
 DEFAULT_URL = "http://127.0.0.1:7070"
@@ -147,13 +147,13 @@ class Connection:
 
     def open(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
              body: Union[None, bytes, Iterable[bytes]] = None, json_body: Any = None,
-             length: Optional[int] = None):
+             length: Optional[int] = None, headers: Optional[Mapping[str, str]] = None):
         """Send a request and return the open response. The caller closes it.
         A body of pieces needs its ``length``."""
         url = self.url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        headers = {"Authorization": "Bearer " + self.api_key}
+        headers = {**(headers or {}), "Authorization": "Bearer " + self.api_key}
         if json_body is not None:
             body = json.dumps(json_body).encode()
             headers["Content-Type"] = "application/json"
@@ -170,8 +170,12 @@ class Connection:
             if e.code in REDIRECTS:  # urllib before Python 3.11 does not give a 308 to _NoRedirect
                 raise redirect_refused(e.code, req.full_url, e.headers.get("Location", "")) from None
             raise api_error(e.code, e.reason, raw) from None
-        except (urllib.error.URLError, OSError) as e:
-            raise DaemonUnreachable(unreachable_message(self.url, getattr(e, "reason", e))) from None
+        except urllib.error.URLError as e:
+            # urllib gives the failures of the connection and of the send as this.
+            raise DaemonUnreachable(unreachable_message(self.url, e.reason)) from None
+        except OSError as e:
+            # The request went out, and the connection ended before the answer.
+            raise DaemonUnreachable(lost_message(self.url, method, e)) from None
         try:
             content_length(self.url, res.headers.get("Content-Length"))
         except BoxforkError:

@@ -122,7 +122,23 @@ type Server struct {
 	MaxOutput int
 	// MaxUpload caps one file upload, in bytes.
 	MaxUpload int64
+	// StreamBeat is the longest time that the stream of a command goes
+	// without a line; zero is DefaultStreamBeat.
+	StreamBeat time.Duration
 }
+
+// DefaultStreamBeat is how long the stream of a silent command goes without
+// a line before the daemon sends an empty one. A proxy or a load balancer
+// ends a connection that carries nothing for its idle time, often 60
+// seconds, and with it the command.
+const DefaultStreamBeat = 15 * time.Second
+
+// BeatHeader asks for the empty lines of DefaultStreamBeat. A client sends it
+// with any value, and the daemon answers with it, set to the seconds of the
+// beat. A stream without it is as it always was: the API promised one JSON
+// object on each line, and a reader that takes the promise word for word
+// fails on an empty one.
+const BeatHeader = "X-Boxfork-Beat"
 
 const maxJSONBody = 8 << 20
 
@@ -917,23 +933,71 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) error {
 		}()
 	}
 
+	// With BeatHeader, a silent command's stream gets an empty line each
+	// beat. Without it, the stream is as it always was.
+	beat := s.StreamBeat
+	if beat <= 0 {
+		beat = DefaultStreamBeat
+	}
+	var quiet *time.Timer
+	var tick <-chan time.Time // nil, so never ready, without the header
+	if r.Header.Get(BeatHeader) != "" {
+		quiet = time.NewTimer(beat)
+		defer quiet.Stop()
+		tick = quiet.C
+		w.Header().Set(BeatHeader, strconv.FormatFloat(beat.Seconds(), 'f', -1, 64))
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no") // ask proxies not to hold lines back
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	enc := json.NewEncoder(w)
-	send := func(ev event) bool {
-		if enc.Encode(ev) != nil {
-			return false
-		}
-		if flusher != nil {
+	flushed := func(err error) bool {
+		if err == nil && flusher != nil {
 			flusher.Flush()
 		}
-		return true
+		return err == nil
 	}
+	enc := json.NewEncoder(w)
+	send := func(ev event) bool { return flushed(enc.Encode(ev)) }
+
+	// The events come from a goroutine, so that a beat can come between
+	// two of them. The goroutine ends when the handler does: the deferred
+	// Close ends the read it waits in.
+	type next struct {
+		ev  sandbox.Event
+		err error
+	}
+	events, done := make(chan next), make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			ev, err := p.Next()
+			select {
+			case events <- next{ev, err}:
+			case <-done:
+				return
+			}
+			if err != nil || ev.Type == "exit" {
+				return
+			}
+		}
+	}()
 	for {
-		ev, err := p.Next()
+		var got next
+		select {
+		case got = <-events:
+		case <-tick:
+			if _, err := io.WriteString(w, "\n"); !flushed(err) {
+				return nil
+			}
+			quiet.Reset(beat)
+			continue
+		}
+		if quiet != nil {
+			quiet.Reset(beat)
+		}
+		ev, err := got.ev, got.err
 		if err != nil {
 			if ctx.Err() == nil {
 				// The status line is already sent, so the failure is an event.

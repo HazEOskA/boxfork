@@ -1229,6 +1229,13 @@ If a stream is larger than 2 MiB, the daemon does not keep the rest. The text th
 The tool does not stream the output. The result comes when the command ends.
 For a long command, use `background: true` and read the log file.
 
+Until the result, the daemon sends nothing on the connection of the call. The Go client of `boxfork mcp` and the two tool kits set no time limit on it.
+A command of the tool that printed nothing for 330 seconds ran to its end through each of them, also through a control service.
+But a proxy between the client and the daemon that ends a connection with no traffic, for example nginx after 60 seconds, ends the call. The daemon then stops the command.
+
+The result then says that the connection ended, or gives the 502, 503 or 504 of the proxy, and says that the proxy gave it.
+An agent can also have a time limit of its own for a tool call. boxfork does not control it.
+
 ## The same tools with tool calls of a model
 
 ### The HTTP routes

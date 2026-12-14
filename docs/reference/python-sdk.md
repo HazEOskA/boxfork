@@ -87,6 +87,7 @@ Rules:
 - If the SDK finds no key, it raises `BoxforkError`.
 - If the address is wrong, the SDK raises `BoxforkError`.
 - The SDK does not set a time limit on a request. The daemon controls the time limits of sandboxes and commands.
+  [How long a command can run](#how-long-a-command-can-run) gives the details.
 - The SDK does not follow a redirect. It raises `APIError` with the code `http_error`.
 - For a local daemon, the SDK ignores a proxy that the environment names.
 - The SDK does not read the `BOXFORK_PIN_CERT` variable.
@@ -322,7 +323,8 @@ Exceptions:
 | `CommandError` | `check` is `True`, and the command ended with an exit code other than 0, a signal or a time limit. |
 | `BoxforkError` | The sandbox cannot start the command, or the stream ended before the command did. |
 | `NotFound` | The sandbox does not exist. |
-| `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. |
+| `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. A proxy that gives 502, 503 or 504 also gives this exception, with `code` `http_error`. |
+| `DaemonUnreachable` | The connection ended before the answer came. The daemon can have run the command, and the SDK did not send it again. |
 
 ```python
 result = sbx.run("ls /etc | wc -l")
@@ -333,6 +335,23 @@ sbx.run("pip install numpy", on_stdout=print, timeout=300)
 sbx.run("wc -c", stdin=b"\x00\x01\x02")
 sbx.run("make test", cwd="/work", env={"STAGE": "test"})
 ```
+
+### How long a command can run
+
+A command runs until it ends, until its `timeout`, or until its sandbox ends. The output of the command has no effect on these limits.
+Both clients set no time limit of their own, with a stream and without one, also in the tool kit and in `run_steps`.
+A command of 20 minutes that printed nothing ran to its end through each of them.
+
+Something between the SDK and the daemon can end the connection first, for example a proxy or a load balancer. When the connection ends, the daemon stops the command.
+
+- Without `on_stdout` and `on_stderr`, the daemon sends nothing until the command ends. A proxy that ends a connection with no traffic, for example nginx after 60 seconds, then ends the command.
+  The SDK raises `DaemonUnreachable`, or `APIError` for the 502, 503 or 504 of the proxy. The message says that something between the two can be the cause.
+- With `on_stdout` or `on_stderr`, the SDK asks for an empty line after each 15 seconds without output (`X-Boxfork-Beat`), and skips it.
+  A proxy then must permit an idle time of 30 seconds or more. A daemon of 0.4.1 or earlier does not send the empty line.
+- An SDK of 0.4.1 or earlier does not ask for the empty line. Behind a proxy with a limit of idle time, upgrade it.
+
+To run a long silent command through a proxy, give `on_stdout`. Or let the proxy keep a connection with no traffic for longer than the command.
+The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon, and [decision 44](../decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
 
 ### `CommandResult`
 
@@ -1728,3 +1747,6 @@ with Toolkit() as kit:
 - The environments ran on one machine with gVisor, with a maximum of 32 environments, and only with the image `python:3.12-slim`. Nobody ran them with a GPU, on Kubernetes, or through a control service.
 - The test server runs no sweep, so the timeout of a sandbox under an environment ran only on a real daemon, in [scripts/proof/env_e2e.py](../../scripts/proof/env_e2e.py).
 - A restart of the daemon under an environment ran on a real daemon only. The tests cut the connections with a relay in place of a restart.
+- A command that printed nothing for 330 seconds ran to its end through both clients. A command of 20 minutes did too.
+  Both ran directly and through a control service, against the test server on macOS.
+  A proxy that ended a connection after 60 seconds with no traffic ended each command without a stream. It ended no stream of this release. Nobody ran it behind a real nginx or load balancer.

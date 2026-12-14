@@ -26,6 +26,8 @@ import (
 //     answer for a body whose other fields 0.4.1 knew.
 //   - The tool list says of no tool that it takes metadata, and offers no
 //     isolation; the info has no allow_trusted.
+//   - The stream of a command gets no empty line: 0.4.1 did not know
+//     api.BeatHeader.
 //
 // The answers are the ones that the test server of the tag v0.4.1 gave,
 // byte for byte. Every other route, and every other answer, is h's.
@@ -81,6 +83,7 @@ func Like041(h http.Handler) http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			h.ServeHTTP(w, r)
 		default:
+			r.Header.Del(api.BeatHeader)
 			h.ServeHTTP(w, r)
 		}
 	})
