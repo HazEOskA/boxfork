@@ -223,59 +223,70 @@ func signalUser(uid int, sig syscall.Signal) (int, error) {
 	return n, nil
 }
 
-// stopUser stops every process of a user, and stops them again until a pass
-// finds none that still runs. One pass lists the processes and then signals
-// them, and a process that one of them started in that moment is not in the
-// list; the next pass catches it. A signal arrives a moment after it is
-// sent, so a pass waits that moment before it looks.
-//
-// It gives up after stopPasses passes, and the copy of a snapshot then goes
-// on: a process that the kernel does not stop at once, such as one that
-// waits for a disk, can only change its own files, and the copy reads
-// nothing through a link (copyTree).
-func stopUser(uid int) error {
-	for i := 0; i < stopPasses; i++ {
-		if _, err := signalUser(uid, syscall.SIGSTOP); err != nil {
-			return err
-		}
-		<-time.After(stopWait)
-		ps, err := procsOf(uid)
-		if err != nil {
-			return err
-		}
-		running := false
-		for _, p := range ps {
-			if !p.zombie && !stopped(p.pid) {
-				running = true
-				break
-			}
-		}
-		if !running {
-			return nil
-		}
+// runningOf describes each process of a user that is not stopped and has
+// not ended: its number, its name and the state that /proc gives it.
+func runningOf(uid int) ([]string, error) {
+	ps, err := procsOf(uid)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	var out []string
+	for _, p := range ps {
+		if p.zombie {
+			continue
+		}
+		name, state := procNameState(p.pid)
+		if state == "" || state == "T" || state == "t" || state == "Z" || state == "X" {
+			continue
+		}
+		// A process in the kernel's uninterruptible wait, such as the
+		// parent of a vfork whose child stopped, runs no code of its own
+		// until the wait ends, and it then stops before it does: the stop
+		// is pending.
+		if state == "D" && stopPending(p.pid) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%d (%s) in state %s", p.pid, name, state))
+	}
+	return out, nil
 }
 
-// The bound of stopUser: at most 50 passes of 2 ms, a tenth of a second.
-const (
-	stopPasses = 50
-	stopWait   = 2 * time.Millisecond
-)
-
-// stopped reports whether a process is stopped, or gone: the state in
-// /proc is T, or t where a tracer stopped it.
-func stopped(pid int) bool {
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+// stopPending reports whether SIGSTOP waits to be delivered to a process:
+// its bit is set in the signals pending for the process or for its group.
+func stopPending(pid int) bool {
+	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
 	if err != nil {
-		return true
-	}
-	end := strings.LastIndex(string(stat), ")")
-	if end < 0 {
 		return false
 	}
+	for _, line := range strings.Split(string(status), "\n") {
+		name, mask, ok := strings.Cut(line, ":")
+		if !ok || (name != "SigPnd" && name != "ShdPnd") {
+			continue
+		}
+		bits, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
+		if err == nil && bits&(1<<(uint(syscall.SIGSTOP)-1)) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// procNameState reads the name and the state of a process from /proc, or
+// two empty strings for a process that is gone.
+func procNameState(pid int) (name, state string) {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "", ""
+	}
+	open, end := strings.Index(string(stat), "("), strings.LastIndex(string(stat), ")")
+	if open < 0 || end < open {
+		return "", ""
+	}
 	f := strings.Fields(string(stat[end+1:]))
-	return len(f) > 0 && (f[0] == "T" || f[0] == "t" || f[0] == "Z" || f[0] == "X")
+	if len(f) == 0 {
+		return "", ""
+	}
+	return string(stat[open+1 : end]), f[0]
 }
 
 // killUser ends every process of a user and waits until none of them can
@@ -426,7 +437,11 @@ func copyTree(from, to string, uid, gid int) error {
 	if err := os.Lchown(to, uid, gid); err != nil {
 		return err
 	}
-	return copyDir(top, to, uid, gid)
+	if err := copyDir(top, to, uid, gid); err != nil {
+		return err
+	}
+	// Last, as for each directory: each file made in it changed its time.
+	return setTimes(to, &st, false)
 }
 
 // copyDir copies what a directory of the source holds, by its descriptor.
@@ -516,7 +531,30 @@ func copyEntry(dir *os.File, name, target string, uid, gid int) error {
 	default:
 		return nil
 	}
-	return os.Lchown(target, uid, gid)
+	if err := os.Lchown(target, uid, gid); err != nil {
+		return err
+	}
+	return setTimes(target, &st, st.Mode&syscall.S_IFMT == syscall.S_IFLNK)
+}
+
+// setTimes gives a file of the copy the time of access and the time of
+// change of its source, as a build tool that reads them expects. A link
+// gets them itself, and the file that it names keeps its own.
+func setTimes(path string, st *syscall.Stat_t, link bool) error {
+	p, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
+	times := [2]syscall.Timespec{st.Atim, st.Mtim}
+	flags := 0
+	if link {
+		flags = atSymlinkNofollow
+	}
+	dirfd := atFdcwd
+	if _, _, errno := syscall.Syscall6(syscall.SYS_UTIMENSAT, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&times[0])), uintptr(flags), 0, 0); errno != 0 {
+		return &fs.PathError{Op: "utimensat", Path: path, Err: errno}
+	}
+	return nil
 }
 
 // gone reports whether an open failed because the name is gone or is no
@@ -539,6 +577,13 @@ func readlinkat(dirfd int, name string) (string, error) {
 	}
 	return string(buf[:n]), nil
 }
+
+// atSymlinkNofollow is AT_SYMLINK_NOFOLLOW of utimensat: the times of the
+// link itself.
+const atSymlinkNofollow = 0x100
+
+// atFdcwd is AT_FDCWD: a path that is not below a descriptor.
+const atFdcwd = -100
 
 // oPath is O_PATH: a descriptor that names a file without opening it, so
 // that the copy can ask what a name is without following it.

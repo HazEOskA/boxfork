@@ -75,6 +75,10 @@ type Engine struct {
 	busy func(uid int) (bool, error)
 	// stopReaper ends the collecting of stray processes.
 	stopReaper func()
+	// held, where a test sets it, runs while a sandbox is held still for a
+	// copy, after every process of it stopped. An error it gives fails the
+	// copy, as any error there does.
+	held func(b *Box) error
 }
 
 var _ Mode = (*Engine)(nil)
@@ -881,24 +885,18 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		for _, p := range launched {
 			p.Signal(syscall.SIGSTOP)
 		}
-		if err := stopUser(b.UID); err != nil {
-			for _, p := range launched {
-				p.Signal(syscall.SIGCONT)
-			}
+		// From the first stop on, each way out of this function lets the
+		// sandbox carry on, a failure as much as the end of the copy.
+		frozen = true
+		if err := e.holdStill(b); err != nil {
+			e.carryOn(b, launched)
 			thaw()
 			return fmt.Errorf("holding sandbox %s still to save its files: %w", b.Name, err)
 		}
-		frozen = true
 	}
 	err = copyTree(b.Dir, part, 0, 0)
 	if frozen {
-		// Whatever came of the copy, the sandbox carries on.
-		if _, cerr := signalUser(b.UID, syscall.SIGCONT); cerr != nil {
-			e.cfg.Log.Error("could not let a sandbox carry on after its files were saved", "sandbox", b.Name, "error", cerr)
-		}
-		for _, p := range launched {
-			p.Signal(syscall.SIGCONT)
-		}
+		e.carryOn(b, launched)
 	}
 	thaw()
 	if err == nil {
@@ -911,6 +909,58 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)
 	}
 	return nil
+}
+
+// holdStill stops every process of a sandbox in one step (signalAll), and
+// waits until the kernel says that each one is stopped. A process that does
+// not stop within stopWithin, such as one that waits for a disk, refuses
+// the copy: a snapshot, a fork or a reset of a sandbox whose programs ran on
+// while its files were read would hold two moments of its work, not one.
+func (e *Engine) holdStill(b *Box) error {
+	if err := e.signalAll(b, "STOP"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(stopWithin)
+	for {
+		running, err := runningOf(b.UID)
+		if err != nil {
+			return err
+		}
+		if len(running) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			n := len(running)
+			if n > 3 {
+				running = append(running[:3], "...")
+			}
+			return fmt.Errorf("%d programs of the sandbox did not stop within %v, so its files were not saved; try again: %s", n, stopWithin, strings.Join(running, ", "))
+		}
+		<-time.After(stopPoll)
+	}
+	if e.held != nil {
+		return e.held(b)
+	}
+	return nil
+}
+
+// How long holdStill waits for each process of a sandbox to stop, and how
+// often it looks.
+const (
+	stopWithin = time.Second
+	stopPoll   = 2 * time.Millisecond
+)
+
+// carryOn continues every process of a sandbox after holdStill, also where
+// holdStill or the copy failed. A stopped process forks nothing, so a list
+// of the processes of the user and a signal to each one reaches them all.
+func (e *Engine) carryOn(b *Box, launched []*os.Process) {
+	if _, err := signalUser(b.UID, syscall.SIGCONT); err != nil {
+		e.cfg.Log.Error("could not let a sandbox carry on after its files were saved", "sandbox", b.Name, "error", err)
+	}
+	for _, p := range launched {
+		p.Signal(syscall.SIGCONT)
+	}
 }
 
 // Tag gives a snapshot's files a second name: in this mode a snapshot is a

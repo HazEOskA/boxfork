@@ -902,6 +902,203 @@ func TestADaemonKilledInTheMiddleOfASnapshotLeavesNoSandboxStopped(t *testing.T)
 	}
 }
 
+// chainScript is a program whose process changes at each step: each step
+// starts the next one and ends, so a list of the processes and a signal to
+// each one is always a step behind it. Its first process stays and ignores
+// SIGCHLD, so no step waits to be collected. Each step adds a line to
+// alive.log; it takes about 3000 steps a second.
+const chainScript = `#!/bin/sh
+if [ "${1:-}" = step ]; then
+	[ -e stop ] && exit 0
+	echo x >>alive.log
+	sh "$0" step &
+	exit 0
+fi
+trap '' CHLD
+sh "$0" step &
+while [ ! -e stop ]; do sleep 0.1; done
+`
+
+// runIn starts a line of shell in a sandbox and leaves it running.
+func runIn(t *testing.T, e *Engine, id, line string) {
+	t.Helper()
+	stream, err := e.ExecPipes(context.Background(), id, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", line}})
+	if err != nil {
+		t.Fatalf("starting %q: %v", line, err)
+	}
+	if _, err := stream.Wait(context.Background()); err != nil {
+		t.Fatalf("waiting for %q: %v", line, err)
+	}
+	stream.Close()
+}
+
+// stillFor says that no process of the user runs, and that no process of it
+// starts, for the whole of a span.
+func stillFor(uid int, span time.Duration) error {
+	first, err := procsOf(uid)
+	if err != nil {
+		return err
+	}
+	end := time.Now().Add(span)
+	for time.Now().Before(end) {
+		if r, err := runningOf(uid); err != nil || len(r) > 0 {
+			return fmt.Errorf("processes of the sandbox run: %v (%v)", r, err)
+		}
+		now, err := procsOf(uid)
+		if err != nil {
+			return err
+		}
+		if len(now) > len(first) {
+			return fmt.Errorf("the sandbox has %d processes, and had %d when it stopped", len(now), len(first))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
+}
+
+// A program that starts a new process at each step and lets the old one end
+// ran through a stop that lists the processes and signals each one. The
+// stop is now one step that a fork cannot race, so each copy is of a
+// sandbox that stands still, or the copy is refused; and the program goes
+// on after each one.
+func TestASnapshotHoldsASandboxThatChangesItsProcessAtEachStep(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_chain")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	if err := os.WriteFile(filepath.Join(b.Dir, "chain"), []byte(chainScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(filepath.Join(b.Dir, "chain"), b.UID, b.GID); err != nil {
+		t.Fatal(err)
+	}
+	// Each step that ends is given to this process, which the engine made
+	// the subreaper; it collects them often, so that the ended steps do not
+	// fill the table of processes of the container between two sweeps.
+	collecting := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-collecting:
+				return
+			case <-time.After(time.Millisecond):
+				reapStrays()
+			}
+		}
+	}()
+	defer close(collecting)
+	runIn(t, e, id, "./chain </dev/null >/dev/null 2>&1 &")
+	defer os.WriteFile(filepath.Join(b.Dir, "stop"), nil, 0o644)
+	alive := filepath.Join(b.Dir, "alive.log")
+	lines := func() int { body, _ := os.ReadFile(alive); return strings.Count(string(body), "\n") }
+	waitFor(t, "the program to take its first steps", func() bool { return lines() > 100 })
+
+	e.held = func(b *Box) error { return stillFor(b.UID, 50*time.Millisecond) }
+	copies, refused := 0, 0
+	for round := 0; round < 20; round++ {
+		err := e.Commit(ctx, id, fmt.Sprintf("boxfork-snapshot:chain%d", round))
+		switch {
+		case err == nil:
+			copies++
+		case strings.Contains(err.Error(), "did not stop"):
+			refused++
+		default:
+			t.Fatalf("round %d: the copy failed for another reason: %v", round, err)
+		}
+		before := lines()
+		waitFor(t, "the program to go on after the copy", func() bool { return lines() > before+20 })
+	}
+	t.Logf("%d copies of a sandbox that stood still, %d refused", copies, refused)
+	// The program never waits for a disk, so each process of it stops at
+	// once and no copy is refused.
+	if refused > 0 {
+		t.Errorf("%d of 20 copies were refused because a program of the sandbox did not stop", refused)
+	}
+}
+
+// A busy sandbox, a build with a hundred processes, stops for a copy and
+// goes on after it: each of its processes runs again, and each one does its
+// work again.
+func TestASnapshotHoldsABusySandboxAndItCarriesOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_busy")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	runIn(t, e, id, `mkdir -p count; i=0; while [ $i -lt 100 ]; do (while :; do echo x >>count/$i; sleep 0.01; done) </dev/null >/dev/null 2>&1 & i=$((i+1)); done`)
+	waitFor(t, "the hundred programs to start", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 100 })
+	e.held = func(b *Box) error { return stillFor(b.UID, 20*time.Millisecond) }
+	if err := e.Commit(ctx, id, "boxfork-snapshot:busy"); err != nil {
+		t.Fatalf("the copy of a busy sandbox: %v", err)
+	}
+	size := func() int64 {
+		var n int64
+		filepath.WalkDir(filepath.Join(b.Dir, "count"), func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if info, err := d.Info(); err == nil {
+					n += info.Size()
+				}
+			}
+			return nil
+		})
+		return n
+	}
+	before := size()
+	waitFor(t, "every process of the sandbox to run again", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 100 && stoppedOf(b.UID) == 0 })
+	waitFor(t, "the programs to do their work again", func() bool { return size() > before+100*4 })
+}
+
+// stoppedOf counts the processes of a user that are stopped.
+func stoppedOf(uid int) int {
+	ps, _ := procsOf(uid)
+	n := 0
+	for _, p := range ps {
+		if procState(p.pid) == "T" {
+			n++
+		}
+	}
+	return n
+}
+
+// runningOrSleeping counts the processes of a user that are not stopped.
+func runningOrSleeping(uid int) (int, error) {
+	ps, err := procsOf(uid)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range ps {
+		if !p.zombie && procState(p.pid) != "T" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// A failure after the stop lets every process of the sandbox carry on, and
+// not only the ones that the daemon started.
+func TestAFailureAfterTheStopLetsTheSandboxCarryOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_fault")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	runIn(t, e, id, "sleep 900 </dev/null >/dev/null 2>&1 &")
+	waitFor(t, "the program to start", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 2 })
+	e.held = func(*Box) error { return errors.New("a fault put in after the stop") }
+	if err := e.Commit(ctx, id, "boxfork-snapshot:fault"); err == nil || !strings.Contains(err.Error(), "a fault put in") {
+		t.Fatalf("the copy with a fault after the stop gave %v", err)
+	}
+	waitFor(t, "every process of the sandbox to carry on", func() bool {
+		n, _ := runningOrSleeping(b.UID)
+		return n >= 2 && stoppedOf(b.UID) == 0
+	})
+	if got := execLine(t, e, id, guest.Path, "version"); got != guest.Version {
+		t.Errorf("a command after the failed copy answered %q", got)
+	}
+}
+
 // procState is the letter /proc gives a process's state: "T" for one that
 // is stopped, "" for one that is gone.
 func procState(pid int) string {
@@ -1426,6 +1623,52 @@ func TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt(t *testing.T) {
 	}
 	if links == 0 {
 		t.Fatal("no copy caught a link, so the program never swapped in the middle of one and this test proves nothing")
+	}
+}
+
+// A copy of a folder keeps the time of change of each file, directory and
+// link, as a build tool that reads them expects of a snapshot, a fork and a
+// reset. It needs no root.
+func TestACopyKeepsTheTimeOfEachEntry(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "folder")
+	if err := os.MkdirAll(filepath.Join(src, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "dir", "file"), []byte("of the sandbox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dir/file", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2020, 3, 4, 5, 6, 7, 800000000, time.UTC)
+	var st syscall.Stat_t
+	if err := syscall.Lstat(filepath.Join(src, "link"), &st); err != nil {
+		t.Fatal(err)
+	}
+	st.Atim, st.Mtim = syscall.NsecToTimespec(old.UnixNano()), syscall.NsecToTimespec(old.Add(time.Hour).UnixNano())
+	if err := setTimes(filepath.Join(src, "link"), &st, true); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []string{filepath.Join(src, "dir", "file"), filepath.Join(src, "dir"), src} {
+		at := old.Add(time.Duration(i+2) * time.Hour)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := filepath.Join(base, "copy")
+	if err := copyTree(src, to, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".", "dir", "dir/file", "link"} {
+		a, errA := os.Lstat(filepath.Join(src, rel))
+		b, errB := os.Lstat(filepath.Join(to, rel))
+		if errA != nil || errB != nil {
+			t.Fatalf("%s: %v, %v", rel, errA, errB)
+		}
+		if !a.ModTime().Equal(b.ModTime()) {
+			t.Errorf("%s changed at %v, and its copy at %v", rel, a.ModTime(), b.ModTime())
+		}
 	}
 }
 

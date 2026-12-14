@@ -233,6 +233,44 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	return r, nil
 }
 
+// signalAll sends a signal to every process of a sandbox in one step: the
+// helper's signal command, started through the launcher as the sandbox's
+// own user and with its confinement, calls kill(-1), which the kernel gives
+// to each process of that user in one pass that a fork cannot race (see
+// runSignal in internal/guest/signal.go). sig is STOP or CONT.
+//
+// It is started while the sandbox takes no command (frozen), so it is not
+// one of the sandbox's processes in procs: it ends before the call returns,
+// and nothing else waits for it.
+func (e *Engine) signalAll(b *Box, sig string) error {
+	cmd, specR, specW, err := launcher([]string{guest.Path, "signal", sig})
+	if err != nil {
+		return err
+	}
+	defer specW.Close()
+	said := &safeBuffer{}
+	cmd.Stderr = said
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	started.starting.Lock()
+	err = cmd.Start()
+	if err == nil {
+		started.add(cmd.Process.Pid)
+	}
+	started.starting.Unlock()
+	specR.Close()
+	if err != nil {
+		return fmt.Errorf("starting the signal to sandbox %s: %w", b.Name, err)
+	}
+	specW.Write(guest.EncodeConfineSpec(b.confine(nil, false)))
+	specW.Close()
+	err = cmd.Wait()
+	started.drop(cmd.Process.Pid)
+	if err != nil {
+		return fmt.Errorf("signalling the processes of sandbox %s: %w: %s", b.Name, err, strings.TrimSpace(said.text()))
+	}
+	return nil
+}
+
 // startInit starts a sandbox's first process: the helper's init, which
 // collects the sandbox's processes that lose their parent.
 func (e *Engine) startInit(b *Box) (proc, error) {

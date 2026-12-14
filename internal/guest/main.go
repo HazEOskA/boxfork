@@ -43,7 +43,9 @@ import (
 // init; every process started after the restart goes through this
 // launcher.
 //
-// 8 lets the launcher start its target in a directory of the spec's own,
+// 8 adds the signal command, with which the process isolation mode stops
+// and continues every process of a sandbox in one step. It also lets the
+// launcher start its target in a directory of the spec's own,
 // and find a target named without a slash on the PATH of the spec's
 // environment, both as the sandbox's user and under its rules. boxfork run
 // starts an agent of the container that way, in the copy of a project. The
@@ -54,7 +56,7 @@ const Version = "8"
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | confine -- <command> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT | confine -- <command> [argument...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -102,6 +104,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runDNS(args[1:], out)
 	case "own":
 		return runOwn(args[1:], out)
+	case "signal":
+		return runSignal(args[1:], errOut)
 	case "version":
 		fmt.Fprintln(out, Version)
 		return 0
