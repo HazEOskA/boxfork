@@ -179,6 +179,7 @@ docs-check:
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/docs_links.py
 	python3 -I scripts/openapi_check.py docs/reference/openapi.json docs/reference/http-api.md
 	python3 -I scripts/plugin_check.py
+	python3 -I scripts/version_check.py
 
 # No program that a build made is in the repository.
 tree-check:

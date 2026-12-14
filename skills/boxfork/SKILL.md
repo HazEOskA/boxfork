@@ -31,7 +31,7 @@ Do these checks in this sequence, and stop at the first one that applies:
 3. If `boxfork info` says `could not be reached`, no daemon answers at that address. Tell the person. Do not install or start a daemon yourself.
 4. If it says `no API key`, the person must give the key in `BOXFORK_API_KEY`. Ask the person to set it. Do not read the key file yourself.
 5. If the command `boxfork` is missing, run `python3 -c "import boxfork"`. If that works, use the Python SDK.
-   If neither is there on a Mac, the person can install the CLI and `boxfork mcp` without `sudo`, from release 0.4.2.
+   If neither is there on a Mac, the person can install the CLI and `boxfork mcp` without `sudo`, from release 0.5.0.
    Give the person this command, and run it only after a yes: `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh`.
    It puts the program in `~/.local/bin/boxfork`, and it installs no daemon.
 6. If you have no shell and no boxfork tools, stop. Tell the person that boxfork needs a machine that they control. Give the link <https://boxfork.dev/self-hosting/>.

@@ -641,7 +641,7 @@ claude mcp add boxfork -- boxfork mcp --session my-project
 ```
 
 A session with a name takes back the sandboxes and snapshots of an earlier session with that name. It does not kill its sandboxes at its end.
-This needs a daemon of 0.4.2 or later. With an older daemon, the session writes a warning and kills its sandboxes at its end, and the other rules still apply.
+This needs a daemon of 0.5.0 or later. With an older daemon, the session writes a warning and kills its sandboxes at its end, and the other rules still apply.
 They expire when they go unused for the idle time, 30 minutes by default. Give two agents that run at the same time different names.
 
 The rule of the session is not a wall. One API key opens all sandboxes of the daemon, and an agent that reads the key can use it.

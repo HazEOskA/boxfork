@@ -225,7 +225,7 @@ func TestMCPWithADaemonOf041(t *testing.T) {
 	}
 	a.leave()
 	b.leave()
-	if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "0.4.2 or later") {
+	if n := strings.Count(log.String(), "level=WARN"); n != 1 || !strings.Contains(log.String(), "0.5.0 or later") {
 		t.Fatalf("%d warnings in:\n%s", n, log.String())
 	}
 	// A later session could not find them, so they went with the session.

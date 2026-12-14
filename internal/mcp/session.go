@@ -94,7 +94,7 @@ const (
 )
 
 // markSince is the first release of the daemon that keeps the marks.
-const markSince = "0.4.2"
+const markSince = "0.5.0"
 
 // held is what the session knows of one of its sandboxes.
 type held struct {

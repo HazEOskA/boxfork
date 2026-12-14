@@ -1553,7 +1553,7 @@ Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
 | `idle_timeout` | `float` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `max_sandboxes` | `int` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
 | `max_gpus` | `int` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `max_gpus` that is not 0, is an error. |
-| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. With `None`, a tool kit with a `session` name on a daemon of 0.4.2 or later keeps them, and each other tool kit kills them. |
+| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. With `None`, a tool kit with a `session` name on a daemon of 0.5.0 or later keeps them, and each other tool kit kills them. |
 | `session` | `Optional[str]` | `None` | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. `None` gives a new name. |
 | `all_sandboxes` | `bool` | `False` | `True` lets the model see and use all sandboxes and snapshots of the daemon. |
 

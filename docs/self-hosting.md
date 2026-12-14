@@ -114,7 +114,7 @@ How many sandboxes one machine holds is not measured yet ([#58](https://github.c
 ## Which machine needs what
 
 The daemon needs a Linux machine. Your own computer needs only a client.
-From release 0.4.2, a release has the program `boxfork` for Linux and for macOS, each on x86_64 and arm64.
+From release 0.5.0, a release has the program `boxfork` for Linux and for macOS, each on x86_64 and arm64.
 Release 0.4.1 and the releases before it have the program for Linux only. With them, build the client for macOS from the source with `make build`, which needs Go 1.26 or later.
 
 | Part | On the Linux host | On your own computer |
@@ -248,7 +248,7 @@ export BOXFORK_API_KEY=<the key>
 The machine needs no open port other than SSH.
 
 Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`.
-[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On a Mac, this command installs the CLI and `boxfork mcp`, from release 0.4.2:
+[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On a Mac, this command installs the CLI and `boxfork mcp`, from release 0.5.0:
 
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh

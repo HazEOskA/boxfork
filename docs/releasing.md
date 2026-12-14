@@ -43,6 +43,22 @@ The tag is the version with a `v` before it, for example `v0.1.0`.
 The workflow stops for a tag of a different form, for example `v0.1.0-rc.1` or `v0.1`.
 It also stops if the commit of the tag is not on `main`.
 
+### The planned release
+
+The pages and the code name the release that first has a feature, for example "This needs a daemon of 0.5.0 or later".
+Before that release exists, the version is a plan. [CHANGELOG.md](../CHANGELOG.md) holds the plan in one line under `## Unreleased`: "These changes are planned for release 0.5.0."
+
+- `make docs-check` runs [scripts/version_check.py](../scripts/version_check.py). The check fails when a page or the code names a release that is not a heading of the changelog and not the planned release.
+- The check reads each Markdown page, `site/public/llms.txt`, and the code and the tests that name a release in their text.
+- To change the plan, run one command. It writes the new version in the line of the changelog and in each place that the check reads:
+
+  ```sh
+  python3 scripts/version_check.py --next 0.6.0
+  ```
+
+The check finds a version only in the words that name a release of boxfork: "release 0.5.0", "a daemon of 0.5.0", "0.5.0 or later" and "0.4.1 or earlier".
+A version in other words is not checked.
+
 ## Set up PyPI
 
 A release publishes two packages, so PyPI needs a pending publisher for each one.
@@ -88,11 +104,14 @@ The name of the project on PyPI is `boxfork-openenv`, and the module that a user
    sh scripts/set_version.sh 0.1.1
    ```
 
-   The script writes the version to the Helm chart, the Python SDK, the TypeScript SDK, the provider of OpenEnv and `docs/install.md`.
-   It also writes the version to the plugin for Claude Code.
-   In the same pull request, move the items of `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) under a new heading with the version and the date.
+   The script writes the version to the `appVersion` of the Helm chart, the Python SDK, the TypeScript SDK, the provider of OpenEnv and `docs/install.md`.
+   It also writes the version to the plugin for Claude Code, and to `info.version` of [docs/reference/openapi.json](reference/openapi.json).
    The chart uses the version as the tag of its default images. PyPI gets the two Python packages with this version.
    The workflow stops for a tag with a different version.
+
+   The field `version` of the chart stays at 0.1.0. Helm needs the field, but no release publishes the chart: you install the chart from a clone, and its `appVersion` gives the release.
+   In the same pull request, move the items of `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) under a new heading with the version and the date.
+   Remove the line that names the planned release, and make sure that `make docs-check` passes.
 5. Make the tag on the last commit of `main`, and push it:
 
    ```sh
@@ -262,7 +281,7 @@ The workflow `deploy-site` deploys the site from `main`. These items are still n
 - The job `install and verify the release as a user does` runs `gh attestation verify` on the archive for x86_64 and on the image `boxfork`.
   It does not run `sha256sum -c SHA256SUMS` of [Verify a release](install.md#verify-a-release), and it does not verify the archive for arm64 or the other three images.
 - The same job imports `boxfork-openenv` from PyPI. No job runs an environment with the package from PyPI: the job `a provider of OpenEnv` of `e2e.yml` uses the source tree.
-- The jobs `client on macOS` and `install and verify the client on macOS <chip> as a user does` are new for release 0.4.2. Until a run of the workflow passed them, they are not proven.
+- The jobs `client on macOS` and `install and verify the client on macOS <chip> as a user does` are new for release 0.5.0. Until a run of the workflow passed them, they are not proven.
   On 13 December 2026, `macos_client_check.sh` ran on a Mac with an Apple chip, against a folder of `make dist` from that Mac and not from Linux. The amd64 program ran under Rosetta there.
 - The program for macOS has no signature of Apple, and Apple did not notarize it. No job opens it with the quarantine mark of a browser download.
 - No job sends a tool call from the client for macOS to a daemon. The check of `boxfork mcp` sends `initialize` and `tools/list` only.

@@ -8,6 +8,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ## Unreleased
 
+These changes are planned for release 0.5.0.
+
 ### Changed
 
 - The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).

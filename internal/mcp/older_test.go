@@ -80,7 +80,7 @@ func TestASessionOnADaemonOf041(t *testing.T) {
 	a.ok("sandbox_create", obj{"gpu": 1})
 
 	logged := log.String()
-	if n := strings.Count(logged, "level=WARN"); n != 1 || !strings.Contains(logged, "0.4.2") || !strings.Contains(logged, "agent-1") {
+	if n := strings.Count(logged, "level=WARN"); n != 1 || !strings.Contains(logged, "0.5.0 or later") || !strings.Contains(logged, "agent-1") {
 		t.Fatalf("%d warnings:\n%s", n, logged)
 	}
 	// Nobody can take the sandboxes back later, so they go with the session.
