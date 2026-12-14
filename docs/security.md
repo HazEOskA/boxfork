@@ -901,6 +901,9 @@ Each route but `/v1/health` needs the API key, and `auth` in [internal/api/serve
 
 - The default address is `127.0.0.1:7070`, so only programs on the host can connect.
 - `--tls-cert` and `--tls-key` switch on HTTPS, with TLS 1.2 as the minimum.
+  The daemon reads the two files again at the first connection after one of them changes. Until the key and the certificate agree, it serves the certificate from before.
+- With `install.sh --tls-domain`, the private key is a file of certbot in `/etc/letsencrypt/archive/<name>/`, mode `0600` for root, in directories for root only.
+  The daemon runs as root and reads it there. The installer makes no copy of the key and changes no permission of certbot. Root and certbot are the only holders of the key.
 - If the address is not a loopback address and TLS is off, the daemon starts but writes a warning.
   On that connection, a person on the network can read the key and all data.
 - The Go client and the Python SDK do not follow an HTTP redirect, so the API key does not go to a different server.

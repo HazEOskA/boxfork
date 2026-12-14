@@ -406,8 +406,10 @@ If the state file is not valid JSON, the daemon does not start.
 Without `--tls-cert` and `--tls-key`, the daemon serves plain HTTP.
 With the two flags, the daemon serves HTTPS on the same `--listen` address. The minimum version is TLS 1.2.
 
-- The daemon reads the two files one time, before it starts a sandbox. A wrong path stops the daemon.
-- To use a new certificate, restart the daemon.
+- The daemon reads the two files before it starts a sandbox. A wrong path stops the daemon.
+- The daemon reads the two files again at the first connection after one of them changes: a different file, time or size. It does not restart.
+  Until the key and the certificate agree, it serves the certificate from before.
+- `install.sh --tls-domain <name>` gives the two flags the files of certbot. See [Over HTTPS](../install.md#over-https).
 - A client then uses an address that starts with `https://`.
 - If the daemon serves plain HTTP on an address that is not a loopback address, it writes a warning to the log.
 

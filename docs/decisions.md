@@ -48,6 +48,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 | 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
 | 40 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
+| 41 | HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2043,3 +2044,65 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - A setup line of a recipe that installs the agent as the user of the sandbox, for example `npm install --prefix`.
   Not selected: the issue asks for a program of the container, and the `PATH` of a sandbox does not hold its folder.
 - A refusal of the run, as before. Not selected: the three steps by hand are the steps of the command, without its rules for the copy and the end.
+
+## 41. HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart
+
+**Context.** The design says that one setting turns on HTTPS for a domain that points to the machine.
+Until this decision, a person got a certificate with certbot, gave `--tls-cert` and `--tls-key`, and made a hook that restarted the daemon after each renewal.
+The daemon read the certificate only at its start.
+
+A restart keeps the sandboxes, because they are containers of Docker and not processes of the service.
+But a restart ends each terminal session and each port bridge of the daemon, and each command that streams to a client.
+Issue [#63](https://github.com/mvplab-ai/boxfork/issues/63) asked for the one setting. The owner decided on 13 December 2026 that the daemon gets no ACME client.
+
+**Decision.**
+
+- The installer gets the option `--tls-domain <name>`. It installs `certbot` from the packages of the distribution and runs `certbot certonly --standalone` for the name.
+  The service then gets the files of certbot as `--tls-cert` and `--tls-key`.
+- The check of the authority is HTTP-01 on port 80. certbot answers it itself, at the first issue and at each renewal.
+- Before it asks the authority, the installer does a check. It stops and gives the cause for each of these failures:
+  - The name has no address.
+  - A different program uses port 80.
+  - A different server answers for the name on port 80.
+- For the check, the installer puts a token on a small server on port 80 and requests the token through the name.
+  The server is `python3 -m http.server`, which comes with certbot.
+- If nothing answers through the name, the installer continues, and the authority decides. If certbot then fails, the message says that a firewall can be the cause.
+- The certificate step comes before all other steps of the run. When it fails, the installer changed nothing of boxfork.
+- `--tls-email` is not necessary. Without it, certbot makes the account with `--register-unsafely-without-email`.
+- `--tls-acme-server <url>` gives a different ACME directory, for example the staging service of Let’s Encrypt.
+  A different directory on a later run gets a new certificate in place of the old one, with `--force-renewal --break-my-certs`.
+- `certbot.timer` of the package renews the certificate. The installer turns the timer on, because a package does not always start it.
+- The daemon reads the files of the certificate again at the first handshake after one of them changes: a different file, time or size.
+  Until the key and the certificate agree, it serves the certificate from before. It writes one line to the log for each change.
+- The key stays where certbot puts it. The daemon runs as root and reads it there. The installer changes no permission in `/etc/letsencrypt`.
+- The installer keeps no setting for the name. The path of the certificate in `/etc/letsencrypt/live/<name>/` gives the name to a later run.
+  An uninstall, or a run that turns HTTPS off, then says that the certificate stays and gives `certbot delete --cert-name <name>`.
+
+**Reason.**
+
+- **No ACME client in the daemon.** The module of the daemon has no dependency from outside, and a person can see that in `go.mod`.
+  An ACME client of our own is code of a security protocol that we must keep correct for all time.
+- **A read of the files, and not a hook that restarts the daemon.** The read is a few dozen lines of the standard library.
+  It keeps each session through a renewal, and it needs no hook, no service and no file of the installer in `/etc/letsencrypt`.
+  A certificate of your own that you renew in its files gets the same benefit.
+- **A check before the request.** Let’s Encrypt counts the failed requests for a name, and the message of a failed request is about the authority, not about the machine.
+  The check finds the three causes that the machine itself can see, and it does not ask the authority.
+- **No stop when nothing answers.** Some networks do not let a machine reach its own public address, for example a home router.
+  A stop there blocks an installation that works.
+- **The certificate step first.** A failed request then leaves no service that points to files that are not there.
+
+**Cost.**
+
+- Port 80 must be free on the machine at each renewal. A machine with a web server on port 80 must put the daemon behind that server, and the installer gives no help for it.
+- certbot must reach the authority. The machine must trust the certificate of the HTTPS address of the ACME directory.
+- The installer installs certbot only with `apt`. On a different system, the person installs certbot first.
+- The daemon does two `stat` calls of the files for each new TLS connection.
+- A failed run leaves the package `certbot`, and possibly an account of the authority in `/etc/letsencrypt/accounts`.
+- The check needs `python3` and `curl`. Without `python3`, the installer does not do the check of port 80.
+
+**Other choices.**
+
+- The ACME client of `golang.org/x/crypto` in the daemon. Not selected: the first dependency of the module, in the program that holds the API key and controls Docker.
+- A deploy hook of certbot that restarts the daemon. Not selected: each renewal ends the sessions and the commands that stream.
+- A hook that copies the key to a directory of boxfork. Not selected: a second copy of the key, and a hook to keep correct. The daemon runs as root and can read the key of certbot.
+- A setting `BOXFORK_TLS_DOMAIN` in the settings file. Not selected: a second record of the name, and a change of the path by hand can then disagree with it.

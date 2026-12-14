@@ -363,6 +363,8 @@ It is here because a sandbox can reach a daemon that listens on more than the lo
 `serve` in [cmd/boxfork/main.go](../../cmd/boxfork/main.go) applies these rules:
 
 - `tlsConfig` reads the certificate before the daemon starts anything. A wrong path stops the daemon. It does not start on plain HTTP.
+- `tlsFiles` serves the certificate. At each new TLS connection, it compares the two files with the files that it read: the file, the time and the size.
+  After a change, it reads the files again. If they are not a pair, it serves the certificate from before and writes one warning.
 - One file with no second file is an error.
 - The minimum TLS version is 1.2.
 - `serve` refuses an argument that is not a flag. The flag parser drops all flags after such a word, and `--tls-cert` can be one of them.

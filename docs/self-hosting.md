@@ -281,22 +281,23 @@ The tunnel of step 4 is the safe default. Other machines and programs can reach 
 
 **Caution:** Use a private network only where you trust the network between the machines. It is plain HTTP, so the API key goes through the network without encryption.
 
-For HTTPS, you need a domain name that points to the machine, and [certbot](https://certbot.eff.org) on the machine (`sudo apt-get install certbot` on Ubuntu).
-These commands get a certificate and set HTTPS to on. They also upgrade boxfork to the latest release:
+For HTTPS, you need a domain name that points to the public address of the machine.
+The option `--tls-domain` of the installer gets a certificate for the name with [certbot](https://certbot.eff.org), and sets HTTPS to on.
+This command does a test with the staging service of Let’s Encrypt. It also upgrades boxfork to the latest release:
 
 ```sh
-sudo certbot certonly --standalone -d box.example.com \
-  --deploy-hook "systemctl restart boxfork || true"
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh -s -- \
-  --listen 0.0.0.0:443 \
-  --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
-  --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
+  --tls-domain box.example.com \
+  --tls-acme-server https://acme-staging-v02.api.letsencrypt.org/directory
 ```
 
+When it ends with success, run it again with `--tls-acme-server https://acme-v02.api.letsencrypt.org/directory` for the real certificate.
 Then set `BOXFORK_URL=https://box.example.com` on each client.
 
-- Port 80 must be open to the internet when certbot gets the certificate and at each renewal. Port 443 must be open to each client.
-- The hook restarts the daemon after each renewal, because the daemon reads the certificate only at its start. The sandboxes continue to run.
+- Port 80 must be open to the internet, and free on the machine, when certbot gets the certificate and at each renewal. Port 443 must be open to each client.
+- Before it asks the authority, the installer does a check of the name and of port 80. If the check fails, the installer stops, changes nothing of boxfork, and gives the cause.
+- Let’s Encrypt limits the certificates for one name and the failed requests. Thus use the staging service for a test.
+- certbot renews the certificate through `certbot.timer`. The daemon serves the new certificate from the next connection, with no restart. The sandboxes and their sessions continue.
 - With a certificate of your own that no authority signed, give the certificate file to each client in `BOXFORK_PIN_CERT`. See [reference/cli.md](reference/cli.md#environment-variables).
 
 **Caution:** Also with HTTPS, open the port only to the addresses that need it. One API key gives full control of all sandboxes.
@@ -354,7 +355,7 @@ The sandboxes continue to run while the service restarts.
 Each setting has a default that works on a new machine. Change a setting only when you need a different behavior.
 Without limits, each holder of the API key can use all of the machine.
 This table has the flags of `boxfork serve` that matter most for a host.
-The first four rows are options of the installer. Give each other flag in `--extra-args`, or in `BOXFORK_EXTRA_ARGS`.
+The rows `--listen`, `--isolation`, `--tls-cert`, `--tls-domain` and `--extra-args` are options of the installer. Give each other flag in `--extra-args`, or in `BOXFORK_EXTRA_ARGS`.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -362,6 +363,7 @@ The first four rows are options of the installer. Give each other flag in `--ext
 | `--isolation <mode>` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. `container` is for code that you trust only. `process` is for a container that you rent, for your own code only, and `auto` never selects it. |
 | `--pass-env <name>` | none | With `--isolation process`: a variable of the environment of the daemon that each sandbox gets as well, beside `PATH`, `LD_LIBRARY_PATH` and the `NVIDIA_*` and `CUDA_*` variables. You can give it more than one time. |
 | `--tls-cert <file>`, `--tls-key <file>` | none: plain HTTP | The certificate with its chain and its private key, in PEM format, to serve the API over HTTPS. |
+| `--tls-domain <name>` | none | Get a certificate for the name with certbot, and serve the API over HTTPS with it on `0.0.0.0:443`. Also `--tls-email` and `--tls-acme-server`. See [Over HTTPS](install.md#over-https). |
 | `--extra-args "<flags>"` | empty | The other flags of `boxfork serve`, as on a command line. A new value replaces the old one. |
 | `--max-sandboxes <n>` | `0`: no limit | The maximum number of sandboxes at one time. Paused and suspended sandboxes count. |
 | `--max-snapshots <n>` | `0`: no limit | The maximum number of snapshots at one time. |
@@ -617,7 +619,7 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
 - **A container that you rent hosts only code that you trust.** `--isolation process` runs there ([#79](https://github.com/mvplab-ai/boxfork/issues/79)), but a sandbox of that mode uses the kernel of the machine, and nothing limits its memory or its CPU.
 - **No refusal of a second daemon on the same Docker** ([#32](https://github.com/mvplab-ai/boxfork/issues/32)).
 - **Sandboxes can reach the services of the machine** ([#33](https://github.com/mvplab-ai/boxfork/issues/33)).
-- **No certificate that the daemon gets by itself** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). Use certbot as step 5 shows.
+- **The certificate comes from certbot, and not from the daemon** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). certbot needs port 80 free on the machine at each renewal. A machine with a web server on port 80 needs a proxy in front of the daemon ([decision 41](decisions.md#41-https-for-a-domain-certbot-of-the-distribution-gets-the-certificate-and-the-daemon-reads-a-renewed-certificate-with-no-restart)).
 - **No check of the version of gVisor** ([#113](https://github.com/mvplab-ai/boxfork/issues/113)).
 - **The daemon runs as root** ([#117](https://github.com/mvplab-ai/boxfork/issues/117) is the item for the least rights).
 - **No dashboard** ([#21](https://github.com/mvplab-ai/boxfork/issues/21)), and no route for metrics. The roadmap has no item for the route for metrics.

@@ -10,6 +10,13 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- HTTPS for a domain with one option of the installer: `install.sh --tls-domain box.example.com` ([#63](https://github.com/mvplab-ai/boxfork/issues/63)).
+  The installer installs certbot of the distribution, gets a certificate through port 80 and turns on `certbot.timer`, which renews it.
+  The API then listens on `0.0.0.0:443`, unless you give `--listen`. `--tls-email` gives an e-mail for the account at the authority.
+  `--tls-acme-server` gives a different ACME directory, for example the staging service of Let’s Encrypt, which has high limits.
+
+  Before it asks the authority, the installer does a check of the name and of port 80. If the check fails, it gives the cause and changes nothing of boxfork.
+  The first-boot script takes `BOXFORK_TLS_DOMAIN`. [Over HTTPS](docs/install.md#over-https) gives the steps, and [decision 41](docs/decisions.md#41-https-for-a-domain-certbot-of-the-distribution-gets-the-certificate-and-the-daemon-reads-a-renewed-certificate-with-no-restart) gives the reason.
 - An OpenAPI file of the HTTP API, [docs/reference/openapi.json](docs/reference/openapi.json), in OpenAPI 3.1 JSON ([#152](https://github.com/mvplab-ai/boxfork/issues/152)).
   It gives each route of `/v1` with the fields of its request and of its answer, the statuses, the error codes and the API key.
   A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
@@ -132,6 +139,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Changed
 
+- The daemon reads the files of `--tls-cert` and `--tls-key` again at the first connection after they change, and serves the new certificate with no restart.
+  A renewal thus keeps the terminal sessions, the port bridges and the commands that stream. Until the key and the certificate agree, the daemon serves the certificate from before.
+  The hook `systemctl restart boxfork` after a renewal is no longer necessary. An uninstall says which certificate of certbot stays, and how to remove it.
 - The answer 502 `cluster_unavailable` of the control service, for a connection to a cluster that broke during a call, names the cluster. The error of the connection, with the addresses of the computers on the way, goes to the log alone.
 - The message of `port_closed` names the port, and not the error of the dial in the sandbox, which goes to the log of the daemon. A command that a move on Kubernetes cuts names its pod, and not the node: on EKS a name of a node holds its address.
 - An MCP session, and a tool kit of the Python SDK or the TypeScript SDK, shows and accepts only its own sandboxes and snapshots ([#61](https://github.com/mvplab-ai/boxfork/issues/61)).

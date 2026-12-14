@@ -303,37 +303,120 @@ sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --listen 10.0.0.5:7070
 
 ### Over HTTPS
 
-Give the daemon a certificate and its key.
-The commands below need these two things:
+One option of the installer, `--tls-domain`, gets a certificate for a domain name and sets HTTPS to on.
+The program [certbot](https://certbot.eff.org) gets the certificate from [Let’s Encrypt](https://letsencrypt.org) and renews it.
+The installer installs certbot from the packages of the distribution.
 
-- a domain name that points to the machine
-- [certbot](https://certbot.eff.org) on the machine (`sudo apt-get install certbot` on Ubuntu)
+Before you start, make sure of these items:
 
-```sh
-sudo certbot certonly --standalone -d box.example.com \
-  --deploy-hook "systemctl restart boxfork || true"
-sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --listen 0.0.0.0:443 \
-  --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
-  --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
-```
+- A DNS record (A or AAAA) points the name to the public address of the machine.
+- Port 80 is open to the internet. No other program on the machine uses it.
+  On port 80, certbot answers the check of the authority (HTTP-01) itself, at the first issue and at each renewal.
+- Port 443 is open to each client of the API.
 
-- `certbot --standalone` answers the certificate authority on port 80.
-  Thus port 80 must be open to the internet during the issue of the certificate and during each renewal.
-  Port 443 must be open to each client of the API.
-- The installer does a check of the result.
-  It sends a request to the daemon over HTTPS from the machine itself, and it trusts only the certificate that you gave.
-  It also starts a test sandbox in the same way.
-- HTTPS stays on when you run the installer again with other settings, and only `--no-tls` sets it to off.
+**Caution:** With `--tls-domain`, you accept the terms of the certificate authority, and the installer asks the authority for a certificate.
+Let’s Encrypt limits the number of certificates for one name, and the number of failed requests.
+Thus do a test with its staging service first. [Rate limits](https://letsencrypt.org/docs/rate-limits/) gives the limits.
+
+1. Get a test certificate from the staging service:
+
+   ```sh
+   sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --tls-domain box.example.com \
+     --tls-acme-server https://acme-staging-v02.api.letsencrypt.org/directory
+   ```
+
+2. When the installer ends with success, get the real certificate:
+
+   ```sh
+   sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --tls-domain box.example.com \
+     --tls-acme-server https://acme-v02.api.letsencrypt.org/directory
+   ```
+
+3. On each client, set `BOXFORK_URL=https://box.example.com`.
+
+Step 2 is necessary, because a client does not trust a certificate of the staging service.
+In step 2, certbot replaces the test certificate with a certificate of the authority that you give.
+Without `--tls-acme-server`, the first request goes to Let’s Encrypt.
+Any other ACME service works in the same way, if the machine trusts the certificate of its HTTPS address.
+
+The installer does these steps for `--tls-domain`, before it changes anything of boxfork:
+
+1. It installs `certbot` and `curl` with `apt`, if they are not on the machine.
+2. It does a check of the name. If the check fails, the installer stops and gives the cause. See [When the check of the name fails](#when-the-check-of-the-name-fails).
+3. It runs `certbot certonly --standalone` for the name. Without `--tls-email`, certbot makes the account at the authority without an e-mail address.
+4. It turns on the timer of certbot, `certbot.timer`, which runs `certbot renew` two times each day.
+
+Then it sets the certificate and the key of the service to the files of certbot: `/etc/letsencrypt/live/<name>/fullchain.pem` and `privkey.pem`.
+If you do not give `--listen`, and the address of the API is on the loopback interface, the API listens on `0.0.0.0:443`.
+The installer does a check of the result. It sends a request to the daemon over HTTPS from the machine itself, and it trusts only that certificate.
+It also starts a test sandbox in the same way.
+
+When you run the installer again, it keeps the certificate and asks the authority nothing.
+It asks the authority again only for a different `--tls-acme-server`.
+HTTPS stays on when you run the installer again with other settings. Only `--no-tls` or a certificate of your own sets it to off.
+The installer refuses `--tls-domain` together with `--tls-cert` and `--tls-key`.
+
+#### Renewal
+
+The version of certbot in the distribution renews the certificate when 30 days or less remain.
+A renewal writes new files, and then certbot changes the links in `/etc/letsencrypt/live/<name>`.
+The daemon reads the two files again at the first connection after they change. It does not restart.
+Thus the sandboxes, the commands that stream and the terminal sessions continue during a renewal.
+Until the key and the certificate agree, the daemon continues to serve the certificate from before.
+
+The type is `tlsFiles` in [cmd/boxfork/main.go](../cmd/boxfork/main.go).
+A certificate of your own that you renew in its files gets the same treatment.
+
+#### Who can read the key
+
+The daemon runs as root, and it reads the key of certbot where certbot keeps it.
+The installer makes no copy of the key. It changes no permission in `/etc/letsencrypt`.
+certbot makes the directories `live` and `archive` readable by root only (`0700`), and each key file `0600`.
+
+#### When the check of the name fails
+
+Each request that fails at the authority counts against the limits of the authority.
+Thus the installer does a check of the name before it asks.
+For the check, it starts a small server on port 80, and it stops that server before certbot starts.
+
+| Message | Cause | What to do |
+|---|---|---|
+| `<name> has no address: DNS gives no A or AAAA record for it` | The name has no DNS record. | Make an A or AAAA record for the name with the public address of the machine. When `getent hosts <name>` gives that address, run the installer again. |
+| `port 80 of this machine is taken by <program> (process <n>)` | A different server, for example nginx, uses port 80. | Stop that server, or move it to a different port. certbot needs port 80 at each renewal too. |
+| `<name> points to <address>, and the server that answers there on port 80 is not this machine` | The DNS record gives the address of a different machine. | Correct the DNS record. |
+| `certbot got no certificate for <name>` | The authority refused. The message of certbot comes before it, for example `Timeout during connect (likely firewall problem)`. | If the installer also says that nothing answered on port 80, a firewall closes port 80. Open port 80 to the internet in the firewall of the cloud, in the router or in `ufw`. |
+
+If no server answers on port 80 at the address of the name, the installer cannot know the cause.
+Some networks do not let a machine reach its own public address. Thus the installer continues, and the authority decides.
+
+After each of these failures, the machine is as it was before the run, but for the package `certbot`.
+The installer changed nothing of boxfork, and the next run starts again from the beginning.
+
+#### On a machine that the first-boot script installed
 
 The first-boot script keeps the installer that it used at `/etc/boxfork/install.sh`.
-On a machine that the first-boot script installed, use this command to set HTTPS to on:
-`sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork --listen 0.0.0.0:443 --tls-cert ... --tls-key ...`.
-The first-boot script cannot do this, because a new machine does not have a certificate.
+On such a machine, use this command to set HTTPS to on:
+`sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork --tls-domain box.example.com`.
+The first-boot script can also do it at the first start of the machine, with `BOXFORK_TLS_DOMAIN` in the script.
+Then the name must point to the address of the machine before the machine starts.
 
-Then set `BOXFORK_URL=https://box.example.com`.
-The daemon reads the certificate when it starts, so it must restart after a renewal.
-The hook in the command above does the restart, and the sandboxes continue to run during it.
-The first time, before the service exists, the hook does nothing.
+#### A certificate of your own
+
+To use a certificate that you have, give its two files:
+
+```sh
+sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --listen 0.0.0.0:443 \
+  --tls-cert /etc/boxfork/tls/fullchain.pem --tls-key /etc/boxfork/tls/privkey.pem
+```
+
+When you put a renewed certificate and key in place of the two files, the daemon serves them from the next connection.
+
+#### Behind a reverse proxy
+
+If a web server, for example Caddy or nginx, already uses ports 80 and 443 on the machine, do not use `--tls-domain`.
+Let that server get the certificate, and let it send the requests for the name to the daemon at `127.0.0.1:7070`.
+The proxy must pass on the upgrade of a connection, because terminal sessions and port bridges use it.
+Nobody tested boxfork behind a proxy.
 
 **Caution:** Also with HTTPS, open the port only to the addresses that need it.
 One API key gives full control of all sandboxes.
@@ -1000,8 +1083,15 @@ This command removes the service and the binary, and keeps these items:
 - the settings
 - Docker
 - gVisor
+- a certificate that `--tls-domain` got, and its renewal by certbot
 
 A machine that the first-boot script installed stays without boxfork at later boots.
+
+The command gives the name of a certificate of certbot that the service used.
+certbot continues to renew it, and each renewal needs port 80.
+To remove the certificate and stop its renewal, run `sudo certbot delete --cert-name <name>`.
+The timer `certbot.timer` is a part of the package `certbot`, and `sudo apt-get remove certbot` removes the two.
+A later run of the installer with `--no-tls` or a certificate of your own says the same.
 
 ## What it assumes about the machine
 
@@ -1058,6 +1148,22 @@ Each container had the source of Microsoft that a runner of GitHub has. A local 
 - On Ubuntu 24.04 without Docker, the script of Docker installed `docker-ce` from the source of Docker. The installer of `main` stopped after 3 tries of that script.
 
 In the other runs, a stand-in answered for Docker, because a container cannot run the engine. No real runner of GitHub is part of this record.
+
+On 14 December 2026, the installer with `--tls-domain` ran in containers of Ubuntu 24.04, Ubuntu 22.04 and Debian 12 (arm64) with systemd.
+The authority was [Pebble](https://github.com/letsencrypt/pebble), a test ACME service, which gave certificates for 7 days. Docker answered names on a network of containers.
+
+- The installer installed certbot of the distribution, got a certificate through port 80, and turned on `certbot.timer`.
+  A client on a different container ran `boxfork info` over `https://<name>`, with the root certificate of Pebble as its only trust.
+- `systemctl start certbot.service`, the unit that `certbot.timer` starts, renewed the certificate.
+  The client then got a certificate with a different serial number. The daemon kept its process, and a command that streamed across the renewal ended with all its output.
+- The key stayed `0600` for root, in directories for root only.
+- On Ubuntu 24.04, the check stopped the installer in three cases, before a request to the authority.
+  The cases were a name without an address, port 80 in use, and a name of a different server.
+  For a name without a server on port 80, Pebble refused, and the installer said that nothing answered on port 80.
+  After the four failures, the machine had no file of boxfork, and the next run ended with success.
+
+In these runs, a stand-in answered for Docker, and the daemon used `--isolation process`, because a container cannot run the engine.
+These items did not run: Let’s Encrypt itself, its staging service, a renewal that the timer started at its time, and a real machine with a public address.
 
 For the client on a Mac, these items ran on 13 December 2026, on a Mac with an Apple chip and macOS 26.5:
 
