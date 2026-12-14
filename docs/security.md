@@ -511,14 +511,24 @@ The answer is 403 with the code `permission_denied`, and the message names the f
 A read of a file outside the folder works where the user of the sandbox can read the file.
 
 A terminal session can start in another directory, and it finds a program by its name on the `PATH` of the sandbox.
-The launcher enters that directory and finds that program as the user of the sandbox, after Landlock.
-Thus a session gets no access from its directory. A directory that the sandbox cannot enter starts nothing.
+The launcher uses the directory, the name and the `PATH` only after all of its steps.
+These steps are the user, no new privileges, Landlock and the seccomp filter.
+Thus a session gets no access from them.
+
+Landlock does not govern a change of directory, so the launcher also opens the directory to read it, under Landlock.
+A directory that the sandbox cannot read starts nothing, also a folder of another sandbox that its mode opens to each user.
+A file on the `PATH` can have a mode that lets the sandbox run it, where Landlock does not.
+The launcher then tries the next one, as `execvp` does.
+
+The launcher also refuses a spec with a field that it does not know, and then it starts nothing.
+A field of a later build can make the confinement stronger, and a launcher that dropped it confines less.
+The daemon puts its own launcher on the machine before it starts a process, so the two are one build.
 
 Sections 1 and 2 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure this.
 The `workdir` of a sandbox is the directory in which its commands start.
 A copy to `/tmp` is refused with the folder in the message, and a copy into the folder works.
-`TestASessionFindsItsProgramAndStartsInItsDirectory` in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) starts a session in the folder of another sandbox.
-The kernel refuses it, and the program does not start.
+Two tests in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) start a session in the folder of another sandbox, at the mode 0700 and at the mode 0777.
+The program does not start in either case. The tests also show that the look-up runs as the user of the sandbox.
 
 ### `boxfork run` in this mode
 
@@ -532,7 +542,15 @@ These rules keep the run inside the rights that a sandbox of the mode has:
   A link in the project is not copied and not followed, as in each mode.
 - **The copy out writes only below the directory of `--out`.** It is the copy of [What comes back from a sandbox is not trusted](#what-comes-back-from-a-sandbox-is-not-trusted).
   A link of the agent stays in the sandbox, and nothing of the file that it names comes out.
+
+  The copy reads within `work` and follows no link there.
+  So a file that the agent changes to a link after the listing brings nothing either.
   The copy out reads as the user of the sandbox. Thus it reads only files that the agent can read itself.
+- **The cache is shared.** The snapshot of a setup line is the folder after that line: each file that the line wrote in the home of the program.
+  It holds no file of the project. It is not kept apart for each project or each person.
+
+  Each client with the API key can list it and remove it.
+  Such a client can also make a snapshot with the mark of a run, and the next run of that line starts from it.
 - **The command says the limit of the mode.** Its first line says that the sandbox shares the kernel of the container.
   A run on a daemon of another mode does not write that line.
 
@@ -540,6 +558,9 @@ The part of [scripts/proof/run.sh](../scripts/proof/run.sh) for this mode measur
 A setup makes `work` a link to a folder outside the sandbox that each user can write.
 The copy of the project then stops with `permission denied`, and that folder stays empty.
 A project with a link to that folder puts nothing in it. An agent that makes links to `/etc` gets no link and no file of `/etc` back through `--out`.
+
+A program that changes a file of `work` to a link to `/etc/passwd` while `--out` reads gets nothing of that file out in six rounds.
+`TestAReadWithinTheWorkBringsNothingThroughALinkSwappedIn` in [internal/guest/within_linux_test.go](../internal/guest/within_linux_test.go) holds the rule over 3000 rounds.
 
 ### A snapshot and a volume in this mode
 
@@ -558,6 +579,17 @@ The copy keeps the content of each file and each directory, but not each propert
 - A socket, a named pipe and a device file are not in the copy.
 - A symbolic link is copied as a link. The copy does not follow it.
 - Each file of the copy belongs to the user of the sandbox that gets the copy.
+
+The copy reads nothing outside the folder, also where a program of the sandbox changes the folder while the copy runs.
+The daemon stops the processes of the sandbox first.
+It sends the stop again until no process of the sandbox runs, for a maximum of 0.1 seconds.
+A process can still run past the stop, for example one that waits for a disk.
+
+So the copy does not depend on the stop: it opens each name through the descriptor of its directory, with `O_NOFOLLOW`.
+A directory or a file that a program changes to a link is thus a link when the copy opens it.
+The copy copies a link as a link.
+Thus a file of the daemon, for example its API key, cannot get into a snapshot, a fork, a reset or a wake.
+`TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt` holds this over 3000 copies.
 
 A writable volume is not in a snapshot.
 A volume is a folder of the machine that outlives the sandbox, and other sandboxes mount the same folder.
@@ -1219,6 +1251,16 @@ These things cannot happen:
   Each message of `boxfork run` and `boxfork cp` does this, and the first request of a copy does it too.
   Each other command of the CLI shows what moves the cursor, through `fatal` in
   [cmd/boxfork/main.go](../cmd/boxfork/main.go), which keeps a line break.
+- **A name with a control character on the disk.**
+  `ls` and a shell of the person print a name of the disk as it is, and the terminal reads the bytes in it.
+  So a file or a directory whose name holds a control character of C0, `DEL` or C1 does not come out.
+  The summary counts it and shows it escaped, and `--rm` keeps the sandbox.
+  `unprintable` in [cmd/boxfork/copyout.go](../cmd/boxfork/copyout.go) is the rule.
+- **A file that a link names, through a swap after the listing.**
+  The listing and each read are requests apart.
+  A program in the sandbox can change a file or a directory to a link between them.
+  Each listing and each read of the copy names the directory of the work as `within`.
+  The helper then opens each name below it through the descriptor of its directory, with `O_NOFOLLOW`, and refuses a link.
 - **A git repository of the sandbox.**
   git runs the programs that the config and the hooks of a repository name.
   Without `--with-git`, the copy writes no entry whose name is `.git` or `HEAD`, at any depth.
@@ -1295,10 +1337,13 @@ These things can still happen. Only the person can stop them:
   `git status` there reads your own config and your own hooks.
   It shows the files that came back as changes.
   The copy writes files into that repository, and it writes no `.git` and no `HEAD`.
-- **A name that holds the bytes of a terminal is on the disk.**
-  The copy keeps the name of a regular file as the sandbox gave it.
-  The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.
-  Use `ls -b`, or `cat -v`, for a directory that came out of a sandbox.
+- **A name with a mark of direction of Unicode is on the disk.**
+  The copy leaves out each name with a control character, and a mark of direction is not a control character.
+  Such a mark changes the order in which a terminal shows the letters of a name, so a name can look like another name.
+  Use `ls -b` for a directory that came out of a sandbox.
+- **A helper of an earlier build follows a link.** The rule of the links needs the helper of this build in the sandbox.
+  A sandbox that an earlier build made keeps its helper until it is made again.
+  That helper follows a link that a program swapped in.
 - **A full disk.** The bound is 1 GiB for one copy. Ten copies write ten times as much.
 - **A name that differs from another name only in case.**
   On a file system that ignores case, `A` and `a` of the sandbox are one name.

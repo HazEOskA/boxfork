@@ -157,6 +157,19 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
+  Before, a program in the sandbox changed a file to a link after the listing.
+  The copy then got the file that the link named.
+  The routes `GET /v1/sandboxes/{id}/files` and `GET /v1/sandboxes/{id}/files/list` take the new parameter `within` for that rule.
+  A sandbox that an earlier build made keeps its helper, which follows such a link.
+- `boxfork run --out` and `boxfork cp` of a directory leave a file or a directory whose name holds a control character in the sandbox.
+  Before, `ls` printed such a name on your terminal as it was, and the name set the title and the colors of the terminal.
+- In the process isolation mode, a snapshot, a fork, a reset and a wake copy the folder of a sandbox without a link.
+  Before, a process that ran past the stop changed a directory to a link in the middle of the copy.
+  The copy then followed the link as root.
+- In the process isolation mode, the launcher refuses a spec with a field that it does not know, and starts nothing.
+  It starts a session only in a directory that the sandbox can read.
+  It tries the next program on the `PATH` where Landlock refuses one.
 - A signal sometimes made `boxfork shell` print `boxfork: context canceled`, when it came before the answer of the daemon.
   `boxfork exec` and `boxfork run` printed the same after a signal.
   Now each client command prints `boxfork <command> was asked to stop`, and what happens to its work where it knows it, with status 1.

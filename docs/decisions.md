@@ -1867,6 +1867,17 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - The launcher `guest confine` gets the field `cwd` in its spec.
   After the user and Landlock, it enters that directory. Then it finds a program without a `/` on the `PATH` of the environment of the spec, as that user.
   The engine now refuses only a `cwd` that is not an absolute path, and a process with no program. The helper is version 8.
+- The launcher uses the `cwd`, the name and the `PATH` only after all of its steps.
+  These are the user, no new privileges, Landlock and the seccomp filter.
+  It opens the `cwd` to read it, under Landlock, and starts nothing where that open fails.
+  It tries each program of that name on the `PATH` in turn, as `execvp` does.
+  It refuses a spec with a field that it does not know.
+- The command takes an answer of `command -v` only where the answer is an absolute path.
+- Each copy of a folder of this mode follows no link: a snapshot, a fork, a reset, a wake and a copy that `Tag` makes.
+  The copy opens each name through the descriptor of its directory, with `O_NOFOLLOW`. The stop before a snapshot repeats until no process runs.
+- The copy out of a sandbox, for `--out` and for `boxfork cp` of a directory, gives the directory of the work as `within`.
+  It gives it to each listing and each read.
+  The helper then follows no link at that directory or below it. In each mode, the copy leaves a file or a directory whose name holds a control character in the sandbox.
 - Each flag of a run works the same, or the daemon refuses it and says why: `--image` other than `process:local`, `--cpus` and `--memory-mb`.
   [reference/cli.md](reference/cli.md#a-run-in-the-process-isolation-mode) gives the table.
 
@@ -1882,6 +1893,17 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
   The check says what to install before a large project is copied for nothing.
 - **The check in the sandbox.** The session finds the program there, with the `PATH` of the sandbox and its rules, and not on the machine of the person.
 - **The line one time, and first.** The person reads it before the agent can do anything. A daemon with gVisor needs no such line.
+- **The order of the launcher.** A value that a client chose reaches the program only after the sandbox has all of its limits.
+  The look-up then reaches no file that the sandbox cannot reach. Landlock does not govern a change of directory, so the open of the directory is the check.
+- **A strict spec.** A later field can make the confinement stronger, as `cwd` did. A launcher that dropped such a field without a word confines less than the daemon asked.
+- **A copy that does not depend on the stop.** A process can run past one pass of `SIGSTOP`, for example a child that a process starts in that moment.
+  A copy by path then follows a link that such a process put in.
+  So the API key of the daemon can get into a snapshot.
+  A copy by descriptor holds whatever the processes do. The repeated stop only makes the copy a copy of one moment.
+- **`within`, and not a read that never follows a link.** A client that reads `/etc/os-release` of an image gets the file that the link names, and many images have such links.
+  So only the copy out asks for the rule, with a new parameter that an earlier daemon ignores.
+- **A name with a control character stays.** `ls` and a shell print a name of the disk as it is.
+  A name that sets the title of a terminal is thus a way from the sandbox to the terminal of the person.
 
 **Cost.**
 
@@ -1896,6 +1918,14 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
   The person names such a program by a path or through a shell.
 - The snapshot of a setup holds each file that the setup wrote in the home, as on a daemon with images.
 - A daemon of this mode refuses `--cpus` and `--memory-mb`, so a run cannot ask for either.
+- A daemon and a launcher of two builds can disagree about the spec.
+  Where the spec of the daemon has a field that the launcher does not know, the launcher starts nothing.
+  They are one build in practice: the daemon puts its own launcher on the machine at its start, before the first process of any sandbox.
+  Only a launcher that another hand put there meets the refusal.
+- `within` needs the helper and the daemon of this build. A sandbox that an earlier build made keeps its helper, which follows each link.
+- The cache of a setup line is shared. Each client with the API key can list it and remove it.
+  Such a client can also make a snapshot with its mark, and the next run starts from that snapshot.
+- A file whose name holds a control character does not come out, also where the person wants it. `boxfork shell` and `boxfork exec` can rename it.
 
 **Other choices.**
 

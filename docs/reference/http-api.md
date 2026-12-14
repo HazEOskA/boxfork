@@ -1135,6 +1135,7 @@ This route downloads one file.
 | Query parameter | Default | Meaning |
 |---|---|---|
 | `path` | necessary | The path of the file. |
+| `within` | none | A directory above `path`. The helper then follows no symbolic link at that directory or below it. |
 
 Status: 200. The body is the bytes of the file.
 
@@ -1147,6 +1148,12 @@ Status: 200. The body is the bytes of the file.
 - If the body is shorter than `Content-Length`, the download is not complete.
 - The path must be a regular file. A directory gives `is_directory`. A different type gives `invalid_argument`.
 - A file that reports a size of 0, for example in `/proc`, can have a maximum of 16 MiB of content.
+- Without `within`, the route follows a symbolic link, also the last part of the path.
+- With `within`, a symbolic link at that directory or below it gives an error, also a link that points into that directory.
+  The copy of `boxfork run --out` and of `boxfork cp` of a directory gives `within`.
+  Thus a file that a program in the sandbox changes to a link after the listing brings nothing from outside the directory.
+  A helper of an earlier build does not know `within` and follows the link.
+  `openWithin` in [../../internal/guest/within_linux.go](../../internal/guest/within_linux.go) is the source.
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" -o hello.py \
@@ -1228,6 +1235,7 @@ This route lists the entries of one directory. It does not list the directories 
 | Query parameter | Default | Meaning |
 |---|---|---|
 | `path` | necessary | The path of the directory. |
+| `within` | none | A directory at `path` or above it, with the rule of [`GET /v1/sandboxes/{id}/files`](#get-v1sandboxesidfiles). The size, the type and the mode of each entry then come from that entry itself, and not from a file that a link names. |
 
 Status: 200. The body has one field, `entries`, an array of entries. An empty directory gives an empty array.
 If the answer of the helper is larger than 32 MiB, the status is 422 with `too_large`.

@@ -493,6 +493,16 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
 - The command makes directories and regular files only.
   A symlink, a device, a named pipe and a socket stay in the sandbox.
   The summary counts them and names the first few.
+- **A name with a control character does not come out.** `ls` and a shell on your machine show a name as it is.
+  Such a name can set the title and the colors of your terminal, or write a line of its own.
+  So a file or a directory whose name holds a control character stays in the sandbox, a directory with all that it holds.
+  The summary counts each one and shows the first few with the control characters escaped.
+  `--rm` then keeps the sandbox, because that work is in the sandbox only.
+- **The copy follows no link of the sandbox.** Each listing and each read of the copy stays within the directory that the copy started at.
+  A file that a program in the sandbox changes to a link after the listing thus brings nothing from outside that directory.
+  The copy stops and names the file.
+  A daemon or a helper of an earlier build follows such a link.
+  A sandbox that an earlier build made keeps its helper, so make the sandbox again to get this rule.
 - A file is `0644`, or `0755` where the sandbox says that the file is a program. A directory is `0755`.
   No set-uid bit, no set-gid bit and no sticky bit come out.
 - The bounds are bounds of the whole tree: 1 GiB, 10000 entries, and 64 directories of depth.
@@ -590,6 +600,13 @@ A run in this mode has these differences, and [cmd/boxfork/run.go](../../cmd/box
   The next run of the same setup line starts from that snapshot, as on a daemon with images.
 - Each sandbox has a folder of its own. A path of the folder that a setup wrote into a file is not the path of the next folder.
   So a setup line must not write the path of its folder into a file that a later run uses.
+- **The cache is the folder after the setup line, and each holder of the key shares it.** It holds each file that the setup line wrote in the folder, which is the home of the program.
+  It holds no file of the project, because the command takes it before the copy.
+
+  The cache is not kept apart for each project or each person. Each run of the same setup line on the daemon starts from it.
+  Each client with the API key can list it and remove it.
+  Such a client can also make a snapshot with the mark of a run. The next run of that setup line then starts from that snapshot.
+  So give the API key only to a person who can run code in your sandboxes already.
 
 Each flag of a run in this mode:
 
@@ -1002,7 +1019,8 @@ A directory out of a sandbox:
 
 - The command copies what is in the directory of the sandbox into the directory that you gave.
 - That directory must not exist, or it must hold nothing.
-- The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox): the types, the modes, the bounds and the git repositories.
+- The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox).
+  They give the types, the modes, the bounds, the git repositories, the names with a control character and the links.
 - The rule of a git repository holds for the directory that you named as well.
   `boxfork cp <id>:/work/.git ./out` without `--with-git` thus writes nothing, and it says so.
   A program in the sandbox gives a directory its shape, also the shape of the directory that you ask for.
