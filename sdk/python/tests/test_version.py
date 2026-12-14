@@ -1,6 +1,8 @@
-"""One release has one version: the Python package, ``boxfork.__version__``
-and the images that the Helm chart runs by default all carry it."""
+"""One release has one version: the Python package, ``boxfork.__version__``,
+the images that the Helm chart runs by default and the OpenAPI file of the
+HTTP API all carry it."""
 
+import json
 import os
 import re
 import unittest
@@ -24,6 +26,9 @@ class OneVersion(unittest.TestCase):
         self.assertRegex(package, r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
         self.assertEqual(module, package, "boxfork.__version__; run scripts/set_version.sh")
         self.assertEqual(chart, package, "operator/chart/Chart.yaml appVersion; run scripts/set_version.sh")
+        with open(os.path.join(SDK, "..", "..", "docs", "reference", "openapi.json"), encoding="utf-8") as f:
+            api = json.load(f)["info"]["version"]
+        self.assertEqual(api, package, "docs/reference/openapi.json info.version; run scripts/set_version.sh")
 
 
 if __name__ == "__main__":
