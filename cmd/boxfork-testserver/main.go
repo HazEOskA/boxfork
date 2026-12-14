@@ -36,6 +36,7 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	allowTrusted := flag.Bool("allow-trusted", false, "permit trusted sandboxes, as the daemon's flag of that name does")
 	like041 := flag.Bool("like-0.4.1", false, "answer as a daemon of 0.4.1 does: the tools take no metadata, and no route takes isolation")
+	beat := flag.Duration("stream-beat", 0, "the longest time that the stream of a command goes without a line (default: the daemon's)")
 	joinFlags := join.AddFlags(flag.CommandLine)
 	flag.Parse()
 	joinConf, err := joinFlags.Config("test")
@@ -51,6 +52,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	d.Server.StreamBeat = *beat
 	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
 	if err != nil {
 		fail(err)
