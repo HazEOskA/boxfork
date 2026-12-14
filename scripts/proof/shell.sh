@@ -705,9 +705,21 @@ if [ -n "$SOCKETS" ] || command -v ss >/dev/null 2>&1; then
 	# Every connection of the daemon that is open now, and the session is
 	# one of them: a check that reads the first socket with a timer cannot
 	# fail for the session alone.
-	sh -c "$SOCKETS" 2>/dev/null | tail -n +2 >"$T/socks"
-	open=$(wc -l <"$T/socks" | tr -d ' ')
-	withka=$(grep -c keepalive "$T/socks")
+	# ss shows one timer for a socket. While bytes of a connection wait for
+	# their acknowledgement it shows the timer of the retransmission, and
+	# the keep-alive timer only when the connection is at rest. So look a
+	# number of times: a connection with keep-alive on shows it in one of
+	# them, and one without it shows it in none.
+	tries=0
+	while :; do
+		sh -c "$SOCKETS" 2>/dev/null | tail -n +2 >"$T/socks"
+		open=$(wc -l <"$T/socks" | tr -d ' ')
+		withka=$(grep -c keepalive "$T/socks")
+		tries=$((tries + 1))
+		{ [ "$open" != 0 ] && [ "$open" = "$withka" ]; } && break
+		[ "$tries" -lt 25 ] || break
+		sleep 0.2
+	done
 	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
 	if [ "$open" = 0 ]; then
 		bad "the keep-alive could not be measured: $SOCKETS shows no connection of the daemon, though the session is open"
