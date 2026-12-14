@@ -20,6 +20,7 @@ import (
 	"boxfork/internal/client"
 	"boxfork/internal/mcp"
 	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // exitError ends the program with a status of its own and no message: the
@@ -1079,14 +1080,21 @@ func runMCP(args []string) error {
 			keep = &opt.keep
 		}
 	})
-	c, err := client.New(*addr, *key)
-	if err != nil {
-		return err
-	}
 	// Standard output carries the protocol and nothing else.
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var backend mcp.Backend
+	if c, err := client.New(*addr, *key); err == nil {
+		backend = c
+	} else {
+		// An agent shows nothing of what a server writes before it speaks
+		// the protocol: its person reads only that the server closed. So
+		// the session starts, and each tool call says what to set.
+		err = fmt.Errorf("boxfork mcp cannot call a daemon: %w. Make that change in the environment that starts the agent, then start the agent again", err)
+		log.Error(err.Error())
+		backend = unready{err}
+	}
 	session := &mcp.Session{
-		Backend: c, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, MaxGPUs: *maxGPUs,
+		Backend: backend, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, MaxGPUs: *maxGPUs,
 		Keep: keep, Name: *name, AllSandboxes: *all, Log: log,
 	}
 	srv := &mcp.Server{Session: session, Version: version, Log: log}
@@ -1108,3 +1116,23 @@ func runMCP(args []string) error {
 	}
 	return serveErr
 }
+
+// unready is the daemon of a session that cannot call one, such as with no
+// API key: every call fails with the reason.
+type unready struct{ err error }
+
+func (u unready) CallTool(context.Context, string, json.RawMessage) (tools.Result, error) {
+	return tools.Result{}, u.err
+}
+func (u unready) Get(context.Context, string) (sandbox.Sandbox, error) {
+	return sandbox.Sandbox{}, u.err
+}
+func (u unready) List(context.Context) ([]sandbox.Sandbox, error) { return nil, u.err }
+func (u unready) GetSnapshot(context.Context, string) (sandbox.Snapshot, error) {
+	return sandbox.Snapshot{}, u.err
+}
+func (u unready) Kill(context.Context, string) error { return u.err }
+func (u unready) SetTimeout(context.Context, string, time.Duration) (sandbox.Sandbox, error) {
+	return sandbox.Sandbox{}, u.err
+}
+func (u unready) Tools(context.Context) ([]tools.Tool, error) { return nil, u.err }

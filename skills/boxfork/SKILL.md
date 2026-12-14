@@ -26,6 +26,7 @@ A sandbox has its own files. It does not change the files of the person. Copy ea
 Do these checks in this sequence, and stop at the first one that applies:
 
 1. If your tools include `sandbox_exec` and `sandbox_create`, the MCP server `boxfork mcp` is connected. Use the tools.
+   If a tool call says `boxfork mcp cannot call a daemon`, the text names the variable to set. Tell the person, and do not search for a key.
 2. If you have a shell, run `boxfork info`. It shows the address of the daemon, the isolation and the GPUs.
 3. If `boxfork info` says `could not be reached`, no daemon answers at that address. Tell the person. Do not install or start a daemon yourself.
 4. If it says `no API key`, the person must give the key in `BOXFORK_API_KEY`. Ask the person to set it. Do not read the key file yourself.
@@ -34,6 +35,10 @@ Do these checks in this sequence, and stop at the first one that applies:
    Give the person this command, and run it only after a yes: `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh`.
    It puts the program in `~/.local/bin/boxfork`, and it installs no daemon.
 6. If you have no shell and no boxfork tools, stop. Tell the person that boxfork needs a machine that they control. Give the link <https://boxfork.dev/self-hosting/>.
+
+In Claude Code, the plugin `boxfork` gives the MCP server and this skill together.
+If the client works and your tools do not include `sandbox_exec`, give the person this command. Run it only after a yes:
+`claude plugin install boxfork --marketplace mvplab-ai/boxfork`. The person must then start Claude Code again.
 
 ## Ask the person first
 

@@ -32,6 +32,11 @@ On a Mac, `pip install boxfork` gives the Python SDK. From release 0.4.2, this c
 `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh`. It installs software, so ask the person first and wait for a yes.
 An app that does not read the `PATH` of the shell needs the full path of the program in its MCP configuration, for example `/Users/<name>/.local/bin/boxfork`.
 
+In Claude Code, the plugin `boxfork` gives the MCP server and the skill. The person installs it with this command, and then starts Claude Code again:
+`claude plugin install boxfork --marketplace mvplab-ai/boxfork`. The plugin needs the client on the `PATH`, and `BOXFORK_URL` and `BOXFORK_API_KEY` in the environment of Claude Code.
+The plugin installs nothing and holds no key. It changes the settings of Claude Code, so ask the person first and wait for a yes. See <https://boxfork.dev/reference/mcp-and-tools/#the-plugin-for-claude-code>.
+If a tool call says `boxfork mcp cannot call a daemon`, the text names the variable to set. Tell the person, and do not search for a key.
+
 ## The loop
 
 With the CLI:

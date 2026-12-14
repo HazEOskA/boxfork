@@ -19,13 +19,17 @@ import ToolLoop from '../../../components/ToolLoop.astro';
 <Tabs>
 <TabItem label="MCP">
 
-Add the MCP server to the agent app. In Claude Code, use this command:
+Add the MCP server to the agent app. In Claude Code, install the plugin `boxfork`. It gives the MCP server and the skill that tells the agent how to use the sandboxes:
 
 ```sh
-claude mcp add boxfork -- boxfork mcp
+claude plugin install boxfork --marketplace mvplab-ai/boxfork
 ```
 
-Other MCP clients use the same command, `boxfork mcp`.
+The plugin needs the client `boxfork` on the `PATH`, and `BOXFORK_URL` and `BOXFORK_API_KEY` in the environment of Claude Code.
+It installs nothing, uses no `sudo` and holds no key. Each window of Claude Code gets a session of its own.
+[The plugin for Claude Code](/reference/mcp-and-tools/#the-plugin-for-claude-code) gives the steps and what to do when the tools do not work.
+
+Other MCP clients start the same command, `boxfork mcp`. Give the agent the skill at [/skill.md](/skill.md) too.
 The agent gets a sandbox of its own on its first call, so it needs no setup.
 When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
 

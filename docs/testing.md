@@ -649,7 +649,7 @@ Each attack is a check that passes when the attack fails, and a control shows th
 On 13 December 2026, 122 checks passed, none failed and none was skipped, on arm64, in a nested container with Docker 29.10.2 and gVisor `release-20261207.4`.
 
 On 14 December 2026, with the checks of `127.0.0.11`, 127 checks passed and none failed, with Docker 29.10.2 and gVisor `release-20261130.0`.
-With the build of `main` before [decision 41](decisions.md#41-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon), the three checks of an ID failed.
+With the build of `main` before [decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon), the three checks of an ID failed.
 That machine has no metadata service of a cloud, so the script put its stand-in at `169.254.169.254`.
 A break-it run with a daemon that kept the capabilities and did not refuse the level failed 10 checks.
 In a break-it run without the rule of the daemon for the metadata address, a trusted sandbox connected to the stand-in.
@@ -658,7 +658,7 @@ The check of section 4 fails on that.
 ### What `upgrade.sh` proves
 
 The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgrade back does.
-0.4.1 names the container of a sandbox `boxfork-<sandbox ID>`, and this build gives it a random name ([decision 41](decisions.md#41-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)).
+0.4.1 names the container of a sandbox `boxfork-<sandbox ID>`, and this build gives it a random name ([decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)).
 
 | Section | What it proves |
 |---|---|
@@ -670,7 +670,7 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 
 On 14 December 2026, from a daemon of the tag `v0.4.1` to this build, 43 checks passed and none failed.
 It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20261130.0`.
-With the build of `main` before decision 41 as the new build, 8 checks failed. They are the checks of the names, of the mark and of section 4.
+With the build of `main` before decision 43 as the new build, 8 checks failed. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
 
 ### When you write a proof script
@@ -703,7 +703,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 | `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
 | `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
 | `make test-python on Python 3.12` | The tests of the Python SDK again, on 3.12. The `ssl` module of 3.10, 3.11 and 3.12 gives the end of a TLS stream where the others give the reset of the connection, and a port bridge tells those two ends apart. |
-| `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
+| `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. `make docs-check` also runs [scripts/plugin_check.py](../scripts/plugin_check.py), which fails when the plugin for Claude Code does not load the skill of the repository. |
 
 The build of the site in CI does not start a browser.
 It sets `BOXFORK_MERMAID_CACHE_ONLY`, and it uses the SVG files in [site/src/mermaid](../site/src/mermaid).
