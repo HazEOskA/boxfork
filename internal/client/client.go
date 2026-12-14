@@ -14,11 +14,13 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"boxfork/internal/api"
@@ -54,6 +56,18 @@ func (c *Client) unreachable(err error) error {
 	err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
 	if c.guessed {
 		err = fmt.Errorf("%w This is the default address, as neither --url nor BOXFORK_URL gives one: for a daemon on another machine, set BOXFORK_URL to its address", err)
+	}
+	return err
+}
+
+// lost says that a request went out and its connection ended before the
+// answer came. This client sets no time limit of its own, so the daemon or
+// something between the two ended it.
+func (c *Client) lost(method string, err error) error {
+	err = fmt.Errorf("the connection to the boxfork daemon at %s was lost before the answer came (%w). This client sets no time limit: "+
+		"the daemon, or something between the two such as a proxy that ends a connection with no traffic, ended it", c.URL, unwrapURL(err))
+	if method != http.MethodGet && method != http.MethodHead {
+		err = fmt.Errorf("%w. The daemon can have done the request; it was not sent again", err)
 	}
 	return err
 }
@@ -254,7 +268,15 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	// Whether the request went out, to tell a daemon that could not be
+	// reached from a connection that ended while the daemon had the request.
+	var wrote atomic.Bool
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(w httptrace.WroteRequestInfo) {
+		if w.Err == nil {
+			wrote.Store(true)
+		}
+	}})
+	req, err := http.NewRequestWithContext(traced, method, u, body)
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +288,9 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if wrote.Load() {
+			return nil, c.lost(method, err)
 		}
 		return nil, c.unreachable(err)
 	}
@@ -294,8 +319,18 @@ func answerErr(res *http.Response) *Error {
 	}
 	if json.Unmarshal(raw, &e) != nil || e.Error.Message == "" {
 		e.Error.Code, e.Error.Message = "http_error", fmt.Sprintf("the daemon answered %s", res.Status)
+		if gateway(res.StatusCode) {
+			e.Error.Message = fmt.Sprintf("the answer %s did not come from the boxfork daemon, which gives each error with a code: "+
+				"something between this client and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took", res.Status)
+		}
 	}
 	return &Error{Status: res.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+}
+
+// gateway reports whether a status is the one of a proxy that could not get
+// the answer of the server behind it.
+func gateway(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
 }
 
 func unwrapURL(err error) error {
@@ -491,7 +526,8 @@ func (c *Client) ExecStream(ctx context.Context, id string, opts ExecOptions, on
 			if ctx.Err() != nil {
 				return Event{}, ctx.Err()
 			}
-			return Event{}, ErrCutShort
+			return Event{}, fmt.Errorf("%w (%v). This client sets no time limit: the daemon, or something between the two such as a proxy "+
+				"that ends a connection with no traffic, ended it. The daemon stops a command whose connection ends", ErrCutShort, unwrapURL(err))
 		}
 	}
 }
