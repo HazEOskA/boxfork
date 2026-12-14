@@ -215,14 +215,35 @@ func (f *Fake) Containers() []Container {
 	return out
 }
 
-// Rename gives a container another name and other labels, as an earlier
+// Restyle gives a container another name and other labels, as an earlier
 // build or a person can have made it.
-func (f *Fake) Rename(id, name string, labels map[string]string) {
+func (f *Fake) Restyle(id, name string, labels map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if c, ok := f.containers[id]; ok {
 		c.Spec.Name, c.Spec.Labels = name, maps.Clone(labels)
 	}
+}
+
+var _ engine.Renamer = (*Fake)(nil)
+
+func (f *Fake) Rename(_ context.Context, id, name string) error {
+	if err := f.fail("Rename"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	for _, other := range f.containers {
+		if other != c && other.Spec.Name == name {
+			return fmt.Errorf("rename: the name %q is taken by container %s: %w", name, other.ID, engine.ErrExists)
+		}
+	}
+	c.Spec.Name = name
+	return nil
 }
 
 // Stop makes a container look like it died on its own.

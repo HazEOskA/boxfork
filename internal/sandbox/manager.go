@@ -837,6 +837,10 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		if snap, ok := m.snaps[rec.Disk]; ok {
 			snap.refs++
 		}
+		// 0.4.1 and earlier named a container after its sandbox.
+		if r, ok := cfg.Engine.(engine.Renamer); ok && strings.Contains(c.Name, rec.ID) {
+			m.rename(ctx, r, rec.ContainerID)
+		}
 	}
 	for id, c := range live {
 		if c.Labels[LabelDaemon] != m.daemon {
@@ -1435,6 +1439,23 @@ func containerName() string { return containerPrefix + randID("") }
 // nameTries is how many names boot tries before it gives up on the engine's
 // answer that the name is taken.
 const nameTries = 3
+
+// rename gives the container of a sandbox that an earlier build named after
+// the sandbox a name that holds nothing of it, as each new container has. A
+// container the engine does not rename keeps its name and works on.
+func (m *Manager) rename(ctx context.Context, r engine.Renamer, containerID string) {
+	var err error
+	for tries := 0; tries < nameTries; tries++ {
+		if err = r.Rename(ctx, containerID, containerName()); !errors.Is(err, engine.ErrExists) {
+			break
+		}
+	}
+	if err != nil {
+		m.cfg.Log.Warn("could not give a container of an earlier build a name without the ID of its sandbox; the engine's name server gives that ID to the other containers of its network until the sandbox is reset or killed", "container", containerID, "error", err)
+		return
+	}
+	m.cfg.Log.Info("gave a container of an earlier build a name without the ID of its sandbox", "container", containerID)
+}
 
 // boot gives a sandbox its GPUs and makes, starts and checks its container.
 // Of rec it reads only what never changes while the caller holds rec.opMu,

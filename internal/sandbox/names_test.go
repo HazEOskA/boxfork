@@ -273,7 +273,7 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 	for _, c := range e.eng.Containers() {
 		labels := maps.Clone(c.Spec.Labels)
 		delete(labels, LabelDaemon)
-		e.eng.Rename(c.ID, "boxfork-"+labels[LabelID], labels)
+		e.eng.Restyle(c.ID, "boxfork-"+labels[LabelID], labels)
 	}
 	b, err := os.ReadFile(e.cfg.StatePath)
 	if err != nil {
@@ -298,6 +298,12 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 	}
 	if after := containerIDs(e); !slices.Equal(after, before) {
 		t.Fatalf("containers after the start: %v, before: %v", after, before)
+	}
+	// The same containers, under names that the name server can give away.
+	for _, c := range e.eng.Containers() {
+		if !strings.HasPrefix(c.Spec.Name, "boxfork-") || strings.Contains(c.Spec.Name, "sbx_") {
+			t.Errorf("after the start, the container of %s has the name %q", c.Spec.Labels[LabelID], c.Spec.Name)
+		}
 	}
 	for _, id := range []string{withVolume.ID, onGPU.ID, idle.ID} {
 		if _, err := m2.Get(id); err != nil {
@@ -349,5 +355,26 @@ func TestAnUpgradeKeepsTheContainersOfAnEarlierBuild(t *testing.T) {
 				t.Errorf("sandbox %s is still in the container %s", id, c.Spec.Name)
 			}
 		}
+	}
+}
+
+// A container of an earlier build that the engine does not rename keeps its
+// name, and its sandbox works on.
+func TestAContainerThatIsNotRenamedWorksOn(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Hour)})
+	c := containersOf(e, sb.ID)[0]
+	e.eng.Restyle(c.ID, "boxfork-"+sb.ID, c.Spec.Labels)
+	e.eng.SetFail("Rename", errors.New("the engine refuses"))
+	m2, err := New(ctx, e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := say(t, m2, sb.ID, "echo on"); out != "on" {
+		t.Fatalf("the sandbox said %q", out)
+	}
+	if cs := containersOf(e, sb.ID); len(cs) != 1 || cs[0].ID != c.ID || cs[0].Spec.Name != "boxfork-"+sb.ID {
+		t.Fatalf("the containers of the sandbox: %+v", cs)
 	}
 }

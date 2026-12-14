@@ -311,6 +311,16 @@ type Killer interface {
 	Kill(ctx context.Context, id string) error
 }
 
+// Renamer is an engine whose name server gives the name of a container to the
+// other containers of its network, and that can give a container that runs a
+// new name. At its start the daemon renames each container that an earlier
+// build named after its sandbox.
+type Renamer interface {
+	// Rename gives the container a new name. A name that another container
+	// has is ErrExists.
+	Rename(ctx context.Context, id, name string) error
+}
+
 // ErrExists reports a volume or a container whose name is taken.
 var ErrExists = errors.New("already exists")
 
