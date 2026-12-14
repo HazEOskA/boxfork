@@ -292,6 +292,14 @@ func TestARefusalKeepsTheDaemonsCode(t *testing.T) {
 	if err != nil || !res.IsError || res.Code != "unreachable" || !strings.HasPrefix(res.Text, "the boxfork daemon at") {
 		t.Fatalf("no daemon: %+v, %v", res, err)
 	}
+	// The 504 of a proxy on the way is not given to the agent as a refusal
+	// of the daemon.
+	gateway := "the answer 504 Gateway Time-out did not come from the boxfork daemon"
+	s = &mcp.Session{Backend: backend{err: &client.Error{Status: 504, Code: "http_error", Message: gateway}}}
+	res, err = s.Call(ctx, "sandbox_list", nil)
+	if err != nil || !res.IsError || res.Code != "http_error" || res.Text != gateway {
+		t.Fatalf("the 504 of a proxy: %+v, %v", res, err)
+	}
 }
 
 // A sandbox the session looks after is removed once it has gone unused for

@@ -157,6 +157,11 @@ func plural(n int, what string) string {
 func refused(err error) tools.Result {
 	var coded interface{ ErrorCode() string }
 	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		if coded.ErrorCode() == "http_error" {
+			// An answer without an error of the daemon, such as the 504 of
+			// a proxy: its message says what gave it.
+			return tools.Result{Text: err.Error(), IsError: true, Code: coded.ErrorCode()}
+		}
 		return tools.Result{Text: "The boxfork daemon refused the call: " + err.Error(), IsError: true, Code: coded.ErrorCode()}
 	}
 	return tools.Result{Text: err.Error(), IsError: true, Code: "unreachable"}
