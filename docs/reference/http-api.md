@@ -239,6 +239,7 @@ This route describes the daemon. Status: 200.
 | `name_servers` | array of strings | The name servers that a new sandbox gets where the engine names none that the sandbox can reach. The field is absent where each sandbox keeps the name servers of the engine. |
 | `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, `the container the daemon runs in`, or `none`. The isolation `process` gives `the container the daemon runs in`. A daemon of a build before this field does not give it. |
 | `allow_trusted` | boolean | `true` if a request can ask for a trusted sandbox, because the administrator started the daemon with `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). A daemon of a build before this field does not give it, and it has no trusted level. A control service gives `true` only if each cluster that answered gives `true`. |
+| `certificate_not_after` | string | The end of the certificate that the daemon serves the API with, in RFC 3339, for example `2027-03-14T10:02:09Z`. Only a daemon that serves HTTPS gives it. The daemon reads it again after a renewal. `boxfork info` shows it, and marks a certificate that ends within 14 days. |
 
 The object `kernel` has these fields:
 
