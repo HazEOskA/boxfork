@@ -216,6 +216,12 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		api.WriteError(w, http.StatusServiceUnavailable, "cluster_busy", busy.msg)
 	case errors.As(err, &pe):
 		api.WriteError(w, http.StatusConflict, pe.Code, pe.Msg)
+	case errors.As(err, &gone) && gone.Kept:
+		// The cluster is connected, with too few tunnels for a session.
+		w.Header().Set("Retry-After", retryAfter)
+		api.WriteError(w, http.StatusServiceUnavailable, "cluster_busy", fmt.Sprintf("%s in %s. "+
+			"The daemon or the API service of that cluster opens a new connection for each one that a call takes: "+
+			"if this lasts, look at what limits its connections to the control service", gone.Error(), answerWait))
 	case errors.As(err, &gone):
 		api.WriteError(w, http.StatusServiceUnavailable, "cluster_unavailable", gone.Error()+"; make the call again when it is back")
 	case errors.As(err, &big):

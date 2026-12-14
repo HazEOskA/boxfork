@@ -202,11 +202,18 @@ type UnavailableError struct {
 	Cluster string
 	// Lost is true when the cluster had no tunnel open at all.
 	Lost bool
+	// Kept is true for a session that found only the idle tunnels that a
+	// session leaves for the ordinary requests (sessionReserve).
+	Kept bool
 }
 
 func (e *UnavailableError) Error() string {
-	if e.Lost {
+	switch {
+	case e.Lost:
 		return fmt.Sprintf("the cluster %s is not connected to the control service", e.Cluster)
+	case e.Kept:
+		return fmt.Sprintf("the cluster %s has one free connection to the control service, and it is kept for the ordinary calls; "+
+			"a port bridge or a terminal session needs a second one, and none came", e.Cluster)
 	}
 	return fmt.Sprintf("the cluster %s has no free connection to the control service", e.Cluster)
 }
@@ -225,8 +232,10 @@ const sessionReserve = 1
 //
 // A session (session is true) leaves sessionReserve tunnels idle. So an
 // ordinary request waits only where no tunnel is idle at all, and then the
-// next tunnel that arrives is its own: no session takes the last one.
-func (h *Hub) take(ctx context.Context, name string, wait time.Duration, session bool) (*usedConn, error) {
+// next tunnel that arrives is its own: no session takes the last one. A
+// session that finds only those tunnels idle, for kept in a row, gives up:
+// a cluster that holds one tunnel at a time never opens a second one.
+func (h *Hub) take(ctx context.Context, name string, wait, kept time.Duration, session bool) (*usedConn, error) {
 	// net/http dials with a context that the end of the request does not
 	// cancel, as a later request can use the connection. Here no later
 	// request can: a wait that outlives its request would take the next
@@ -235,6 +244,9 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration, session
 		ctx = rc
 	}
 	began := time.Now()
+	// keptSince is when the kept tunnels became the only idle ones, for as
+	// long as they are: a tunnel that arrives first of a few is not that.
+	var keptSince time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -266,10 +278,20 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration, session
 		if lost && l.lostSince.Add(wait).Before(deadline) {
 			deadline = l.lostSince.Add(wait)
 		}
+		onlyKept := session && len(l.idle) > 0
+		switch {
+		case !onlyKept:
+			keptSince = time.Time{}
+		case keptSince.IsZero():
+			keptSince = time.Now()
+		}
+		if onlyKept && keptSince.Add(kept).Before(deadline) {
+			deadline = keptSince.Add(kept)
+		}
 		left := time.Until(deadline)
 		if left <= 0 {
 			h.mu.Unlock()
-			return nil, &UnavailableError{Cluster: name, Lost: lost}
+			return nil, &UnavailableError{Cluster: name, Lost: lost, Kept: onlyKept}
 		}
 		changed := l.changed
 		h.mu.Unlock()
@@ -340,8 +362,10 @@ func (u *usedConn) NetConn() net.Conn { return u.Conn }
 // the one that the daemon sent when it opened this tunnel.
 //
 // A session leaves one idle tunnel of its cluster for the ordinary requests.
-func (h *Hub) Take(ctx context.Context, cluster string, wait time.Duration) (net.Conn, Hello, error) {
-	u, err := h.take(ctx, cluster, wait, true)
+// While that one is all that is idle, it waits at most kept, and then gives
+// an UnavailableError whose Kept is true.
+func (h *Hub) Take(ctx context.Context, cluster string, wait, kept time.Duration) (net.Conn, Hello, error) {
+	u, err := h.take(ctx, cluster, wait, kept, true)
 	if err != nil {
 		return nil, Hello{}, err
 	}
@@ -376,7 +400,7 @@ func (h *Hub) Transport() http.RoundTripper {
 			if !ok {
 				wait = DefaultWait
 			}
-			u, err := h.take(ctx, host, wait, false)
+			u, err := h.take(ctx, host, wait, 0, false)
 			if err != nil {
 				// Not a nil *usedConn in the interface: the transport would
 				// take that for a connection.

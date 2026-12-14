@@ -293,7 +293,7 @@ func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
 	var taken atomic.Int32
 	for range 20 {
 		go func() {
-			if c, _, err := ctl.hub.Take(ctx, "a", time.Minute); err == nil {
+			if c, _, err := ctl.hub.Take(ctx, "a", time.Minute, time.Minute); err == nil {
 				taken.Add(1)
 				t.Cleanup(func() { c.Close() })
 			}
@@ -322,6 +322,49 @@ func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
 	}
 	if n := taken.Load(); n != 1 {
 		t.Fatalf("the sessions took %d tunnels while ordinary calls waited, want 1", n)
+	}
+}
+
+// A session that finds only the idle tunnel kept for the ordinary calls
+// waits for a second one at most its short bound, and the error says that
+// cause. A cluster that holds one tunnel at a time never opens a second
+// one: before, each session waited the whole wait of a call and was told
+// that the cluster had no free connection, while it had one.
+func TestASessionThatFindsOnlyTheKeptTunnelIsToldSoAtItsBound(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	openTunnel(t, ctl.addr, "a", "tok-a")
+	ctl.waitIdle(t, "a", 1)
+	began := time.Now()
+	_, _, err := ctl.hub.Take(bg, "a", time.Minute, 300*time.Millisecond)
+	took := time.Since(began)
+	var gone *join.UnavailableError
+	if !errors.As(err, &gone) || !gone.Kept || took > 3*time.Second {
+		t.Fatalf("a session with only the kept tunnel idle: %v after %v, want the error of the kept tunnel after 300ms", err, took)
+	}
+	if !strings.Contains(err.Error(), "kept for the ordinary calls") || !strings.Contains(err.Error(), "needs a second one") {
+		t.Fatalf("the error does not say the cause: %v", err)
+	}
+	// The kept tunnel is still there, and an ordinary call takes it.
+	if s := ctl.hub.State("a"); s.Idle != 1 {
+		t.Fatalf("the session took the kept tunnel: %+v", s)
+	}
+	// Where no tunnel is idle at all, a session waits the whole wait as
+	// before: the cluster may be opening new ones.
+	// The first of a few tunnels that come is not a cluster with one.
+	ctl2 := startControl(t, "", map[string]string{"b": "tok-b"})
+	got := make(chan error, 1)
+	go func() {
+		c, _, err := ctl2.hub.Take(bg, "b", 10*time.Second, 300*time.Millisecond)
+		if err == nil {
+			c.Close()
+		}
+		got <- err
+	}()
+	time.Sleep(time.Second)
+	openTunnel(t, ctl2.addr, "b", "tok-b")
+	openTunnel(t, ctl2.addr, "b", "tok-b")
+	if err := <-got; err != nil {
+		t.Fatalf("a session that waited for tunnels to come: %v", err)
 	}
 }
 
@@ -500,7 +543,7 @@ func TestTheHelloCarriesTheLabelsAndTheGPUs(t *testing.T) {
 		t.Fatalf("the Hello does not say that the daemon carries sessions: %+v", h)
 	}
 	// Take gives each tunnel with the Hello that opened it.
-	conn, hello, err := ctl.hub.Take(context.Background(), "gpu-1", time.Second)
+	conn, hello, err := ctl.hub.Take(context.Background(), "gpu-1", time.Second, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

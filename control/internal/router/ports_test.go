@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -842,6 +844,133 @@ func TestAStalledClusterHoldsAtMostItsShareOfSessions(t *testing.T) {
 		if r.status != http.StatusGatewayTimeout || r.code != "cluster_not_answering" {
 			t.Fatalf("a session to a stalled cluster got %d %s, want 504 cluster_not_answering", r.status, r.code)
 		}
+	}
+}
+
+// openingOf reads from GET /v1/clusters how many sessions wait for the
+// answer of the cluster.
+func (c *control) openingOf(t *testing.T, cluster string) any {
+	t.Helper()
+	_, clusters := c.do(t, "GET", "/v1/clusters", nil)
+	for _, cl := range clusters["clusters"].([]any) {
+		if cl := cl.(map[string]any); cl["name"] == cluster {
+			return cl["opening"]
+		}
+	}
+	return "no cluster " + cluster
+}
+
+// A client that leaves while its session waits for the answer of a stalled
+// cluster ends that wait at once, and gives its place back: not at the
+// bound of the answer. The bound was set after the AfterFunc that ends the
+// wait for a client that left, so where the client left first, the bound
+// undid that end. The rounds leave at once and after the wait began.
+func TestAClientThatLeavesEndsTheWaitForTheAnswerAtOnce(t *testing.T) {
+	defer router.SetAnswerWait(time.Minute)()
+	ctl, _, _ := two(t, options{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	ctl.store.Put(store.Sandbox, "sbx_stalled", "c", time.Now())
+	for round := range 20 {
+		conn, err := net.Dial("tcp", ctl.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "POST /v1/sandboxes/sbx_stalled/ports/8000 HTTP/1.1\r\nHost: control\r\nAuthorization: Bearer %s\r\n"+
+			"Connection: Upgrade\r\nUpgrade: %s\r\nContent-Length: 0\r\n\r\n", controlKey, api.PortUpgrade)
+		if round%2 == 1 {
+			deadline := time.Now().Add(wait)
+			for ctl.openingOf(t, "c") != float64(1) {
+				if time.Now().After(deadline) {
+					t.Fatalf("round %d: the session did not wait for the cluster", round)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		conn.Close()
+		left := time.Now()
+		for ctl.openingOf(t, "c") != float64(0) {
+			if time.Since(left) > 3*time.Second {
+				t.Fatalf("round %d: the session still waits for the cluster %v after its client left", round, time.Since(left))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// openingAnswer asks for a bridge and gives the status, the code and the
+// message of the answer.
+func (c *control) openingAnswer(t *testing.T, id string, port int) (int, string, string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", c.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(time.Minute))
+	fmt.Fprintf(conn, "POST /v1/sandboxes/%s/ports/%d HTTP/1.1\r\nHost: control\r\nAuthorization: Bearer %s\r\n"+
+		"Connection: Upgrade\r\nUpgrade: %s\r\nContent-Length: 0\r\n\r\n", id, port, controlKey, api.PortUpgrade)
+	res, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "POST"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	json.NewDecoder(res.Body).Decode(&body)
+	return res.StatusCode, body.Error.Code, body.Error.Message
+}
+
+// A cluster that holds one tunnel at a time never has a second one for a
+// session: the one it holds is kept for the ordinary calls. The session
+// gets 503 at the bound of the answer of a cluster, with that cause, and
+// holds no place after it. Before, it waited the 30 seconds of a call and
+// was told that the cluster had no free connection, while /v1/clusters
+// showed it connected with one.
+func TestASessionToAClusterWithOneTunnelIsToldTheCauseAtTheBound(t *testing.T) {
+	defer router.SetAnswerWait(time.Second)()
+	ctl, _, _ := two(t, options{})
+	if err := ctl.store.SetToken("one", "tok-one", nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan error, 1)
+	go func() {
+		done <- join.Serve(ctx, join.Config{Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: "tok-one", Cluster: "one", Idle: 1,
+			Log: slog.New(slog.DiscardHandler)}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"sbx_one","state":"running","created_at":"2026-01-01T00:00:00Z"}`)
+		}))
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.Now().Add(10 * time.Second)
+	for ctl.hub.State("one").Idle != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the cluster with one tunnel did not join: %+v", ctl.hub.State("one"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ctl.store.Put(store.Sandbox, "sbx_one", "one", time.Now())
+
+	began := time.Now()
+	status, code, msg := ctl.openingAnswer(t, "sbx_one", 8000)
+	took := time.Since(began)
+	if status != http.StatusServiceUnavailable || code != "cluster_busy" || took > 5*time.Second {
+		t.Fatalf("a session to a cluster with one tunnel: %d %s after %v, want 503 cluster_busy at the bound of 1s", status, code, took)
+	}
+	for _, want := range []string{"kept for the ordinary calls", "needs a second one"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("the answer does not say the cause (%q): %s", want, msg)
+		}
+	}
+	if n := ctl.openingOf(t, "one"); n != float64(0) {
+		t.Fatalf("/v1/clusters shows %v sessions that wait for the cluster after the answer, want 0", n)
+	}
+	// The kept tunnel serves the ordinary calls.
+	if status, body := ctl.do(t, "GET", "/v1/sandboxes/sbx_one", nil); status != http.StatusOK {
+		t.Fatalf("an ordinary call to the cluster with one tunnel: %d %v", status, body)
 	}
 }
 

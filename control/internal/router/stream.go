@@ -139,7 +139,7 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 			return
 		}
 		defer answered()
-		tunnel, hello, err := s.Hub.Take(r.Context(), cluster, s.Wait)
+		tunnel, hello, err := s.Hub.Take(r.Context(), cluster, s.Wait, answerWait)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -233,11 +233,13 @@ func (s *Server) ask(r *http.Request, tunnel net.Conn, cluster, path, upgrade st
 	if len(body) > 0 {
 		out.Body = io.NopCloser(bytes.NewReader(body))
 	}
+	// A daemon that is stalled answers nothing, and the wait must not hold
+	// the place of the session for as long as the client waits. This bound
+	// comes first: set after the AfterFunc, it would undo the deadline in
+	// the past that a client which already left set.
+	tunnel.SetDeadline(time.Now().Add(answerWait))
 	stop := context.AfterFunc(r.Context(), func() { tunnel.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
-	// A daemon that is stalled answers nothing, and the wait must not hold
-	// the place of the session for as long as the client waits.
-	tunnel.SetDeadline(time.Now().Add(answerWait))
 	if err := out.Write(tunnel); err != nil {
 		return nil, nil, &url.Error{Op: "POST", URL: out.URL.String(), Err: err}
 	}
