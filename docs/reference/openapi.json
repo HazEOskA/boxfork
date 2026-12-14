@@ -463,6 +463,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "X-Boxfork-Beat",
+            "in": "header",
+            "description": "With \"stream\": true, ask for an empty line after each 15 seconds without an event, which a proxy takes as traffic. Any value asks. The answer then has the header too, with the seconds of the beat.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -477,7 +485,7 @@
         },
         "responses": {
           "200": {
-            "description": "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs, and an empty line after each 15 seconds without an event.",
+            "description": "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs. With the header X-Boxfork-Beat, a line can also be empty.",
             "content": {
               "application/json": {
                 "schema": {

@@ -164,6 +164,7 @@ type operation struct {
 	// "binary" or "tool".
 	body    string
 	query   []queryParam
+	header  []queryParam
 	answers []answer
 	// errors are the error statuses that the route gives, besides 401 for
 	// a route that needs the API key and 400 for a route that reads a JSON
@@ -219,7 +220,8 @@ var operations = map[string]operation{
 	"POST /v1/sandboxes/{id}/timeout": {id: "setSandboxTimeout", tag: "Sandboxes", summary: "Set a new timeout.",
 		answers: []answer{{status: 200, desc: "The sandbox with its new timeout.", json: sandbox.Sandbox{}}}, errors: []int{400, 404}},
 	"POST /v1/sandboxes/{id}/exec": {id: "exec", tag: "Commands", summary: "Run a command.",
-		answers: []answer{{status: 200, desc: "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs, and an empty line after each 15 seconds without an event.",
+		header: []queryParam{{name: BeatHeader, description: "With \"stream\": true, ask for an empty line after each 15 seconds without an event, which a proxy takes as traffic. Any value asks. The answer then has the header too, with the seconds of the beat."}},
+		answers: []answer{{status: 200, desc: "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs. With the header X-Boxfork-Beat, a line can also be empty.",
 			json: sandbox.Result{}, stream: event{}}}, errors: []int{400, 404, 409}},
 	"POST /v1/sandboxes/{id}/shell": {id: "openShell", tag: "Terminals", summary: "Open a terminal in a sandbox.", upgrade: ShellUpgrade,
 		answers: []answer{{status: 101, desc: "The connection is now the terminal session. It carries frames in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#the-frames gives the frames."}},
@@ -482,6 +484,9 @@ func (g *gen) operation(e endpoint, path string, op operation, body reflect.Type
 			p = append(p, kv{"required", true})
 		}
 		params = append(params, append(p, kv{"schema", obj{{"type", "string"}}}))
+	}
+	for _, h := range op.header {
+		params = append(params, obj{{"name", h.name}, {"in", "header"}, {"description", h.description}, {"schema", obj{{"type", "string"}}}})
 	}
 	if op.upgrade != "" {
 		params = append(params,
