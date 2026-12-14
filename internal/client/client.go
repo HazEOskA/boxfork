@@ -41,6 +41,21 @@ type Client struct {
 	// connections as the other calls do. A Client that was not made by New
 	// gets one for each session.
 	upgrade *http.Client
+
+	// guessed is set when New used DefaultURL because no address was given.
+	// A person whose daemon is on another machine meets that address when
+	// BOXFORK_URL was never set, and the address alone does not say what to
+	// change, so the errors at it name the variable.
+	guessed bool
+}
+
+// unreachable says that no daemon answered at the client's address.
+func (c *Client) unreachable(err error) error {
+	err = fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+	if c.guessed {
+		err = fmt.Errorf("%w This is the default address, as neither --url nor BOXFORK_URL gives one: for a daemon on another machine, set BOXFORK_URL to its address", err)
+	}
+	return err
 }
 
 // upgrading is HTTP for a request that upgrades the connection.
@@ -140,7 +155,8 @@ func New(addr, key string) (*Client, error) {
 	if addr == "" {
 		addr = os.Getenv("BOXFORK_URL")
 	}
-	if addr == "" {
+	guessed := addr == ""
+	if guessed {
 		addr = DefaultURL
 	}
 	if !strings.Contains(addr, "://") {
@@ -165,7 +181,11 @@ func New(addr, key string) (*Client, error) {
 		}
 	}
 	if key == "" {
-		return nil, errors.New("no API key: set BOXFORK_API_KEY, or pass --key (the daemon keeps its key in the api-key file of its data directory)")
+		err := errors.New("no API key: set BOXFORK_API_KEY, or pass --key (the daemon keeps its key in the api-key file of its data directory)")
+		if guessed {
+			err = fmt.Errorf("%w. The address is the default, %s, as neither --url nor BOXFORK_URL gives one: for a daemon on another machine, set BOXFORK_URL to its address as well", err, DefaultURL)
+		}
+		return nil, err
 	}
 	hc := &http.Client{CheckRedirect: noRedirect}
 	if pin := os.Getenv(PinEnv); pin != "" {
@@ -177,7 +197,7 @@ func New(addr, key string) (*Client, error) {
 		tr.TLSClientConfig = conf
 		hc.Transport = tr
 	}
-	return &Client{URL: addr, Key: key, HTTP: hc, upgrade: upgradeHTTP(hc)}, nil
+	return &Client{URL: addr, Key: key, HTTP: hc, upgrade: upgradeHTTP(hc), guessed: guessed}, nil
 }
 
 // PinEnv names a certificate file. With it set, a daemon reached over HTTPS
@@ -241,7 +261,7 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+		return nil, c.unreachable(err)
 	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		res.Body.Close()

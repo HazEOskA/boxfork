@@ -23,6 +23,9 @@ edit sdk/python/src/boxfork/__init__.py "s/^__version__ = \".*\"$/__version__ = 
 edit sdk/typescript/package.json "s/^  \"version\": \".*\",$/  \"version\": \"$v\",/"
 edit integrations/openenv/pyproject.toml "s/^version = \".*\"$/version = \"$v\"/"
 edit integrations/openenv/src/boxfork_openenv/__init__.py "s/^__version__ = \".*\"$/__version__ = \"$v\"/"
+# The plugin for Claude Code. Its version keeps each person who installed it
+# on that copy until the next release.
+edit skills/boxfork/.claude-plugin/plugin.json "s/^  \"version\": \".*\",$/  \"version\": \"$v\",/"
 # The image of the daemon that docs/install.md names.
 edit docs/install.md "s|ghcr.io/mvplab-ai/boxfork:[0-9][0-9.]*|ghcr.io/mvplab-ai/boxfork:$v|"
 # The version of the API in its OpenAPI file: the one line with four spaces
@@ -36,5 +39,6 @@ grep -n "^__version__ = \"$v\"$" sdk/python/src/boxfork/__init__.py /dev/null
 grep -n "^  \"version\": \"$v\",$" sdk/typescript/package.json /dev/null
 grep -n "^version = \"$v\"$" integrations/openenv/pyproject.toml /dev/null
 grep -n "^__version__ = \"$v\"$" integrations/openenv/src/boxfork_openenv/__init__.py /dev/null
+grep -n "^  \"version\": \"$v\",$" skills/boxfork/.claude-plugin/plugin.json /dev/null
 grep -n "ghcr.io/mvplab-ai/boxfork:$v" docs/install.md /dev/null
 grep -n "^    \"version\": \"$v\",$" docs/reference/openapi.json /dev/null

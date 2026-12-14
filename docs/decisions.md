@@ -48,6 +48,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 | 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
 | 40 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
+| 41 | The plugin for Claude Code is the folder of the skill, and takes its settings from the environment | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2043,3 +2044,54 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - A setup line of a recipe that installs the agent as the user of the sandbox, for example `npm install --prefix`.
   Not selected: the issue asks for a program of the container, and the `PATH` of a sandbox does not hold its folder.
 - A refusal of the run, as before. Not selected: the three steps by hand are the steps of the command, without its rules for the copy and the end.
+
+## 41. The plugin for Claude Code is the folder of the skill, and takes its settings from the environment
+
+**Context.** A person who used a coding agent added boxfork in three steps ([#151](https://github.com/mvplab-ai/boxfork/issues/151)).
+The person installed the client, wrote the settings of `boxfork mcp` by hand, and gave the agent the skill.
+A plugin of Claude Code can hold a skill and an MCP server, and a repository can be a marketplace of plugins.
+The skill has one source, [skills/boxfork/SKILL.md](../skills/boxfork/SKILL.md). The site serves it at `/skill.md`.
+
+**Decision.**
+
+- The repository is a marketplace of Claude Code, with the file [.claude-plugin/marketplace.json](../.claude-plugin/marketplace.json) and one plugin, `boxfork`. The entry points at the folder `skills/boxfork`.
+- That folder is the plugin. Claude Code loads a `SKILL.md` at the root of a plugin as its one skill, so the plugin has no copy.
+  The folder also has `.claude-plugin/plugin.json`, with the name and the version, and `.mcp.json`, with the MCP server.
+- The MCP server is `boxfork mcp` from the `PATH`, with no flag and no `env`. The address and the key come from the environment of Claude Code.
+- The entry has no `--session`. Each window of Claude Code starts its own `boxfork mcp`, which makes a new session name.
+- The version of the plugin is the version of the release. [scripts/set_version.sh](../scripts/set_version.sh) sets it.
+- [scripts/plugin_check.py](../scripts/plugin_check.py), in `make docs-check`, holds the plugin to these rules. `sdk/python/tests/test_version.py` holds the version.
+- `boxfork mcp` starts also with no API key, or with a different error in the settings of the client. Each tool call then gives the error and the variable to set.
+- An error of the client at the default address names `BOXFORK_URL`.
+
+**Reason.**
+
+- With the folder of the skill as the plugin, no copy exists, so no copy can differ.
+  Claude Code copies only the folder of a plugin into its cache. In a test install, the copy had three files, and the source file byte for byte.
+- The environment, and not `userConfig`, holds the address and the key. Claude Code asks for a `userConfig` value, and keeps a sensitive value in its credential store.
+  But a value that is not set goes to the server as an empty variable, and it replaces the variable of the person.
+  With Claude Code 2.1.346, a `BOXFORK_URL` of the shell became empty in the server. Thus a plugin cannot take the settings from both places.
+- The CLI and the SDKs that the agent runs read the environment, and not the store of Claude Code. With one place, `boxfork info` and the tools give the same answer.
+- A fixed session name in a plugin goes to each window and each project of each person. Two windows then share their sandboxes and kill them for each other.
+- The plugin gives no flag. A limit such as `--max-gpus` is a rule of the host, and a person cannot change the arguments of an installed plugin.
+- Claude Code keeps an installed plugin at its version. Thus a person gets a new skill with the release of the client that the skill describes, and not with each commit.
+- An agent does not show what a server writes before the protocol starts. For `boxfork mcp` with no key, Claude Code 2.1.346 showed only `Failed to connect — CONNECTION_CLOSED: Connection closed`.
+  The agent then had no tools and no text. Now the first tool call gives the text to the agent, and the agent tells the person.
+
+**Other choices.**
+
+- A folder `plugins/boxfork` with a copy of the skill, and a check that compares the two. Not selected: each change of the skill then changes two files.
+- The root of the repository as the plugin, with an entry that names `skills/boxfork`. Not selected: Claude Code copies the folder of the plugin into its cache, here the whole repository.
+- A symbolic link to the skill. Not selected: Claude Code refuses a link that leads out of the folder of the plugin.
+- `userConfig` for the address and the key. Not selected, for the reasons above.
+- A hook at the start of a session that looks for the client. Not selected: the skill tells the agent to run `boxfork info`, and the result gives the next step.
+- A `boxfork mcp` that stops at its start when it has no key, as before. Not selected, for the reason above.
+
+**Cost.**
+
+- `claude mcp list` shows `Connected` for a server with no key. The person learns of the missing key at the first tool call.
+- A variable that the person sets after the start does not get to `boxfork mcp`. Each fix needs a new start of Claude Code.
+- A new start of Claude Code does not find the sandboxes of the last start, because the session killed them at its end. `BOXFORK_SESSION` changes that for a person.
+- An app that does not start from a shell does not get the `PATH` or the variables of a shell profile.
+- The folder of the skill holds two files for Claude Code. A tool that copies the folder of the skill copies them too.
+- The Codex CLI 0.177.4 reads the marketplace and starts the MCP server, but it does not load a skill at the root of a plugin.

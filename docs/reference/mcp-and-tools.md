@@ -94,8 +94,12 @@ Rules:
 - An `--idle-timeout` of zero or less gives status 1.
 - A negative `--max-gpus` gives status 1. A `--gpu` larger than a `--max-gpus` that is not 0 also gives status 1, because the session sandbox can never start.
 - A session name has 1 to 64 characters: letters, digits, `.`, `_` and `-`. A different name gives status 1.
-- If the command finds no API key, it stops with status 1 before it reads a message.
+- If the command finds no API key, it starts all the same. `tools/list` works, and each tool call gives an error result that starts with `boxfork mcp cannot call a daemon:`.
+  The text names the variable to set, and it tells the person to start the agent again. The command also writes the text to its log.
+  An agent does not show what a server writes before the protocol starts. Claude Code 2.1.346 showed only `Connection closed` for a server that stopped at its start.
+- The same occurs for each other error in the settings of the client. Examples are an address that is not valid and a key file that the command cannot read.
 - The command does not connect to the daemon when it starts. If the daemon does not answer, each tool call gives an error result. `tools/list` still works.
+- If no `--url` and no `BOXFORK_URL` give an address, the error of a missing key or of a daemon that does not answer says so. It names `BOXFORK_URL` as the variable to set for a daemon on a different machine.
 - A wrong API key shows at the first tool call. The result text then starts with `The boxfork daemon refused the call:`.
 
 ### Environment variables
@@ -212,6 +216,83 @@ The agent starts `boxfork mcp` on the Mac. `boxfork mcp` sends each tool call to
 
 Claude Code in a terminal reads the `PATH` of that terminal. Thus `claude mcp add boxfork -- boxfork mcp` works when `~/.local/bin` is on that `PATH`.
 The key file of the daemon is on the Linux machine, not on the Mac. Thus `boxfork mcp` on the Mac needs the key in `BOXFORK_API_KEY` or `--key`.
+
+### The plugin for Claude Code
+
+The repository is also a marketplace of Claude Code, with one plugin: `boxfork`.
+The plugin gives Claude Code the MCP server `boxfork mcp` and the skill [skills/boxfork/SKILL.md](../../skills/boxfork/SKILL.md), which tells the agent how to use the sandboxes.
+It replaces step 5 of [Connect an agent](#connect-an-agent), and it gives the skill to the agent.
+
+The plugin needs these items on the computer of the agent:
+
+| Item | What to do |
+|---|---|
+| The client: the program `boxfork` on the `PATH` of the shell that starts Claude Code | On a Mac, install it with `install-client.sh`, as [Command](#command) tells. |
+| The address of the daemon | Set `BOXFORK_URL`. Not necessary for a daemon at `http://127.0.0.1:7070`, for example through an SSH tunnel. |
+| The API key | Set `BOXFORK_API_KEY`. Not necessary for a daemon that runs as your user on the same computer. |
+
+Do these steps in a terminal:
+
+1. Install the client, and make sure that `boxfork version` runs.
+2. Set `BOXFORK_URL` and `BOXFORK_API_KEY` in the environment of the shell, for example in your shell profile.
+3. Make sure that `boxfork info` shows the daemon.
+4. Install the plugin. This command needs Claude Code 2.1.292 or later:
+
+   ```sh
+   claude plugin install boxfork --marketplace mvplab-ai/boxfork
+   ```
+
+   With an older Claude Code, use these two commands:
+
+   ```sh
+   claude plugin marketplace add mvplab-ai/boxfork
+   claude plugin install boxfork@boxfork
+   ```
+
+5. Start Claude Code from the same shell.
+6. Make sure that `claude mcp list` shows `plugin:boxfork:boxfork` with `Connected`.
+
+In a session of Claude Code, `/plugin install boxfork --marketplace mvplab-ai/boxfork` does step 4. Then run `/reload-plugins`.
+
+The plugin has three files, and no copy of the skill:
+
+| File | Content |
+|---|---|
+| [.claude-plugin/marketplace.json](../../.claude-plugin/marketplace.json) | The marketplace `boxfork`. Its one entry points at the folder `skills/boxfork`. |
+| [skills/boxfork/.claude-plugin/plugin.json](../../skills/boxfork/.claude-plugin/plugin.json) | The name and the version of the plugin. |
+| [skills/boxfork/.mcp.json](../../skills/boxfork/.mcp.json) | The MCP server: the command `boxfork` with the argument `mcp`, and nothing else. |
+
+The folder of the skill is the plugin. Claude Code loads a `SKILL.md` at the root of a plugin as its skill.
+Thus the plugin has the source file itself. No copy exists, so no copy can differ from it.
+
+The check [scripts/plugin_check.py](../../scripts/plugin_check.py), in `make docs-check`, fails when the plugin no longer loads that file.
+It also fails when the MCP server of the plugin has a flag or an environment.
+The version of the plugin is the version of the release. The script [scripts/set_version.sh](../../scripts/set_version.sh) sets it, and `sdk/python/tests/test_version.py` fails when it differs.
+
+What the plugin does, and what it does not do:
+
+- It starts `boxfork mcp` from the `PATH`, with no flag. It does not install the client or a daemon, it does not use `sudo` and it opens no port.
+- It contains no API key, and it asks for none. `boxfork mcp` gets the address and the key from the environment of Claude Code, as the CLI and the SDKs get them.
+- Each window of Claude Code starts its own `boxfork mcp`, and thus a session with a new name. Two windows on one daemon do not see or use the sandboxes of each other.
+- When a window closes, its session kills the sandboxes that it started.
+- To keep the sandboxes for the next start of Claude Code, set `BOXFORK_SESSION` to a name before you start it. Two windows with the same name share their sandboxes.
+- The tools have long names in Claude Code, for example `mcp__plugin_boxfork_boxfork__sandbox_exec`. Use these names in a rule for permissions.
+- Claude Code keeps the plugin at its version until a release changes the version. `claude plugin update boxfork@boxfork` then gets the new version.
+
+[Decision 41](../decisions.md#41-the-plugin-for-claude-code-is-the-folder-of-the-skill-and-takes-its-settings-from-the-environment) gives the reasons.
+
+#### When the tools do not work
+
+The agent reads the same text as you, and the skill tells it what to do. These are the first failures:
+
+| What you see | Cause | What to do |
+|---|---|---|
+| `claude mcp list` shows `Failed to connect` with `ENOENT: Executable not found in $PATH` | `boxfork` is not on the `PATH` of the shell that started Claude Code. | Install the client, or add its folder to the `PATH`. Then start Claude Code again. |
+| A tool call gives `boxfork mcp cannot call a daemon: no API key` | No key in the environment, and no key file of a local daemon. | Set `BOXFORK_API_KEY`. For a daemon on a different machine, set `BOXFORK_URL` also. Then start Claude Code again. |
+| A tool call gives `could not be reached` | No daemon answers at the address. If the text says `This is the default address`, `BOXFORK_URL` is not set. | Start the daemon or the tunnel, or set `BOXFORK_URL`. Then start Claude Code again. |
+| A tool call gives `The boxfork daemon refused the call:` and the key is wrong | The daemon does not accept the key. | Set the correct key in `BOXFORK_API_KEY`. Then start Claude Code again. |
+
+A variable that you set after the start does not get to the running `boxfork mcp`. Thus each fix needs a new start of Claude Code.
 
 ## Protocol
 
@@ -1277,3 +1358,11 @@ stdout:
 - The rules of [The sandboxes of a session](#the-sandboxes-of-a-session) and of [Limit on GPUs](#limit-on-gpus) ran against the test engine and `boxfork-testserver`.
   The tests start two `boxfork mcp` processes on one daemon, and a session with a name after the end of an earlier one. No real agent program restarted in a test.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.
+- The plugin for Claude Code ran with Claude Code 2.1.346 on a Mac, in a scratch configuration folder, on 14 December 2026.
+  It was installed from a git clone of the branch and from a local folder. `claude plugin validate` passed for the marketplace and the plugin.
+  `claude plugin details` showed the skill, and Claude Code started the server with the command `boxfork mcp`, the environment of the shell, `server/discover` and `tools/list`.
+- No model ran in that test, so Claude Code made no tool call. A script started the same command twice, as two windows, against `boxfork-testserver`.
+  It did a create, a command and a kill. The second window did not see or kill the sandbox of the first, and no sandbox stayed after the end.
+- Not proven for the plugin: the install from GitHub, and the command `/plugin` in a session.
+  Also not proven: Claude Code as a desktop app or in an editor, Windows, and Linux.
+- The Codex CLI 0.177.4 also reads the marketplace of this repository. It installed the plugin and started `boxfork mcp`, but it did not load the skill. Use the skill with Codex on its own.

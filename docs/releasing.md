@@ -89,6 +89,7 @@ The name of the project on PyPI is `boxfork-openenv`, and the module that a user
    ```
 
    The script writes the version to the Helm chart, the Python SDK, the TypeScript SDK, the provider of OpenEnv and `docs/install.md`.
+   It also writes the version to the plugin for Claude Code.
    In the same pull request, move the items of `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) under a new heading with the version and the date.
    The chart uses the version as the tag of its default images. PyPI gets the two Python packages with this version.
    The workflow stops for a tag with a different version.

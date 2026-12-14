@@ -617,6 +617,8 @@ claude mcp add boxfork -- boxfork mcp
 ```
 
 All other MCP clients use the same command.
+In Claude Code, the plugin `boxfork` gives the MCP server and also the skill for the agent: `claude plugin install boxfork --marketplace mvplab-ai/boxfork`.
+[The plugin for Claude Code](reference/mcp-and-tools.md#the-plugin-for-claude-code) gives what it needs.
 The agent gets a sandbox of its own on its first call.
 
 - When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started.
