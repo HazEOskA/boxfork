@@ -379,10 +379,47 @@ func TestMCPCommandEndToEnd(t *testing.T) {
 	if o = c.runWith("", "mcp", "--gpu", "-1"); o.status == 0 || !strings.Contains(o.stderr, "--gpu cannot be negative") || o.stdout != "" {
 		t.Fatalf("mcp --gpu -1 gave %+v", o)
 	}
-	// No key at all is said before any protocol is spoken.
+}
+
+// An agent shows nothing of what a server writes before the protocol: a
+// server that stops at its start is only "closed" there. So with no key the
+// session starts, its tools are listed, and each call says what to set.
+func TestMCPWithNoKeySaysWhatToSet(t *testing.T) {
 	bare := &cli{t: t, env: []string{"BOXFORK_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "BOXFORK_DATA_DIR=" + t.TempDir()}}
-	if o = bare.run("mcp"); o.status != 1 || !strings.Contains(o.stderr, "API key") || o.stdout != "" {
-		t.Fatalf("mcp with no key gave %+v", o)
+	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sandbox_exec","arguments":{"command":"true"}}}` + "\n"
+	o := bare.runWith(requests, "mcp")
+	if o.status != 0 {
+		t.Fatalf("mcp with no key ended with status %d: %s", o.status, o.stderr)
+	}
+	var list struct {
+		Result struct{ Tools []struct{ Name string } }
+	}
+	var call struct {
+		Result struct {
+			IsError bool
+			Content []struct{ Text string }
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(o.stdout), "\n")
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[0]), &list) != nil || json.Unmarshal([]byte(lines[1]), &call) != nil {
+		t.Fatalf("two requests gave this standard output:\n%s", o.stdout)
+	}
+	if len(list.Result.Tools) != 10 {
+		t.Fatalf("tools/list with no key gave %d tools", len(list.Result.Tools))
+	}
+	if !call.Result.IsError || len(call.Result.Content) != 1 {
+		t.Fatalf("a tool call with no key gave %s", lines[1])
+	}
+	text := call.Result.Content[0].Text
+	for _, want := range []string{"BOXFORK_API_KEY", "BOXFORK_URL", "start the agent again"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the result of a call with no key does not say %q: %s", want, text)
+		}
+	}
+	// A person who starts it in a terminal reads the same at once.
+	if !strings.Contains(o.stderr, "BOXFORK_API_KEY") {
+		t.Errorf("the log of mcp with no key does not name BOXFORK_API_KEY: %s", o.stderr)
 	}
 }
 
