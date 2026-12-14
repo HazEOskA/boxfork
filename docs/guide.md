@@ -277,8 +277,10 @@ A session follows the same rules as a command:
 
   The job keeps its sandbox from a suspension while it runs, and a restart of the daemon for an upgrade does not touch it.
   Read its output with `boxfork exec "$sb" -- cat log`.
-- The daemon ends only the sessions that it knows about.
-  If the daemon is killed, and not stopped, the program of each open session runs on until the timeout of the sandbox ends it.
+- A daemon that is killed, and not stopped, ends no session at that time.
+  At its next start it sends the hangup to each session that was open or that it was opening at the kill.
+  A job of a session that ended before the kill keeps running.
+  If the daemon does not start again, the program of each open session runs on until the timeout of the sandbox ends it.
   End it yourself with `boxfork exec`, or kill the sandbox.
 
 A session is not available everywhere yet:

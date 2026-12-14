@@ -536,11 +536,14 @@ jobs:
       - name: "each cut under a bridge and a session (scripts/proof/control-cuts.sh)"
         if: ${{ !cancelled() && steps.control.outcome == 'success' }}
         run: |
-          cut='-i lo -p tcp -d 127.0.0.2 --dport 7080 -j REJECT --reject-with tcp-reset'
-          back='-i lo -p tcp -s 127.0.0.2 --sport 7080 -j REJECT --reject-with tcp-reset'
+          # The cut of the join: the system destroys the daemon's end of each
+          # connection to the control service, which resets the other end. A
+          # rule of a firewall that rejected both directions for 2 seconds cut
+          # nothing when no packet passed between the two rules: each rule
+          # dropped the resets of the other, and the connections carried on.
           sudo env URL="$URL" CLUSTER=ci \
             KILL_DAEMON="systemctl kill -s KILL boxfork; systemctl restart boxfork" \
-            CUT_JOIN="iptables -I INPUT $cut && iptables -I INPUT $back && sleep 2; iptables -D INPUT $cut; iptables -D INPUT $back" \
+            CUT_JOIN="ss -K '( dst 127.0.0.2 and dport = :7080 )' >/dev/null" \
             KILL_CONTROL="systemctl kill -s KILL boxfork-control" \
             STOP_CONTROL="systemctl kill -s TERM boxfork-control" \
             CONTROL_CONNS="ss -tn state established '( sport = :7080 )'" \

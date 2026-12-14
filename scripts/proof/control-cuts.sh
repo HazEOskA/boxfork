@@ -33,6 +33,15 @@
 # command of a cut waits until the cluster is joined again. A cut whose
 # command is not given is skipped and said. Needs the boxfork command,
 # python3 and curl. Exits 1 if a check failed.
+#
+# Each cut is a kill or a reset, which a client sees at once. So a round
+# whose clients see no cut in CUT_BOUND seconds (60) fails there, and its
+# clients are ended. A cut of the daemon, of the join or of the control
+# service must also close each connection between the daemon and the
+# control service that was open before it (DAEMON_CONNS): a command that
+# cut nothing fails at once. A rule of a firewall that rejects the packets
+# of both directions is such a command: each direction drops the resets of
+# the other, and the connections carry on after the rule goes.
 set -u
 URL="${URL:-http://127.0.0.1:7080}"
 KEY="${KEY:?give the API key of the control service as KEY}"
@@ -41,6 +50,7 @@ PLATFORM="${PLATFORM:-docker}"
 NS="${NS:-boxfork}"
 IMAGE="${IMAGE:-python:3.12-slim}"
 BOXFORK="${BOXFORK:-boxfork}"
+CUT_BOUND="${CUT_BOUND:-60}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
 T="$(mktemp -d)"
@@ -123,6 +133,14 @@ at_rest() {
 	done
 	return 1
 }
+# links: the connections between the daemon and the control service, each
+# by its two addresses, in order.
+links() { sh -c "$DAEMON_CONNS" 2>/dev/null | tail -n +2 | awk '{ print $(NF-1), $NF }' | sort; }
+# links_kept <file>: how many of the connections in the file are open now.
+links_kept() { links >"$T/links.now"; comm -12 "$1" "$T/links.now" | grep -c .; }
+links_gone() { [ "$(links_kept "$1")" = 0 ]; }
+# alive <pid>...: true while one of the processes runs.
+alive() { for p in "$@"; do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }
 # rested_at_most <command> <n>: the count at rest is at most n. A session
 # that left a connection open holds it at rest too, so this fails for it.
 rested_at_most() { n="$(at_rest "$1")" && [ "$n" -le "$2" ]; }
@@ -176,12 +194,34 @@ one_cut() {
 	rm -f "$T/flowing" "$T/shell.err"
 	$PY "$HERE/ports_sdk.py" twoway "$box" 8005 "$T/flowing" >"$T/twoway" 2>"$T/twoway.err" &
 	bridge=$!
-	bx shell "$box" -- /bin/sh -c 'cat >/dev/null & exec cat /dev/zero' </dev/zero >/dev/null 2>"$T/shell.err" &
+	# The command itself and not the function bx, so that $! is the CLI.
+	"$BOXFORK" shell "$box" -- /bin/sh -c 'cat >/dev/null & exec cat /dev/zero' </dev/zero >/dev/null 2>"$T/shell.err" &
 	shell=$!
 	until_true 600 test -f "$T/flowing" || bad "$name: the bytes of the bridge did not flow in each direction"
 	until_true 300 has_cat "$bc" || bad "$name: the program of the session did not start"
 	sleep 1
+	[ -n "${DAEMON_CONNS:-}" ] && links >"$T/links.before"
+	began="$(date +%s)"
 	sh -c "$cmd" >"$T/cmd" 2>&1 || bad "$name: the cut failed: $(tail -n 3 "$T/cmd")"
+	if [ "$name" != sandbox ] && [ -n "${DAEMON_CONNS:-}" ]; then
+		n="$(grep -c . "$T/links.before")"
+		if until_true 50 links_gone "$T/links.before"; then
+			pass "$name: the cut closed each of the $n connections between the daemon and the control service"
+		else
+			bad "$name: the cut did nothing to $(links_kept "$T/links.before") of the $n connections between the daemon and the control service; they are open 5s after it"
+		fi
+	fi
+	k=0
+	while alive "$bridge" "$shell" && [ "$k" -lt $((CUT_BOUND * 10)) ]; do
+		sleep 0.1
+		k=$((k + 1))
+	done
+	if alive "$bridge" "$shell"; then
+		bad "$name: no cut reached the clients ${CUT_BOUND}s after the cut; they are ended now"
+		kill -9 "$bridge" "$shell" 2>/dev/null
+	else
+		echo "      the clients saw the cut $(($(date +%s) - began))s after it began"
+	fi
 	wait "$bridge"
 	wait "$shell"
 	status=$?
