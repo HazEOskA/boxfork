@@ -3247,14 +3247,17 @@ class TestPorts(Base):
         the stream, and the reset that came under it must reach the local
         client as a reset.
 
-        The program floods and reads nothing, and the local client sends
-        and reads nothing, so the forward waits in a send to the local
-        client and reads nothing of the bridge while the end and the reset
-        arrive. A forward that read the bridge at that time would get the
-        end before the reset came, and an end is all it could pass on.
+        The async forward reads the bridge while its send to the bridge
+        waits: the program sends nothing and reads nothing. The end and the
+        reset arrive while the loop is busy, as in the test above, and its
+        read gets the end first. A thread of the sync forward that reads
+        gets the end the moment it arrives, before the reset exists, so for
+        it the program floods and the local client reads nothing: the
+        forward waits in a send to the local client and reads nothing of
+        the bridge while both arrive.
         """
         import ssl
-        port = InTheSandbox(self, _floods_and_reads_nothing).port
+        port = InTheSandbox(self, _reads_nothing if self.client == "async" else _floods_and_reads_nothing).port
         self.over_https()
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(TLS_CERT, TLS_KEY)
@@ -3271,7 +3274,9 @@ class TestPorts(Base):
                                 sock.sendall(b"u" * 65536)
                     threading.Thread(target=send_local, daemon=True).start()
                     time.sleep(0.5)
-                    relay.end_then_reset_clients()
+                    with clients.held():
+                        relay.end_then_reset_clients()
+                        time.sleep(0.05)
                     time.sleep(0.3)
                     local.settimeout(30)
                     end = "an ordinary end"
