@@ -193,20 +193,23 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 		// The same for the client: a control service that is killed now is
 		// a reset, never the end of the program's stream.
 		lingerZero(client, true)
+		// The session is counted before its client learns that it is open:
+		// a client that has its answer and then reads the clusters finds
+		// its session there.
+		ss := &session{cluster: cluster, id: id, framed: framed, client: client, cin: cbuf.Reader, tunnel: tunnel, tin: tin}
+		if !s.track(ss) {
+			// The control service stops: it ends the session before it began.
+			ss.why = stoppedWhy
+		}
+		defer s.untrack(ss)
 		cbuf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + upgrade + "\r\nConnection: Upgrade\r\n\r\n")
 		if err := cbuf.Flush(); err != nil {
 			reset(tunnel)
 			reset(client)
 			return
 		}
-		ss := &session{cluster: cluster, id: id, framed: framed, client: client, cin: cbuf.Reader, tunnel: tunnel, tin: tin}
-		if !s.track(ss) {
-			// The control service stops: it ends the session before it began.
-			ss.why = stoppedWhy
-		}
 		opened = true
 		defer release()
-		defer s.untrack(ss)
 		s.splice(ss)
 	}
 }
