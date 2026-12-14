@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -478,6 +479,32 @@ func TestAPinnedCertificate(t *testing.T) {
 	}
 	if _, err := c.Info(ctx); err == nil || !strings.Contains(err.Error(), "is not the one in") {
 		t.Fatalf("with another certificate pinned: %v", err)
+	}
+
+	// The pinned certificate itself, once it has ended, is refused.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(8), Subject: pkix.Name{CommonName: "ended"}, NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := httptest.NewUnstartedServer(d.Server.Handler())
+	ended.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	ended.StartTLS()
+	defer ended.Close()
+	endedFile := filepath.Join(t.TempDir(), "ended.pem")
+	if err := os.WriteFile(endedFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(client.PinEnv, endedFile)
+	if c, err = client.New(ended.URL, apitest.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Info(ctx); err == nil || !strings.Contains(err.Error(), "is valid from") {
+		t.Fatalf("a pinned certificate that has ended: %v", err)
 	}
 
 	// A pin that cannot be read is an error, not no pin.
