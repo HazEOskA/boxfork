@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"boxfork/internal/client"
 )
@@ -185,7 +186,8 @@ type copySummary struct {
 	head   int
 	headAt []string
 	// unprinted is each file and directory whose name holds a control
-	// character, and unprintedAt shows the first few of them escaped.
+	// character or is not UTF-8, and unprintedAt shows the first few of
+	// them escaped.
 	unprinted   int
 	unprintedAt []string
 	// gitBack says that --with-git brought at least one repository out. A
@@ -506,12 +508,19 @@ func (t *treeOut) note(list *[]string, name string) {
 	}
 }
 
-// unprintable reports whether a name holds a control character: one of C0,
-// DEL, or one of C1, which some terminals read as a command as well. A byte
-// that is no character of UTF-8 does not arrive: the JSON of a listing
-// carries each such byte as U+FFFD, which a terminal prints.
+// unprintable reports whether a name is one that the copy does not write:
+//
+//   - A name with a control character: one of C0, DEL, or one of C1, which
+//     some terminals read as a command as well.
+//   - A name that is not UTF-8. The JSON of a listing carries each byte of
+//     such a name that is no character as U+FFFD, so the listing gives a
+//     name that the sandbox does not have, and no read of it finds the file.
+//     A name of the sandbox that holds U+FFFD itself cannot be told from
+//     such a name, and stays as well.
+//
+// A name of any script in UTF-8 is written.
 func unprintable(name string) bool {
-	return strings.IndexFunc(name, unicode.IsControl) >= 0
+	return strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.ContainsRune(name, utf8.RuneError)
 }
 
 // oneName reports whether a name of a listing is the name of one file in one
@@ -578,7 +587,7 @@ func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
 			sum.skipped, named(sum.left))
 	}
 	if sum.unprinted > 0 {
-		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: each name holds a control character, which a terminal of this machine would read as a command; boxfork cp does not bring them out either\n",
+		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: each name holds a control character, which a terminal of this machine would read as a command, or it is not UTF-8, which the listing of the sandbox cannot give; boxfork cp does not bring them out either\n",
 			sum.unprinted, named(sum.unprintedAt))
 	}
 	if sum.git > 0 {

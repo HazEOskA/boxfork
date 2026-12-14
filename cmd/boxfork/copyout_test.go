@@ -389,6 +389,52 @@ func TestCopyOutLeavesANameWithAControlCharacterInTheSandbox(t *testing.T) {
 	h.untouched(t)
 }
 
+// A name that is not UTF-8 arrives in the JSON of a listing with U+FFFD in
+// the place of each byte that is no character, so no read finds the file.
+// It stays in the sandbox, is counted and shown, and the copy goes on to
+// the files after it. A name of any script in UTF-8 comes out, and a tab is
+// a control character.
+func TestCopyOutGoesOnPastANameThatIsNotUTF8(t *testing.T) {
+	h := newHome(t)
+	names := map[string]bool{"a.txt": true, "שלום.txt": true, "文件.txt": true, "😀.txt": true, "m-caf�.txt": false, "a\tb.txt": false, "z.txt": true}
+	bad := &hostile{
+		list: func(path string) []map[string]any {
+			var out []map[string]any
+			for name := range names {
+				out = append(out, ent(name, "file", 4, "0644"))
+			}
+			sort.Slice(out, func(i, j int) bool { return out[i]["name"].(string) < out[j]["name"].(string) })
+			return out
+		},
+		read: func(path string) ([]byte, int64, string, bool) {
+			if strings.ContainsRune(path, '�') {
+				return nil, 0, "", false
+			}
+			return []byte("kept"), 4, "0644", true
+		},
+	}
+	sum, err := outTree(bad.client(t), "/work", h.out)
+	if err != nil {
+		t.Fatalf("the copy stopped: %v", err)
+	}
+	var want []string
+	for name, out := range names {
+		if out {
+			want = append(want, "f "+name+" 0644")
+		}
+	}
+	sort.Strings(want)
+	if got := inside(t, h.out); !equal(got, want) {
+		t.Errorf("the directory of the work holds %v, want %v", got, want)
+	}
+	var said strings.Builder
+	sayCopyOut(&said, sum, copyBounds())
+	if sum.unprinted != 2 || !strings.Contains(said.String(), "not UTF-8") || !strings.Contains(said.String(), `a\tb.txt`) {
+		t.Errorf("the summary does not count the two names and say why: %d, %q", sum.unprinted, said.String())
+	}
+	h.untouched(t)
+}
+
 // Each listing and each read of a copy out names the directory of the work
 // as the one to stay within, at every depth: the helper then follows no
 // link below it, so a name that the sandbox swaps for a link after the
