@@ -1125,8 +1125,10 @@ func TestASecondSandboxOfOneNameIsRefusedAndTheEngineAnswersOn(t *testing.T) {
 	e := newEngine(t)
 	ctx := context.Background()
 	first := createSandbox(t, e, "boxfork-sbx_twice")
-	if _, err := e.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_twice", Image: theImage}); err == nil {
-		t.Fatal("a second sandbox was made under a name a sandbox already has")
+	// ErrExists: the manager then tries another name, and does not remove
+	// the sandbox that has this one.
+	if _, err := e.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_twice", Image: theImage}); !errors.Is(err, engine.ErrExists) {
+		t.Fatalf("a second sandbox under a name a sandbox already has: %v", err)
 	}
 	answered := make(chan error, 1)
 	go func() {

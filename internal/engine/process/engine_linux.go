@@ -344,7 +344,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 		return "", fmt.Errorf("%w: a sandbox with its network off cannot be made on this kernel. In the process isolation mode a sandbox is on this container's own network, and what keeps it off the network is Landlock refusing every TCP connection and every port but the sandbox's own; this kernel does not hold a process to those rules (Landlock ABI %d: %s). Create the sandbox with its network on, or run the daemon on a kernel whose Landlock governs ports", engine.ErrUnsupported, e.facts.LandlockABI, why)
 	}
 	if e.named(spec.Name) {
-		return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
+		return "", fmt.Errorf("%w: a sandbox named %q is already here", engine.ErrExists, spec.Name)
 	}
 	var gpus []string
 	if spec.GPU != nil {
@@ -372,7 +372,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	for _, b := range e.boxes {
 		if b.Name == spec.Name {
 			e.mu.Unlock()
-			return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
+			return "", fmt.Errorf("%w: a sandbox named %q is already here", engine.ErrExists, spec.Name)
 		}
 	}
 	lo, hi, err := nextPorts(e.list(), e.ports)

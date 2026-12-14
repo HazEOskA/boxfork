@@ -174,6 +174,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `[]`)
 		}
 
+	case p == "/containers/create" && r.URL.Query().Get("name") == "taken":
+		// The words of Docker 29.
+		f.fail(w, 409, `Conflict. The container name "/taken" is already in use by container "abc". You have to remove (or rename) that container to be able to reuse that name.`)
+
 	case p == "/containers/create":
 		f.mu.Lock()
 		f.createName = r.URL.Query().Get("name")
@@ -742,6 +746,10 @@ func TestErrorsAreMappedToSentinels(t *testing.T) {
 	}
 	if err := d.RemoveImage(ctx, "busy:1"); !errors.Is(err, ErrInUse) {
 		t.Fatalf("removing an image in use: %v", err)
+	}
+	// The manager tries another name on ErrExists, and removes nothing.
+	if _, err := d.Create(ctx, CreateSpec{Name: "taken", Image: "ubuntu:24.04"}); !errors.Is(err, ErrExists) || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("a create with a name that another container has: %v", err)
 	}
 }
 

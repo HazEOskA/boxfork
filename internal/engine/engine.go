@@ -202,6 +202,8 @@ type Engine interface {
 	// NetworkSubnets returns the address ranges of a network, such as
 	// "172.18.0.0/16": what its containers' traffic comes from.
 	NetworkSubnets(ctx context.Context, name string) ([]string, error)
+	// Create makes a container and does not start it. A name that another
+	// container has is ErrExists, and then the engine made nothing.
 	Create(ctx context.Context, spec CreateSpec) (id string, err error)
 	// CopyIn places files in a container, which need not be running.
 	CopyIn(ctx context.Context, id string, files []File) error
@@ -309,7 +311,7 @@ type Killer interface {
 	Kill(ctx context.Context, id string) error
 }
 
-// ErrExists reports a volume whose name is taken.
+// ErrExists reports a volume or a container whose name is taken.
 var ErrExists = errors.New("already exists")
 
 // ErrInUse reports an image or a volume that containers still depend on.

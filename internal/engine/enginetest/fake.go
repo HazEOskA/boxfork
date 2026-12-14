@@ -215,6 +215,16 @@ func (f *Fake) Containers() []Container {
 	return out
 }
 
+// Rename gives a container another name and other labels, as an earlier
+// build or a person can have made it.
+func (f *Fake) Rename(id, name string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.containers[id]; ok {
+		c.Spec.Name, c.Spec.Labels = name, maps.Clone(labels)
+	}
+}
+
 // Stop makes a container look like it died on its own.
 func (f *Fake) Stop(id string) {
 	f.mu.Lock()
@@ -363,6 +373,13 @@ func (f *Fake) Create(_ context.Context, spec engine.CreateSpec) (string, error)
 			// The real engine would quietly make an empty volume of that
 			// name. Callers are expected never to let it come to that.
 			return "", fmt.Errorf("create: volume %q does not exist", m.Volume)
+		}
+	}
+	// As the real engine: one name, one container. A create without a name
+	// gets one of the engine's own.
+	for _, c := range f.containers {
+		if spec.Name != "" && c.Spec.Name == spec.Name {
+			return "", fmt.Errorf("create: the name %q is taken by container %s: %w", spec.Name, c.ID, engine.ErrExists)
 		}
 	}
 	f.next++

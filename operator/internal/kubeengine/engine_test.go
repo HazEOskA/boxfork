@@ -332,7 +332,9 @@ func TestCreateAgainOfTheSameSandboxIsThatSandbox(t *testing.T) {
 	}
 	other := spec("boxfork-sbx_abc")
 	other.Labels = map[string]string{"boxfork.managed": "true", "boxfork.id": "sbx_other"}
-	if _, err := b.e.Create(ctx, other); err == nil || !strings.Contains(err.Error(), "exists already") {
+	// ErrExists: the manager then tries another name, and does not remove
+	// the Sandbox that has this one.
+	if _, err := b.e.Create(ctx, other); !errors.Is(err, engine.ErrExists) || !strings.Contains(err.Error(), "exists already") {
 		t.Fatalf("another sandbox under the same name: %v", err)
 	}
 }

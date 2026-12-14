@@ -409,6 +409,12 @@ func (d *Docker) Create(ctx context.Context, spec CreateSpec) (string, error) {
 		query.Set("name", spec.Name)
 	}
 	if err := d.call(ctx, "POST", "/containers/create", query, body, &out); err != nil {
+		// The engine refuses a create with 409 when another container has
+		// the name.
+		var api *APIError
+		if errors.As(err, &api) && api.Status == http.StatusConflict {
+			return "", fmt.Errorf("%w: %w", ErrExists, err)
+		}
 		return "", err
 	}
 	return out.Id, nil
