@@ -1077,14 +1077,16 @@ def reset_seen(sock: Any) -> bool:
     an error of TLS on most versions of Python, but on 3.9 a read after a
     send that took the reset gives an empty read: the end of the stream.
     The state of the connection under TLS says the same there as without.
+
+    The socket of an asyncio transport is asked in the same way.
     """
     platform = "linux" if sys.platform.startswith("linux") else sys.platform
     if platform not in _TCP_STATE:
         return False
     option, closed = _TCP_STATE[platform]
     try:
-        state = socket.socket.getsockopt(sock, socket.IPPROTO_TCP, option, 1)
-    except (OSError, ValueError):
+        state = sock.getsockopt(socket.IPPROTO_TCP, option, 1)
+    except (OSError, ValueError, TypeError):
         return False
     return len(state) == 1 and state[0] == closed
 

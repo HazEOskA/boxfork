@@ -100,7 +100,32 @@ for c in json.load(sys.stdin)["clusters"]:
 }
 no_sessions() { [ "$(sessions)" = 0 ]; }
 count() { [ -n "$1" ] && sh -c "$1" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '; }
-at_most() { n="$(count "$1")" && [ -n "$n" ] && [ "$n" -le "$2" ]; }
+# at_rest <command>: the count of connections while the cluster is at
+# rest: joined with its idle tunnels, and the same count in each read for 3
+# seconds. A count read while an idle tunnel that a call took is made again
+# is one short, and each count at rest after it then reads as a leftover.
+at_rest() {
+	tries=0
+	while [ "$tries" -lt 20 ]; do
+		tries=$((tries + 1))
+		until_true 600 joined || return 1
+		first="$(count "$1")"
+		[ -n "$first" ] || return 1
+		same=0
+		while [ "$same" -lt 6 ] && [ "$(count "$1")" = "$first" ]; do
+			same=$((same + 1))
+			sleep 0.5
+		done
+		if [ "$same" -ge 6 ]; then
+			echo "$first"
+			return 0
+		fi
+	done
+	return 1
+}
+# rested_at_most <command> <n>: the count at rest is at most n. A session
+# that left a connection open holds it at rest too, so this fails for it.
+rested_at_most() { n="$(at_rest "$1")" && [ "$n" -le "$2" ]; }
 joined() {
 	authed -fsS "$URL/v1/clusters" | $PY -c 'import json, sys
 for c in json.load(sys.stdin)["clusters"]:
@@ -122,9 +147,9 @@ fi
 c="$(cid "$sb")"
 check "the sandbox has a container, or a pod on Kubernetes" [ -n "$c" ]
 check "and no session runs in it yet" until_true 300 none_left "$c"
-# Before any session: what each count is with idle tunnels alone.
-ctl_before="$(count "${CONTROL_CONNS:-}")"
-daemon_before="$(count "${DAEMON_CONNS:-}")"
+# Before any session: what each count is with idle tunnels alone, at rest.
+ctl_before="$(at_rest "${CONTROL_CONNS:-}")"
+daemon_before="$(at_rest "${DAEMON_CONNS:-}")"
 [ -n "${CONTROL_CONNS:-}" ] && echo "      the control service holds $ctl_before connections with no session open"
 [ -n "${DAEMON_CONNS:-}" ] && echo "      the daemon holds $daemon_before connections to the control service with no session open"
 
@@ -168,10 +193,10 @@ one_cut() {
 	check "$name: the cluster is joined to the control service again" until_true 1800 joined
 	check "$name: the control service carries no session of the cluster" until_true 600 no_sessions
 	if [ -n "${CONTROL_CONNS:-}" ]; then
-		check "$name: the control service holds no connection of the session ($ctl_before before it)" until_true 600 at_most "$CONTROL_CONNS" "$ctl_before"
+		check "$name: the control service holds no connection of the session ($ctl_before at rest before it)" until_true 20 rested_at_most "$CONTROL_CONNS" "$ctl_before"
 	fi
 	if [ -n "${DAEMON_CONNS:-}" ]; then
-		check "$name: the daemon holds no tunnel of the session ($daemon_before before it)" until_true 600 at_most "$DAEMON_CONNS" "$daemon_before"
+		check "$name: the daemon holds no tunnel of the session ($daemon_before at rest before it)" until_true 20 rested_at_most "$DAEMON_CONNS" "$daemon_before"
 	fi
 	if [ "$name" != sandbox ]; then
 		check "$name: no helper and no program of the session is left in the sandbox" until_true 900 none_left "$bc"

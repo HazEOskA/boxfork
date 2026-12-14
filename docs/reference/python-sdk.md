@@ -588,8 +588,16 @@ The read then gets an end of the stream. So a program that sends while it reads 
 Over HTTPS, the TLS session that a send broke fails the next read on most versions of Python. Each failure of TLS on an open bridge is `BridgeCut`.
 On Python 3.9 the read after it gets an empty read in place of a failure. So the sync client asks for the state of the connection under TLS too.
 
-The async client needs no check: asyncio gives the failure of a send to the reader of the same connection.
+The async client gets the failure of a send in its reader: asyncio gives it to the reader of the same connection.
 That failure is a reset on Linux and a broken pipe on macOS. The async client reads each of them as `BridgeCut`.
+
+**An end with a reset under it.** An end can reach the client first and the reset right after it: a FIN, or over HTTPS an end without the goodbye of TLS.
+Then asyncio gives the read the end, and a send takes the reset after it.
+So the async client asks for the state of the connection too, when asyncio gives it the end ([aio.py](../../sdk/python/src/boxfork/aio.py), `_EndOfStream`). Its forward does the same.
+A connection that was reset by then is closed, and `recv` raises `BridgeCut`.
+
+Over HTTPS the async client asks only at that moment. After the end, asyncio closes the connection itself, and the state then shows that close.
+On Python 3.9 and 3.10, an ordinary end over HTTPS arrives after asyncio closed the socket, so there is no state to ask for. A reset there reaches the read as an error all the same.
 
 ```python
 from boxfork import BridgeCut

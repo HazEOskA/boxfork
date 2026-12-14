@@ -256,6 +256,7 @@ class AsyncPortStream:
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader, self._writer = reader, writer
+        self._end = _EndOfStream(writer)
         self._ended = False
         # Whether sendall gave the bridge a byte: only then can a close lose one.
         self._sent = False
@@ -276,10 +277,14 @@ class AsyncPortStream:
         only end that reads as one. See :data:`._api.ASYNC_READ_CUT_ERRORS`.
         """
         try:
-            return await self._reader.read(size)
+            piece = await self._reader.read(size)
         except _api.ASYNC_READ_CUT_ERRORS as e:
             self._cut_said = True
             raise _api.bridge_cut(e) from None
+        if not piece and size > 0 and not self._ended and self._end.reset():
+            self._cut_said = True
+            raise _api.bridge_cut(ConnectionResetError(_RESET_UNDER_THE_END))
+        return piece
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
@@ -425,10 +430,18 @@ class AsyncPortForward(PortForwardFields):
             local.close()
             return
         self._writers += [writer, local]
+        end = _EndOfStream(writer)
         to_port = asyncio.create_task(_pour(local_reader, writer, end=True))
         try:
             # What the port sent, to the local client.
             ended = await _pour(reader, local)
+            if ended is None and not to_port.done() and end.reset():
+                # The end of the bridge came with a reset under it (see
+                # _EndOfStream). The local client's end of its input, after
+                # which to_port is done, ends the write half of the bridge,
+                # and the state of a connection whose halves both ended
+                # says nothing.
+                ended = ConnectionResetError(_RESET_UNDER_THE_END)
             # A forward that is closing ended this bridge itself, so the
             # end of it says nothing about the sandbox: the local client
             # gets the end of its stream, and the bytes it did not read
@@ -609,6 +622,60 @@ async def _wait_closed(writer: asyncio.StreamWriter, seconds: float) -> None:
             await writer.wait_closed()
 
     await asyncio.wait([asyncio.ensure_future(quietly())], timeout=seconds)
+
+
+#: What a bridge says that read the end of its stream over a connection
+#: that the system had reset.
+_RESET_UNDER_THE_END = "the connection was reset under the end of the stream"
+
+
+class _EndOfStream:
+    """Whether the end of the stream of a bridge came with a reset of its
+    connection.
+
+    asyncio gives a reset to the reader of a stream as an error, also when a
+    send takes it: the failed send closes the transport with that error. So
+    the end of the stream of a bridge is an ordinary end unless an end came
+    first and the reset after it: a FIN, or over TLS an end with no goodbye
+    of TLS, and then the reset while this side still sends. A send then
+    takes the reset, and the read has already given the end. The sync
+    client reads the state of the TCP connection at the end, and this does
+    the same: a connection that the other side reset is closed.
+
+    It looks when asyncio gives the protocol the end, where the socket is
+    still open on each version of Python, and once more when the caller
+    reads the end. Over TLS the second look is left out: once the stream
+    ended, the transport of asyncio closes the connection itself, and the
+    state then says that close. On 3.9 and 3.10 an end over TLS with its
+    goodbye reaches the protocol only after the socket closed, so there is
+    nothing to look at; a reset there is an error of the read, as above.
+
+    The answer holds only while this side did not end its own write half,
+    as for the sync client (:func:`._api.reset_seen`).
+    """
+
+    def __init__(self, writer: asyncio.StreamWriter):
+        self._sock = writer.get_extra_info("socket")
+        self._tls = writer.get_extra_info("ssl_object") is not None
+        self._reset = False
+        protocol = writer.transport.get_protocol()
+        eof_received = protocol.eof_received
+
+        def watched() -> Any:
+            self._look()
+            return eof_received()
+        protocol.eof_received = watched
+
+    def _look(self) -> None:
+        sock = self._sock
+        if not self._reset and sock is not None and sock.fileno() >= 0:
+            self._reset = _api.reset_seen(sock)
+
+    def reset(self) -> bool:
+        """Whether a reset came under the end of the stream."""
+        if not self._tls:
+            self._look()
+        return self._reset
 
 
 def _drop(writer: asyncio.StreamWriter) -> None:
