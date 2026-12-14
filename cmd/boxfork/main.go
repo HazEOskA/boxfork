@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -157,9 +158,10 @@ func serve(args []string) error {
 	if fl.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q: boxfork serve takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
 	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	// Read before anything is started: a daemon told to use HTTPS must not
 	// come up on plain HTTP because of a wrong path.
-	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
+	tlsConf, err := tlsConfig(*tlsCert, *tlsKey, log)
 	if err != nil {
 		return err
 	}
@@ -186,7 +188,6 @@ func serve(args []string) error {
 		return err
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -498,17 +499,90 @@ func serveOn(srv *http.Server, ln net.Listener) error {
 }
 
 // tlsConfig reads the certificate the API is served with. Both files or
-// neither: neither means plain HTTP.
-func tlsConfig(certFile, keyFile string) (*tls.Config, error) {
+// neither: neither means plain HTTP. A certificate that is renewed in its
+// files is served from the next connection on, with no restart: see
+// tlsFiles.
+func tlsConfig(certFile, keyFile string, log *slog.Logger) (*tls.Config, error) {
 	if certFile == "" && keyFile == "" {
 		return nil, nil
 	}
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("--tls-cert and --tls-key go together: give both, or neither for plain HTTP")
 	}
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
+	c := &tlsFiles{certFile: certFile, keyFile: keyFile, log: log}
+	if err := c.read(); err != nil {
 		return nil, fmt.Errorf("reading the TLS certificate: %w", err)
 	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+	return &tls.Config{GetCertificate: c.get, MinVersion: tls.VersionTLS12}, nil
+}
+
+// tlsFiles is the certificate of the API and the two files it was read
+// from. A renewal, such as certbot's, puts new files where the old ones
+// were; the first handshake after either file changed reads them again. A
+// restart would end every terminal session and port bridge, and the
+// sandboxes would gain nothing from it.
+//
+// While the two files do not make a pair, as when certbot has replaced the
+// key and not yet the certificate, the certificate from before stays in
+// use, and the next change is read again.
+type tlsFiles struct {
+	certFile, keyFile string
+	log               *slog.Logger
+
+	mu     sync.Mutex
+	pair   *tls.Certificate
+	seen   [2]os.FileInfo // the files when pair was read
+	failed [2]os.FileInfo // the files when a read last failed
+	err    string         // the error of that read, said once
+}
+
+// read reads the two files into pair. The files are looked at before they
+// are read: a change in between is then read again at the next handshake,
+// and never missed.
+func (c *tlsFiles) read() error {
+	var now [2]os.FileInfo
+	for i, name := range []string{c.certFile, c.keyFile} {
+		fi, err := os.Stat(name)
+		if err != nil {
+			return err
+		}
+		now[i] = fi
+	}
+	pair, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
+	if err != nil {
+		c.failed = now
+		return err
+	}
+	c.pair, c.seen, c.failed = &pair, now, [2]os.FileInfo{}
+	return nil
+}
+
+func (c *tlsFiles) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.unchanged(c.seen) || c.unchanged(c.failed) {
+		return c.pair, nil
+	}
+	if err := c.read(); err != nil {
+		if err.Error() != c.err {
+			c.err = err.Error()
+			c.log.Warn("the TLS certificate in its files changed and cannot be read; the one from before is still served", "cert", c.certFile, "key", c.keyFile, "error", err)
+		}
+		return c.pair, nil
+	}
+	c.err = ""
+	c.log.Info("serving the TLS certificate from its files again, as they changed", "cert", c.certFile, "not_after", c.pair.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	return c.pair, nil
+}
+
+// unchanged reports whether both files are the ones in was: the same file,
+// with the same time and size.
+func (c *tlsFiles) unchanged(was [2]os.FileInfo) bool {
+	for i, name := range []string{c.certFile, c.keyFile} {
+		fi, err := os.Stat(name)
+		if err != nil || was[i] == nil || !os.SameFile(fi, was[i]) || !fi.ModTime().Equal(was[i].ModTime()) || fi.Size() != was[i].Size() {
+			return false
+		}
+	}
+	return true
 }

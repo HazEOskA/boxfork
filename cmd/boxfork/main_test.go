@@ -9,7 +9,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -32,16 +34,34 @@ func TestIsLoopback(t *testing.T) {
 	}
 }
 
+var discard = slog.New(slog.DiscardHandler)
+
 // selfSigned writes a certificate for 127.0.0.1 and its key, and returns the
 // two paths and the certificate.
 func selfSigned(t *testing.T) (certFile, keyFile string, cert *x509.Certificate) {
+	t.Helper()
+	certPEM, keyPEM, cert := newPair(t, 1)
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile, cert
+}
+
+// newPair makes a certificate for 127.0.0.1 with this serial number, and its
+// key, both in PEM.
+func newPair(t *testing.T, serial int64) (certPEM, keyPEM []byte, cert *x509.Certificate) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
+		SerialNumber: big.NewInt(serial),
 		Subject:      pkix.Name{CommonName: "boxfork test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
@@ -57,42 +77,120 @@ func selfSigned(t *testing.T) (certFile, keyFile string, cert *x509.Certificate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	certFile, keyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cert, err = x509.ParseCertificate(der)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return certFile, keyFile, cert
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), cert
+}
+
+// A renewal puts new files where the old ones were, as certbot does: it
+// writes the new pair beside the old one and then points the two links at
+// it, the key first. A client sees the new certificate at its next
+// connection, with no restart of the daemon, and between the two links it
+// still gets the old certificate, not an error.
+func TestTLSConfigServesARenewedCertificate(t *testing.T) {
+	dir := t.TempDir()
+	certLink, keyLink := filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")
+	pool := x509.NewCertPool()
+	// renew writes pair n beside the others and points one link, or both,
+	// at it.
+	write := func(n int64) {
+		certPEM, keyPEM, cert := newPair(t, n)
+		pool.AddCert(cert)
+		for name, b := range map[string][]byte{fmt.Sprintf("cert%d.pem", n): certPEM, fmt.Sprintf("key%d.pem", n): keyPEM} {
+			if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := func(target, name string) {
+		tmp := name + ".new"
+		if err := os.Symlink(target, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(1)
+	link("cert1.pem", certLink)
+	link("key1.pem", keyLink)
+
+	conf, err := tlsConfig(certLink, keyLink, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{TLSConfig: conf, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })}
+	go serveOn(srv, ln)
+	defer srv.Close()
+	// served returns the serial number of the certificate that a new
+	// connection gets.
+	served := func() int64 {
+		t.Helper()
+		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{RootCAs: pool})
+		if err != nil {
+			t.Fatalf("a new connection: %v", err)
+		}
+		defer c.Close()
+		return c.ConnectionState().PeerCertificates[0].SerialNumber.Int64()
+	}
+	if got := served(); got != 1 {
+		t.Fatalf("before the renewal: certificate %d, want 1", got)
+	}
+
+	write(2)
+	link("key2.pem", keyLink)
+	if got := served(); got != 1 {
+		t.Errorf("with the new key and the old certificate: certificate %d, want the one from before, 1", got)
+	}
+	link("cert2.pem", certLink)
+	if got := served(); got != 2 {
+		t.Errorf("after the renewal: certificate %d, want the renewed one, 2", got)
+	}
+
+	// The same for a file that is written over in place, and the files of
+	// a later renewal are read too.
+	write(3)
+	for from, to := range map[string]string{"cert3.pem": "cert2.pem", "key3.pem": "key2.pem"} {
+		b, err := os.ReadFile(filepath.Join(dir, from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, to), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := served(); got != 3 {
+		t.Errorf("after the files were written over: certificate %d, want 3", got)
+	}
 }
 
 func TestTLSConfig(t *testing.T) {
 	// Neither file: plain HTTP, and that is not an error.
-	if conf, err := tlsConfig("", ""); conf != nil || err != nil {
+	if conf, err := tlsConfig("", "", discard); conf != nil || err != nil {
 		t.Fatalf("neither: %v, %v", conf, err)
 	}
 	certFile, keyFile, cert := selfSigned(t)
 	// One without the other is a mistake, not plain HTTP.
 	for _, pair := range [][2]string{{certFile, ""}, {"", keyFile}} {
-		if conf, err := tlsConfig(pair[0], pair[1]); conf != nil || err == nil || !strings.Contains(err.Error(), "go together") {
+		if conf, err := tlsConfig(pair[0], pair[1], discard); conf != nil || err == nil || !strings.Contains(err.Error(), "go together") {
 			t.Errorf("%q and %q: %v, %v", pair[0], pair[1], conf, err)
 		}
 	}
 	// Nor is a file that cannot be read, or the two the wrong way round.
-	if conf, err := tlsConfig(filepath.Join(t.TempDir(), "none.pem"), keyFile); conf != nil || err == nil {
+	if conf, err := tlsConfig(filepath.Join(t.TempDir(), "none.pem"), keyFile, discard); conf != nil || err == nil {
 		t.Errorf("a certificate that is not there: %v, %v", conf, err)
 	}
-	if conf, err := tlsConfig(keyFile, certFile); conf != nil || err == nil {
+	if conf, err := tlsConfig(keyFile, certFile, discard); conf != nil || err == nil {
 		t.Errorf("the two swapped: %v, %v", conf, err)
 	}
 
-	conf, err := tlsConfig(certFile, keyFile)
+	conf, err := tlsConfig(certFile, keyFile, discard)
 	if err != nil {
 		t.Fatal(err)
 	}

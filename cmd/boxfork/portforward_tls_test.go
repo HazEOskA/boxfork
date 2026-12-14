@@ -24,7 +24,7 @@ import (
 // speaks TLS and still leaves HTTP/2.
 func TestAPortBridgeOnADaemonThatServesHTTPS(t *testing.T) {
 	certPath, keyPath := certFiles(t)
-	conf, err := tlsConfig(certPath, keyPath)
+	conf, err := tlsConfig(certPath, keyPath, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
