@@ -12,18 +12,24 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 - The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
   The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
-  **Change your scripts:** find the container of a sandbox with `docker ps --filter label=boxfork.id=<sandbox ID>`, not by its name.
+  **Change your scripts:** find the container of a sandbox with `docker ps -a --filter label=boxfork.id=<sandbox ID>`, not by its name.
   At its start, the daemon renames each container of 0.4.1 or earlier that has the ID of its sandbox in its name. The sandboxes continue to run.
 
   On Kubernetes, the API service gives its new Sandbox objects and their pods such names too. The ID of the sandbox is in `spec.labels` of the Sandbox object.
 - At its start, the daemon removes a container without a record only when the container has the mark of this daemon. The mark is in the new label `boxfork.daemon`.
-  It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID. Before, it removed each such container, also those of a second daemon on the same engine.
-  The state file keeps the mark. Without the state file, the next start removes none of the containers of before: remove them by hand.
+  It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID and the two marks. Before, it removed each such container, also those of a second daemon on the same engine.
+  The state file keeps the mark with the identity of the data directory, so a copy of the directory gets a mark of its own. Without the state file, the next start removes none of the containers of before: remove them by hand.
+
+  A start that drops a sandbox because its container stopped also removes that container. The trial containers of the checks of gVisor have the mark, so a start removes those that a daemon left.
+  A container that the daemon leaves can hold a volume, a snapshot or a GPU. The refusal of the call then names it and the command that removes it.
 
   A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
+  [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
   [Decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
 
 ### Added
+
+- The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
 
 - A plugin for Claude Code ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). This command gives Claude Code the MCP server `boxfork mcp` and the skill for the agent:
 

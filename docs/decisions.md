@@ -2115,9 +2115,17 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - At its start, the daemon finds the container of each record by the container ID in the state file, as before.
   It gives a new random name to each such container whose name has the ID of its sandbox. Docker then answers for the new name only.
 - Each container of a sandbox has the label `boxfork.daemon` with the mark of its daemon. The daemon makes the mark at its first start and keeps it in the state file.
+  The daemon reads the mark before its checks of gVisor, so the trial containers of those checks have it too.
+- The state file keeps the identity of the data directory with the mark. That identity is the identity of the file system (`f_fsid` of `statfs`) and the inode of the directory.
+  If the identity is not the one in the file, the directory is a copy. The daemon then makes a new mark and keeps the old one as `copied_from`.
+  A state file of the first build with a mark has no identity: the daemon keeps the mark and writes the identity.
 - At its start, the daemon removes a container without a record only when it has the mark of this daemon.
   It must also have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
-  It leaves each other one and writes a warning. While such a container runs, the daemon gives its GPUs to no sandbox.
+  It leaves each other one and writes a warning with the two marks. While such a container runs, the daemon gives its GPUs to no sandbox.
+- A container that a record names is the daemon's own, also without a mark. When the start drops the record because the container stopped, it removes the container.
+- Such a container can hold a volume, a snapshot or a GPU. The refusal of the delete or of the create then names it.
+  The message says that the daemon does not remove it, and gives `docker rm -f`.
+- `GET /v1/info` gives the mark in the field `mark`. The mark is not a secret.
 
 **Reason.**
 
@@ -2125,6 +2133,9 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - The daemon cannot close `127.0.0.11` for a container, because it sets no firewall rule in the network of a container.
 - The start found the containers by their IDs in the state file already, not by their names. Thus an upgrade finds each sandbox of 0.4.1, and a rename takes the ID out of the old names.
 - A removal deletes work that nobody can get back (decision 34). A container without the mark can be one of a different daemon, so a person decides.
+- A copy of a data directory is an ordinary thing: a backup, a restore, a test of an upgrade. With the mark alone, the copy had the mark of the original. It then removed the new sandboxes of the original.
+  The identity of the directory tells the copy from the original. A rename keeps the inode, and a remount keeps the identity of the file system: ext4 and btrfs give their UUID there.
+- A wrong guess of a copy costs a new mark and leftovers that stay, and removes nothing. A wrong guess of the same directory can remove the sandboxes of another daemon. So the identity holds more than it must.
 - Ten random bytes make a second container with the same name improbable, but the engine can still refuse a name. A removal of the container that has the name removes the work of someone else.
 
 **Other choices.**
@@ -2132,6 +2143,8 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - Keep the names, and keep a trusted sandbox from `127.0.0.11`. Not selected: the daemon sets no rule in the network of a container, and `--isolation container` has the same exposure.
 - A network for each sandbox, so that the name server answers only about the sandbox itself. Not selected: each sandbox then needs a bridge and a range of addresses, and the firewall rules of the metadata service follow each network.
 - A mark from the path of the data directory. Not selected: two daemons in two containers with the same path and one engine get the same mark.
+- The device number and the inode of the data directory. Not selected: the device number of a file system can change at a remount or a restart. Examples are overlayfs, btrfs and a device mapper.
+- A file with an identity in the data directory. Not selected: a copy of the directory copies the file too.
 - A start that removes each container of 0.4.1 without a record, as before. Not selected: it can be the container of a different daemon.
 
 **Cost.**
@@ -2141,10 +2154,11 @@ That rule also removed the sandboxes of a second daemon on the same engine.
 - A trusted sandbox still gets the address and the random name of each sandbox with network, and thus their number.
 - Each script of a person that uses the name `boxfork-<ID>` must change.
 - A leftover container of 0.4.1 without a record stays after an upgrade, and a person must remove it.
-  So does a trial container of a daemon that stopped in its start, because the daemon makes it before it reads its mark.
 - A state file that is gone takes the mark with it. The next start then leaves each container, and a person must remove them.
+- A copy of a data directory beside its original still holds the records of the sandboxes of before the copy. Two daemons then use those containers, so the documentation tells a person not to do it.
+- On a file system that gives itself no stable identity, a remount gives the directory a new identity, and the daemon takes a new mark. It removes nothing, but the leftovers of the old mark stay.
 - A daemon of 0.4.1 or earlier removes each container of another daemon on its engine. A downgrade keeps the sandboxes of its own state file, also those with the new names.
 - Two daemons on one engine still share the volumes and the network. Issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) stays open.
 - The API service on Kubernetes uses the same manager, so its new Sandbox objects and their pods get the random names too.
 
-Source: `containerName`, `rename`, `boot` and `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `Create` and `Rename` in [internal/engine/docker.go](../internal/engine/docker.go). [security.md](security.md#limits-of-the-trusted-level) gives what a trusted sandbox can still learn.
+Source: `containerName`, `rename`, `boot`, `leave`, `heldBy` and `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `Mark` and `settleMark` in [internal/sandbox/state.go](../internal/sandbox/state.go). `folderID` in [internal/sandbox/folder_linux.go](../internal/sandbox/folder_linux.go). `Create` and `Rename` in [internal/engine/docker.go](../internal/engine/docker.go). [security.md](security.md#limits-of-the-trusted-level) gives what a trusted sandbox can still learn.

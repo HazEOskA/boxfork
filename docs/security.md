@@ -1407,9 +1407,16 @@ These rules limit what it removes and what it reads:
 - It removes each container with no record in the state file that has the mark of this daemon. The container must also have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
   It does not remove a container that has only the label or only the name.
 - The mark is the label `boxfork.daemon`. The daemon makes its mark at its first start and keeps it in the state file.
+  The trial containers of its checks of gVisor also have the mark, so a start removes them when a daemon stopped before it did.
+- The mark belongs to one data directory. The state file keeps with the mark the identity of the directory: the identity of its file system and its inode.
+  A copy of the directory gets a new mark at its first start. Thus a daemon on the copy does not remove the containers of the original.
+  A restart, a move of the directory on the same file system, and an upgrade keep the mark. [Decision 43](decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the identity.
+- The mark is not a secret. `GET /v1/info` gives it, and each container has it in a label.
 - It does not remove a container with the mark of a different daemon, or with no mark. A container of 0.4.1 or earlier has no mark.
-  It writes the ID and the name of each such container to its log. While such a container runs, the daemon gives its GPUs to no sandbox.
+  It writes the ID, the name and the two marks of each such container to its log. While such a container runs, the daemon gives its GPUs to no sandbox.
+  Such a container can hold a volume, a snapshot or a GPU. The refusal of the call then names the container and gives the command that removes it.
 - It finds the container of each record by the ID of the container in the state file, not by the name.
+  If it drops a record because the container stopped, it removes that container. The record proves that the container is its own, also without a mark.
 - It gives a new name to each container of a record that has the ID of its sandbox in its name. A daemon of 0.4.1 or earlier made such names.
 - It filters the list of containers itself. It does not rely on the label filter of the engine.
 - It does not start with a state file that it cannot read, and it does not replace the file with an empty one.
@@ -1452,6 +1459,10 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **Two daemons on one engine.** The second daemon does not remove the containers of the first one, because they have the mark of the first daemon.
   The two daemons still share the volumes and the network `boxfork`, and no code refuses the second daemon.
   A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
+- **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
+  Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.
+- **A file system that gives itself no stable identity.** On such a file system a remount can change the identity of the data directory. The daemon then takes a new mark, as for a copy.
+  It removes nothing for that, but it leaves the leftovers with the old mark, and a person must remove them.
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
 - **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox, and code there can change them.
   The effect stays in that sandbox: for example, a sandbox can stop its own suspend.

@@ -446,11 +446,26 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 
 - The installer upgrades boxfork in place. The sandboxes continue to run, and the service keeps its settings.
 - For a specific release, use `download/<tag>` in place of `latest/download`.
+  To go back to 0.4.1 or earlier, read [Go back to 0.4.1 or earlier](#go-back-to-041-or-earlier) first.
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.
 - The daemon replaces the waiting sandboxes of the pools, because the build changed.
 - The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
 
 [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
+
+#### Go back to 0.4.1 or earlier
+
+A daemon of 0.4.1 or earlier keeps each sandbox of its state file, also a sandbox in a container with a random name. It finds the container by its ID.
+At its start, it also does these things:
+
+- It removes each container with the label `boxfork.managed=true` and a name that starts with `boxfork-` that its state file does not have.
+  These are the sandboxes of a different daemon on the same engine, the containers that this build left alone, and the leftover trial containers.
+- It writes the state file without the mark. The next start of a later build makes a new mark.
+  That start leaves the containers with the old mark that no record has, and you must remove them.
+- It names each new container `boxfork-<sandbox ID>` again, so the name server of Docker gives these IDs to a trusted sandbox.
+  The next start of a later build gives these containers new names.
+
+Thus a downgrade loses the sandboxes of each other daemon on the engine. Before the downgrade, list the containers as [The containers of the sandboxes](troubleshooting.md#the-containers-of-the-sandboxes) shows.
 
 ### See that it is healthy
 
@@ -558,6 +573,7 @@ These items come from that page and from [install.md](install.md). Each item giv
   Before you make the image, run `sudo systemctl stop boxfork` and `sudo rm /var/lib/boxfork/api-key`.
   Each new machine then writes its own key. See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
 - **Run one daemon for each Docker.** A second daemon does not remove the containers of the first one, but the two daemons share the volumes and the network `boxfork`.
+  Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own, but the two daemons then hold the same sandboxes of before the copy.
   A daemon of 0.4.1 or earlier removes the sandboxes of the other daemon at its start.
   `docker ps -a --filter label=boxfork.managed=true` shows each container that a daemon made.
 - **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.

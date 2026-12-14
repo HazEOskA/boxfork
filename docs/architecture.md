@@ -976,29 +976,29 @@ At its start, the daemon compares the state file with the engine. It keeps the r
 
 Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
-1. `serve` reads the flags and the TLS files. `engine.NewDocker` makes the engine client, and `Engine.Info` makes sure that the engine answers.
+1. `serve` reads the flags and the TLS files. `sandbox.Mark` reads the mark of the daemon from the state file, or makes it. `engine.NewDocker` makes the engine client, and `Engine.Info` makes sure that the engine answers.
    With `--allow-trusted`, `sandbox.DetectTrusted` selects the plain runtime of a trusted sandbox, and a trial container proves it.
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
 3. `gpu.NewAllocator` reads the GPUs one time with `nvidia-smi`. With zero GPUs, the daemon has no GPU allocator.
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.
 5. `sandbox.New` starts. `ensureDefaultVolumes` makes each default volume that does not exist.
 6. `loadState` reads the state file. A file that is not correct JSON stops the start.
-   The file keeps the mark of the daemon. A file of 0.4.1 or earlier has no mark, and `New` makes one.
+   The file keeps the mark of the daemon and the identity of the data directory. `settleMark` makes a new mark for a file of 0.4.1 or earlier. It also makes one for a copy of a data directory.
 7. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
 8. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
 9. `New` keeps each pool record, unless its snapshot is gone.
 10. `New` gets the containers with the label `boxfork.managed=true` from `Engine.List`.
 11. `New` keeps a suspended record with no container only if its `Disk` snapshot exists. It clears the GPUs of the record.
 12. A record with the state `suspended` and a container becomes `running`.
-13. `New` drops a record if its container is gone or does not run.
+13. `New` drops a record if its container is gone or does not run. Step 18 removes a container that does not run, because the record proves that it is the daemon's own.
 14. For a record with GPUs, `Allocator.Restore` gives the GPUs to the sandbox again.
 15. `New` drops a GPU record if the machine has no GPUs now. It also drops the record if another sandbox holds one of its GPUs.
 16. If the record and the container disagree about pause, `markPaused` or `markResumed` corrects the record.
 17. `New` adds each kept sandbox as a user of its `Snapshot` and its `Disk` snapshot.
     0.4.1 and earlier put the ID of the sandbox in the name of its container. `rename` gives such a container a new random name.
-18. `New` removes each boxfork container with the mark of this daemon that no kept record owns.
-    It leaves each other one and writes a warning. While such a container runs, `Restore` holds its GPUs under `leftover-<container ID>`.
-    The trial containers of steps 1 and 2 have no mark. The daemon makes them before it reads the state file.
+18. `New` removes each boxfork container with the mark of this daemon that no kept record owns. It also removes the container of a dropped record.
+    The trial containers of steps 1 and 2 have the mark too.
+    It leaves each other one and writes a warning with the two marks. While such a container runs, `Restore` holds its GPUs under `leftover-<container ID>`.
 19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
 20. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
     If the daemon does not permit trusted sandboxes now, `New` writes a warning with the trusted sandboxes that stay. It does not drop them.

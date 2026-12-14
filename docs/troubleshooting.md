@@ -82,14 +82,22 @@ The name holds no ID of a sandbox. The label `boxfork.id` of the container holds
 To find the container of a sandbox, use the label:
 
 ```sh
-docker ps --filter label=boxfork.id=<sandbox ID>
+docker ps -a --filter label=boxfork.id=<sandbox ID>
 ```
 
 A reset can take the container of a waiting sandbox of a pool. That container keeps the label of the waiting sandbox, so the command shows no container.
 The record of the sandbox in `state.json` then has the ID of its container in `container_id`.
 
 At its start, the daemon removes a container that it has no record of only when the container has its mark, in the label `boxfork.daemon`.
-For each other container of boxfork without a record, it writes this warning to its log, with the ID and the name of the container:
+`boxfork info` gives the mark of the daemon. The mark is not a secret.
+This command lists each container of boxfork, with its mark, its sandbox and its state:
+
+```sh
+docker ps -a --filter label=boxfork.managed=true --format '{{.ID}}  {{.Label "boxfork.daemon"}}  {{.Label "boxfork.id"}}  {{.State}}  {{.Names}}'
+```
+
+A container without a mark comes from 0.4.1 or earlier. A trial container has the ID `probe` or `check` in place of a sandbox.
+The daemon leaves each container of boxfork without a record and without its mark. It writes this warning to its log, with the ID, the name and the two marks:
 
 `leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it`
 
@@ -97,9 +105,11 @@ Such a container comes from one of these:
 
 - a daemon of 0.4.1 or earlier
 - a different daemon on the same engine
+- a copy of the data directory, which has a mark of its own
 - a state file that is gone
 
-While it runs, the daemon gives its GPUs to no sandbox. If no other daemon uses it, remove it:
+While it runs, the daemon gives its GPUs to no sandbox. A delete of a volume or a snapshot that it holds gets `in_use`, and the message names the container.
+Compare the mark of the container with the mark of each daemon on the engine. If no daemon has its mark, and no daemon has a record of it, remove it:
 
 ```sh
 docker rm -f <container ID>
