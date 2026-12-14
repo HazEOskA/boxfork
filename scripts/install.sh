@@ -347,7 +347,7 @@ fi
 WAS_CERTBOT="$(setting BOXFORK_TLS_DOMAIN)"
 # The address that --tls-domain moved the API from, recorded by the run that
 # moved it; empty where a person chose the address.
-LISTEN_BEFORE_TLS="$(setting BOXFORK_LISTEN_BEFORE_TLS)"
+LISTEN_BEFORE_TLS="$(setting BOXFORK_TLS_MOVED_FROM)"
 [ -n "$LISTEN" ] || LISTEN="$(setting BOXFORK_LISTEN)"
 [ -n "$LISTEN" ] || LISTEN=127.0.0.1:7070
 [ -z "$LISTEN_GIVEN" ] || LISTEN_BEFORE_TLS=""
@@ -1181,7 +1181,7 @@ install_service() {
 	# last of them, and is written once.
 	grep -v -e '^#boxfork# ' -e '^[[:space:]]*BOXFORK_LISTEN[[:space:]]*=' -e '^[[:space:]]*BOXFORK_ISOLATION[[:space:]]*=' \
 		-e '^[[:space:]]*BOXFORK_TLS_CERT[[:space:]]*=' -e '^[[:space:]]*BOXFORK_TLS_KEY[[:space:]]*=' -e '^[[:space:]]*BOXFORK_EXTRA_ARGS[[:space:]]*=' \
-		-e '^[[:space:]]*BOXFORK_TLS_DOMAIN[[:space:]]*=' -e '^[[:space:]]*BOXFORK_LISTEN_BEFORE_TLS[[:space:]]*=' \
+		-e '^[[:space:]]*BOXFORK_TLS_DOMAIN[[:space:]]*=' -e '^[[:space:]]*BOXFORK_TLS_MOVED_FROM[[:space:]]*=' \
 		-e '^# Settings for the boxfork service\.' -e '^# Sandboxes keep running across a restart\.' -e '^# More flags for "boxfork serve"' \
 		"$ETC_DIR/boxfork.env" >"$WORK/kept.env" || true
 	{
@@ -1203,7 +1203,7 @@ BOXFORK_EXTRA_ARGS=$EXTRA_ARGS
 #boxfork# (--tls-domain), and the address that --tls-domain moved the API from, which
 #boxfork# --no-tls goes back to. Empty when they do not apply.
 BOXFORK_TLS_DOMAIN=$(if [ -n "$(certbot_name "$TLS_CERT")" ]; then printf %s "$TLS_DOMAIN"; fi)
-BOXFORK_LISTEN_BEFORE_TLS=$(if https; then printf %s "$LISTEN_BEFORE_TLS"; fi)
+BOXFORK_TLS_MOVED_FROM=$(if https; then printf %s "$LISTEN_BEFORE_TLS"; fi)
 EOF
 		cat "$WORK/kept.env"
 	} >"$ETC_DIR/boxfork.env.new"

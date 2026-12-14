@@ -514,7 +514,7 @@ The installer writes five settings of the service and two lines for itself to `/
 | `BOXFORK_TLS_KEY` | `--tls-key` | empty | The private key file. Empty means plain HTTP. |
 | `BOXFORK_EXTRA_ARGS` | `--extra-args` | empty | More flags for `boxfork serve`, written as on a command line. |
 | `BOXFORK_TLS_DOMAIN` | `--tls-domain` | empty | For the installer only: the name of the certificate of certbot that the service uses. |
-| `BOXFORK_LISTEN_BEFORE_TLS` | none | empty | For the installer only: the address that `--tls-domain` moved the API from. `--no-tls` puts the API back on it. |
+| `BOXFORK_TLS_MOVED_FROM` | none | empty | For the installer only: the address that `--tls-domain` moved the API from. `--no-tls` puts the API back on it. |
 
 The file that a first installation writes:
 
@@ -536,7 +536,7 @@ BOXFORK_EXTRA_ARGS=
 #boxfork# (--tls-domain), and the address that --tls-domain moved the API from, which
 #boxfork# --no-tls goes back to. Empty when they do not apply.
 BOXFORK_TLS_DOMAIN=
-BOXFORK_LISTEN_BEFORE_TLS=
+BOXFORK_TLS_MOVED_FROM=
 ```
 
 Rules for the file:

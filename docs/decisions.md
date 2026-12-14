@@ -2137,7 +2137,7 @@ Issue [#63](https://github.com/mvplab-ai/boxfork/issues/63) asked for the one se
   It also compares the time at which the inode changed, which a copy in place with `cp -p` cannot keep.
   Until the key and the certificate agree, it serves the certificate from before. It writes a warning only if they disagree for more than 10 seconds, longer than the swap of certbot.
 - The key stays where certbot puts it. The daemon runs as root and reads it there. The installer changes no permission in `/etc/letsencrypt`.
-- The installer writes the name and the address that it moved the API from in the settings file, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_LISTEN_BEFORE_TLS`.
+- The installer writes the name and the address that it moved the API from in the settings file, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_TLS_MOVED_FROM`.
   The service does not read them. `--no-tls` puts the API back on that address, so plain HTTP does not stay on an address that the installer selected.
   An uninstall, or a run that turns HTTPS off, says that the certificate stays and gives `certbot delete --cert-name <name>`.
 

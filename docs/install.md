@@ -356,7 +356,7 @@ If you do not give `--listen`, and the address of the API is on the loopback int
 The installer says this before it asks the authority, and again at the end.
 The API is then open to the internet, and each holder of the API key can use it.
 
-The installer writes the name and the address from before in `/etc/boxfork/boxfork.env`, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_LISTEN_BEFORE_TLS`.
+The installer writes the name and the address from before in `/etc/boxfork/boxfork.env`, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_TLS_MOVED_FROM`.
 A later run with `--no-tls` puts the API back on that address.
 Thus the API does not stay on plain HTTP on an address that the installer selected.
 An address that you give with `--listen` stays.

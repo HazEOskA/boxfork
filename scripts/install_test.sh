@@ -1625,10 +1625,10 @@ status 0
 [ "$(grep -n 'The API moves from 127.0.0.1:8080 to 0.0.0.0:443' "$M/out" | cut -d: -f1)" -lt "$(grep -n 'Asking it for a certificate' "$M/out" | cut -d: -f1)" ] || fail "the move was not said before the authority was asked"
 says "It is then open to the internet on port 443, and each holder of the API key can use it."
 says "The API moved from 127.0.0.1:8080 to 0.0.0.0:443: it is open to the internet on"
-file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN=box.example.com"; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN_BEFORE_TLS=127.0.0.1:8080"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN=box.example.com"; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_MOVED_FROM=127.0.0.1:8080"
 install --from "$M/boxfork" --no-tls
 status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:8080"; says "the API is back on 127.0.0.1:8080"
-file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN="; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN_BEFORE_TLS="
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN="; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_MOVED_FROM="
 # An address that a person gives is the person's: --no-tls keeps it.
 install --from "$M/boxfork" --tls-domain box.example.com --listen 0.0.0.0:8443
 install --from "$M/boxfork" --no-tls
