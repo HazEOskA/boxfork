@@ -31,6 +31,12 @@ TLS_KEY="${BOXFORK_TLS_KEY-}"
 TLS_SET=""
 [ -z "$TLS_CERT$TLS_KEY" ] || TLS_SET=yes
 NO_TLS="${BOXFORK_NO_TLS:-no}"
+# A domain name that points at this machine. certbot gets a certificate for
+# it and renews it, and the two settings above are set to its files. The
+# e-mail and the ACME directory are for certbot only.
+TLS_DOMAIN="${BOXFORK_TLS_DOMAIN-}"
+TLS_EMAIL="${BOXFORK_TLS_EMAIL-}"
+ACME_SERVER="${BOXFORK_TLS_ACME_SERVER-}"
 ENGINE_ONLY="${BOXFORK_ENGINE_ONLY:-no}"
 REQUIRE_DAEMON="${BOXFORK_REQUIRE_DAEMON:-no}"
 INSTALL_DOCKER="${BOXFORK_INSTALL_DOCKER:-yes}"
@@ -88,6 +94,19 @@ Options:
   --tls-key <file>         (PEM, with its chain) and this private key; give
                            both, as full paths
   --no-tls                 go back to plain HTTP on a machine set up for HTTPS
+  --tls-domain <name>      serve the API over HTTPS for this domain name, with
+                           a certificate that certbot gets and renews. The
+                           name must point at this machine, and port 80 must
+                           be open to the internet. Without --listen, an API
+                           on the loopback address moves to 0.0.0.0:443. With
+                           this option you accept the terms of the certificate
+                           authority (Let's Encrypt, unless --tls-acme-server
+                           is given)
+  --tls-email <address>    an e-mail for the account at the authority; with
+                           none, certbot makes the account without one
+  --tls-acme-server <url>  the ACME directory to ask instead of Let's
+                           Encrypt, such as its staging service:
+                           https://acme-staging-v02.api.letsencrypt.org/directory
   --extra-args "<flags>"   more flags for "boxfork serve", such as
                            "--max-sandboxes 50"; replaces the ones given before
   --no-docker              do not install Docker if it is missing
@@ -101,16 +120,18 @@ Options:
                            no boxfork binary, no service. For a machine that
                            runs the daemon as a container
   --uninstall              remove the service and the binary; keeps the data
-                           in /var/lib/boxfork, Docker and gVisor
+                           in /var/lib/boxfork, Docker, gVisor and a
+                           certificate of certbot
   -h, --help               show this
 
 Run again, it upgrades in place: sandboxes keep running, and the service
-keeps the settings (--listen, --isolation, --tls-cert and --tls-key,
---extra-args) it was not given anew.
+keeps the settings (--listen, --isolation, the certificate of --tls-cert and
+--tls-key or of --tls-domain, --extra-args) it was not given anew.
 
 Every option can also be given as an environment variable, which is how a
 cloud startup script passes them: BOXFORK_FROM, BOXFORK_SHA256,
 BOXFORK_LISTEN, BOXFORK_ISOLATION, BOXFORK_TLS_CERT, BOXFORK_TLS_KEY,
+BOXFORK_TLS_DOMAIN, BOXFORK_TLS_EMAIL, BOXFORK_TLS_ACME_SERVER,
 BOXFORK_EXTRA_ARGS, and BOXFORK_INSTALL_DOCKER, BOXFORK_INSTALL_GVISOR,
 BOXFORK_INSTALL_NVIDIA_TOOLKIT, BOXFORK_SERVICE, BOXFORK_SELF_TEST set to
 "no", BOXFORK_ENGINE_ONLY, BOXFORK_NO_TLS, BOXFORK_REQUIRE_DAEMON set to
@@ -139,6 +160,12 @@ while [ "$#" -gt 0 ]; do
 	--tls-key) need_value "$@"; TLS_KEY="$2"; TLS_SET=yes; NO_TLS=no; shift 2 ;;
 	--tls-key=*) TLS_KEY="${1#*=}"; TLS_SET=yes; NO_TLS=no; shift ;;
 	--no-tls) NO_TLS=yes; shift ;;
+	--tls-domain) need_value "$@"; TLS_DOMAIN="$2"; shift 2 ;;
+	--tls-domain=*) TLS_DOMAIN="${1#*=}"; shift ;;
+	--tls-email) need_value "$@"; TLS_EMAIL="$2"; shift 2 ;;
+	--tls-email=*) TLS_EMAIL="${1#*=}"; shift ;;
+	--tls-acme-server) need_value "$@"; ACME_SERVER="$2"; shift 2 ;;
+	--tls-acme-server=*) ACME_SERVER="${1#*=}"; shift ;;
 	--engine-only) ENGINE_ONLY=yes; shift ;;
 	--no-docker) INSTALL_DOCKER=no; shift ;;
 	--no-gvisor) INSTALL_GVISOR=no; shift ;;
@@ -162,11 +189,43 @@ for sw in "BOXFORK_ENGINE_ONLY=$ENGINE_ONLY" "BOXFORK_INSTALL_DOCKER=$INSTALL_DO
 	*) die "${sw%%=*} must be yes or no, not \"${sw#*=}\"" ;;
 	esac
 done
+case "$TLS_DOMAIN$TLS_EMAIL$ACME_SERVER" in
+*[[:space:]]* | *\\*) die "--tls-domain, --tls-email and --tls-acme-server cannot contain a blank or a backslash" ;;
+esac
+if [ -n "$TLS_DOMAIN" ]; then
+	[ -z "$TLS_CERT$TLS_KEY" ] || die "give --tls-domain, for a certificate that certbot gets, or --tls-cert and --tls-key, for a certificate that you have: not both"
+	[ "$NO_TLS" = no ] || die "--tls-domain turns HTTPS on and --no-tls turns it off: give one of the two"
+	[ "$ENGINE_ONLY" = no ] || die "--tls-domain is a setting of the daemon, and --engine-only installs no daemon"
+	TLS_DOMAIN="$(printf '%s' "$TLS_DOMAIN" | tr 'A-Z' 'a-z')"
+	# A name with a dot and a letter in it: an IP address or a wildcard
+	# gets no certificate through the check on port 80.
+	case "$TLS_DOMAIN" in
+	*[!a-z0-9.-]* | [.-]* | *[.-] | *..* | *.-* | *-.*) bad_name=yes ;;
+	*[a-z]*.* | *.*[a-z]*) bad_name=no ;;
+	*) bad_name=yes ;;
+	esac
+	[ "$bad_name" = no ] || die "--tls-domain must be a domain name such as box.example.com, not \"$TLS_DOMAIN\". An IP address or a name with \"*\" gets no certificate this way."
+	case "$TLS_EMAIL" in
+	'' | ?*@?*.?*) ;;
+	*) die "--tls-email must be an e-mail address, not \"$TLS_EMAIL\"" ;;
+	esac
+	case "$ACME_SERVER" in
+	'' | https://?*) ;;
+	*) die "--tls-acme-server must be the https address of an ACME directory, such as https://acme-staging-v02.api.letsencrypt.org/directory, not \"$ACME_SERVER\"" ;;
+	esac
+	TLS_CERT="/etc/letsencrypt/live/$TLS_DOMAIN/fullchain.pem"
+	TLS_KEY="/etc/letsencrypt/live/$TLS_DOMAIN/privkey.pem"
+	TLS_SET=yes
+elif [ -n "$TLS_EMAIL$ACME_SERVER" ]; then
+	die "--tls-email and --tls-acme-server are for the certificate of --tls-domain: give them with it"
+fi
 if [ "$NO_TLS" = yes ]; then
 	TLS_CERT=""
 	TLS_KEY=""
 	TLS_SET=yes
 fi
+# Given in this run, an address is not changed by --tls-domain.
+LISTEN_GIVEN="$LISTEN"
 
 # ---------------------------------------------------------------- the machine
 
@@ -189,9 +248,40 @@ esac
 
 systemd_running() { [ -d "$ROOT/run/systemd/system" ] && have systemctl; }
 
+# What the service was set to by an earlier run, for the settings that were
+# not given this time. The file is read the way systemd reads it: blanks
+# before a name and around its "=" do not count, the last line for a name is
+# the one in force, and a value may be in quotes, which are not part of it.
+setting() {
+	[ -f "$ETC_DIR/boxfork.env" ] || return 0
+	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ETC_DIR/boxfork.env" | sed -n '$p' |
+		sed -e 's/[[:space:]]*$//' -e 's/^"\([^"]*\)"$/\1/' -e "s/^'\([^']*\)'\$/\1/"
+}
+
+# certbot_name <certificate file>: the name of the certificate of certbot
+# that the file is, or nothing for a certificate of another origin.
+certbot_name() {
+	case "$1" in
+	/etc/letsencrypt/live/?*/fullchain.pem)
+		n="${1#/etc/letsencrypt/live/}"
+		printf '%s' "${n%/fullchain.pem}"
+		;;
+	esac
+}
+
+# certbot_kept <name>: what stays of a certificate of certbot that the
+# service no longer uses, and how to remove it.
+certbot_kept() {
+	say "Kept: the certificate for $1 in /etc/letsencrypt."
+	say "certbot renews it, and each renewal needs port 80. To remove it and stop"
+	say "its renewal, run: certbot delete --cert-name $1"
+	say "The timer of certbot stays with the package certbot (apt-get remove certbot)."
+}
+
 # ------------------------------------------------------------------ uninstall
 
 if [ "$UNINSTALL" = yes ]; then
+	was_certbot="$(certbot_name "$(setting BOXFORK_TLS_CERT)")"
 	step "Removing boxfork"
 	if systemd_running; then
 		systemctl disable --now boxfork.service >/dev/null 2>&1 || true
@@ -209,29 +299,31 @@ if [ "$UNINSTALL" = yes ]; then
 	say "Removed the service and the binary."
 	say "Kept: sandboxes that are running, the data in $DATA_DIR (the API key and the"
 	say "record of sandboxes), the settings in $ETC_DIR, Docker and gVisor."
+	if [ -n "$was_certbot" ]; then certbot_kept "$was_certbot"; fi
 	exit 0
 fi
 
 # ------------------------------------------------------------------- settings
 
-# The settings file is read the way systemd reads it: blanks before a name
-# and around its "=" do not count, the last line for a name is the one in
-# force, and a value may be in quotes, which are not part of it.
-#
 # A line that ends in a backslash goes on in the next one. This script
-# rewrites the file line by line and would cut such a setting in two.
+# rewrites the settings file line by line and would cut such a setting in
+# two.
 if [ -f "$ETC_DIR/boxfork.env" ] && grep -q '^[[:space:]]*BOXFORK_[A-Z_]*[[:space:]]*=.*\\$' "$ETC_DIR/boxfork.env"; then
 	die "a setting in /etc/boxfork/boxfork.env goes on in the next line (it ends in a backslash), which this installer cannot rewrite safely. Put it on one line and run this again. Nothing was changed."
 fi
-# What the service was set to by an earlier run, for the settings that were
-# not given this time.
-setting() {
-	[ -f "$ETC_DIR/boxfork.env" ] || return 0
-	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ETC_DIR/boxfork.env" | sed -n '$p' |
-		sed -e 's/[[:space:]]*$//' -e 's/^"\([^"]*\)"$/\1/' -e "s/^'\([^']*\)'\$/\1/"
-}
+# The certificate of certbot that the service had, if it had one: a run that
+# leaves it says what stays of it.
+WAS_CERTBOT="$(certbot_name "$(setting BOXFORK_TLS_CERT)")"
 [ -n "$LISTEN" ] || LISTEN="$(setting BOXFORK_LISTEN)"
 [ -n "$LISTEN" ] || LISTEN=127.0.0.1:7070
+# HTTPS for a domain is for clients on other machines: an address on this
+# machine's loopback, from before or by default, gives way to port 443 on
+# all addresses. An address given in this run is kept.
+if [ -n "$TLS_DOMAIN" ] && [ -z "$LISTEN_GIVEN" ]; then
+	case "${LISTEN%:*}" in
+	127.* | localhost | '[::1]') LISTEN=0.0.0.0:443 ;;
+	esac
+fi
 [ -n "$ISOLATION" ] || ISOLATION="$(setting BOXFORK_ISOLATION)"
 [ -n "$ISOLATION" ] || ISOLATION=auto
 [ -n "$EXTRA_ARGS_SET" ] || EXTRA_ARGS="$(setting BOXFORK_EXTRA_ARGS)"
@@ -268,7 +360,8 @@ if [ -n "$TLS_CERT$TLS_KEY" ]; then
 		/*) ;;
 		*) die "give $f as a full path: the service does not start in the folder you are in" ;;
 		esac
-		[ -f "$f" ] || die "$f is not a file; the service would not start without it"
+		# certbot makes the files of --tls-domain further down.
+		[ -n "$TLS_DOMAIN" ] || [ -f "$ROOT$f" ] || [ -f "$f" ] || die "$f is not a file; the service would not start without it"
 	done
 fi
 https() { [ -n "$TLS_CERT" ]; }
@@ -309,7 +402,12 @@ is_hex() {
 lower() { printf '%s' "$1" | tr 'A-F' 'a-f'; }
 
 WORK="$(mktemp -d)"
-cleanup() { rm -rf "$WORK"; }
+# The program that answers on port 80 for check_name, while it runs.
+PROBE_PID=""
+cleanup() {
+	if [ -n "$PROBE_PID" ]; then kill "$PROBE_PID" 2>/dev/null || true; fi
+	rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 # -------------------------------------------------------------------- Docker
@@ -669,6 +767,142 @@ check_gpu_driver() {
 	warn "NVIDIA driver $GPU_DRIVER is not one this gVisor supports, so GPU sandboxes will fail to start under gVisor. Supported: $(printf '%s' "$supported" | tr '\n' ' '). Install one of those drivers; or, for code you trust, run with --isolation container."
 }
 
+# --------------------------------------------------------------- certificate
+
+LE_DIR="$ROOT/etc/letsencrypt"
+# Said when certbot fails, if the check before it could not tell.
+PROBE_HINT=""
+
+# get_certificate has certbot get a certificate for TLS_DOMAIN, unless it has
+# one from the same authority already. It runs before anything of boxfork is
+# changed: when it fails, the machine is as it was, but for the package of
+# certbot, and the next run starts it again.
+get_certificate() {
+	step "Certificate for $TLS_DOMAIN"
+	install_certbot
+	renewal="$LE_DIR/renewal/$TLS_DOMAIN.conf"
+	again=no
+	if [ -f "$LE_DIR/live/$TLS_DOMAIN/fullchain.pem" ] && [ -f "$renewal" ]; then
+		had="$(sed -n 's/^[[:space:]]*server[[:space:]]*=[[:space:]]*//p' "$renewal" | head -n 1)"
+		if [ -z "$ACME_SERVER" ] || [ "$ACME_SERVER" = "$had" ]; then
+			say "certbot has a certificate for $TLS_DOMAIN already, from ${had:-its default authority}; nothing was asked of the authority."
+			check_renewal
+			return 0
+		fi
+		say "certbot has a certificate for $TLS_DOMAIN from $had; getting one from $ACME_SERVER in its place."
+		# A certificate of a staging service may replace one that browsers
+		# trust: --tls-acme-server asked for that.
+		again=yes
+	fi
+	check_name
+	set -- certonly --standalone --non-interactive --agree-tos --cert-name "$TLS_DOMAIN" -d "$TLS_DOMAIN"
+	if [ -n "$ACME_SERVER" ]; then set -- "$@" --server "$ACME_SERVER"; fi
+	if [ "$again" = yes ]; then set -- "$@" --force-renewal --break-my-certs; fi
+	if [ -n "$TLS_EMAIL" ]; then
+		set -- "$@" --email "$TLS_EMAIL"
+	else
+		set -- "$@" --register-unsafely-without-email
+	fi
+	authority="$ACME_SERVER"
+	[ -n "$authority" ] || authority="Let's Encrypt"
+	say "Asking $authority for a certificate for $TLS_DOMAIN. certbot answers its check on port 80."
+	if ! certbot "$@" >"$WORK/certbot.out" 2>&1; then
+		cat "$WORK/certbot.out" >&2
+		die "certbot got no certificate for $TLS_DOMAIN; its message is above.$PROBE_HINT Nothing of boxfork was changed. Correct the cause and run this again."
+	fi
+	[ -f "$LE_DIR/live/$TLS_DOMAIN/fullchain.pem" ] || die "certbot ended without an error but made no $TLS_CERT; see its log in /var/log/letsencrypt. Nothing of boxfork was changed."
+	say "certbot got a certificate for $TLS_DOMAIN: $TLS_CERT"
+	check_renewal
+}
+
+install_certbot() {
+	if have certbot && have curl; then return 0; fi
+	have apt-get || die "--tls-domain needs certbot and curl, and this installer installs them with apt only. Install certbot (https://certbot.eff.org) and run this again. Nothing of boxfork was changed."
+	say "Installing certbot from the packages of the distribution."
+	export DEBIAN_FRONTEND=noninteractive
+	apt_update
+	apt_install certbot curl
+	have certbot || die "certbot was installed but is not on the PATH"
+}
+
+# check_name makes sure, before the authority is asked, that its check can
+# reach certbot here: the name has an address, port 80 is free for certbot,
+# and a request to the name on port 80 comes to this machine. A request that
+# fails at the authority counts against its limits.
+check_name() {
+	addrs="$(getent ahosts "$TLS_DOMAIN" 2>/dev/null | cut -d' ' -f1 | sort -u | tr '\n' ' ' | sed 's/ $//')"
+	[ -n "$addrs" ] || die "$TLS_DOMAIN has no address: DNS gives no A or AAAA record for it. Make a record that points it at the public address of this machine, wait until \"getent hosts $TLS_DOMAIN\" gives that address, and run this again. Nothing was asked of the authority, and nothing of boxfork was changed."
+	# certbot is a Python program, so the server for the check is there.
+	if ! have python3; then
+		say "No python3 here to check port 80 with; the authority checks it."
+		return 0
+	fi
+	token="boxfork-check-$$-$(date +%s)"
+	path=".well-known/acme-challenge/$token"
+	mkdir -p "$WORK/www/.well-known/acme-challenge"
+	echo "$token" >"$WORK/www/$path"
+	python3 -m http.server 80 --directory "$WORK/www" >"$WORK/probe.log" 2>&1 &
+	PROBE_PID=$!
+	i=0
+	until answers "http://127.0.0.1/$path"; do
+		if ! kill -0 "$PROBE_PID" 2>/dev/null; then
+			PROBE_PID=""
+			die "port 80 of this machine is taken$(port80_holder). certbot must answer the authority on port 80, now and at each renewal. Stop that server or move it to another port, and run this again. Nothing was asked of the authority, and nothing of boxfork was changed."
+		fi
+		i=$((i + 1))
+		[ "$i" -lt 20 ] || die "a server for the check on port 80 did not start here: $(tr '\n' ' ' <"$WORK/probe.log")"
+		sleep 1
+	done
+	rc=0
+	curl -s --max-time 10 --noproxy '*' -o "$WORK/probe.out" "http://$TLS_DOMAIN/$path" || rc=$?
+	kill "$PROBE_PID" 2>/dev/null || true
+	wait "$PROBE_PID" 2>/dev/null || true
+	PROBE_PID=""
+	if [ "$rc" = 0 ] && [ "$(cat "$WORK/probe.out")" = "$token" ]; then
+		say "$TLS_DOMAIN ($addrs) comes to this machine on port 80."
+	elif [ "$rc" = 0 ]; then
+		die "$TLS_DOMAIN points to $addrs, and the server that answers there on port 80 is not this machine. Point the name at the public address of this machine, and run this again. Nothing was asked of the authority, and nothing of boxfork was changed."
+	else
+		# Some networks do not let a machine reach its own public address,
+		# so this is not a reason to stop: the authority decides.
+		PROBE_HINT=" From this machine, nothing answered on port 80 at $addrs either: a firewall closes port 80 to the internet (the security group of the cloud, a router, or ufw on this machine), or the name points to another machine."
+		say "From this machine, $TLS_DOMAIN ($addrs) does not answer on port 80. Some networks do not let a machine reach its own public address, so the authority decides."
+	fi
+}
+
+# answers <url>: whether the server for the check of this run answers there.
+answers() {
+	curl -s --max-time 10 --noproxy '*' -o "$WORK/probe.out" "$1" && [ "$(cat "$WORK/probe.out")" = "$token" ]
+}
+
+# port80_holder: " by <program> (process <pid>)" for what listens on port 80,
+# where ss can say.
+port80_holder() {
+	have ss || return 0
+	who="$(ss -Hltnp 'sport = :80' 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 (process \2)/p' | head -n 1)"
+	[ -z "$who" ] || printf ' by %s' "$who"
+}
+
+# check_renewal makes sure that something runs "certbot renew": a timer of
+# the package of certbot, or its cron job where systemd does not run.
+check_renewal() {
+	if systemd_running; then
+		for timer in certbot.timer snap.certbot.renew.timer certbot-renew.timer; do
+			systemctl cat "$timer" >/dev/null 2>&1 || continue
+			if systemctl enable --now "$timer" >/dev/null 2>&1; then
+				say "certbot renews the certificate before it expires: $timer runs \"certbot renew\" twice a day."
+			else
+				warn "the timer $timer of certbot could not be turned on (\"systemctl enable --now $timer\" failed): until it runs, nothing renews the certificate for $TLS_DOMAIN."
+			fi
+			return 0
+		done
+	elif [ -f "$ROOT/etc/cron.d/certbot" ]; then
+		say "certbot renews the certificate before it expires: /etc/cron.d/certbot runs \"certbot renew\" twice a day where cron runs."
+		return 0
+	fi
+	warn "nothing on this machine runs \"certbot renew\" (no timer of certbot, no /etc/cron.d/certbot), so the certificate for $TLS_DOMAIN stops working when it expires. Run \"certbot renew\" each day, for example from cron."
+}
+
 # ------------------------------------------------------------------ boxfork
 
 install_binary() {
@@ -766,6 +1000,7 @@ install_service() {
 BOXFORK_LISTEN=$LISTEN
 BOXFORK_ISOLATION=$ISOLATION
 #boxfork# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
+#boxfork# The daemon reads them again when they change, as when certbot renews them.
 BOXFORK_TLS_CERT=$TLS_CERT
 BOXFORK_TLS_KEY=$TLS_KEY
 #boxfork# More flags for "boxfork serve", as on a command line. See: boxfork serve --help
@@ -880,11 +1115,12 @@ summary() {
 		if [ "$SERVICE" = yes ]; then
 			say "Settings for the service, once systemd runs it: /etc/boxfork/boxfork.env"
 		fi
+		certificate_left
 		closing_warnings
 		return 0
 	fi
 	if https; then
-		say "API address:                  https://<the name the certificate is for>:$(port_of "$LISTEN")"
+		say "API address:                  $(public_url)"
 	else
 		say "API address on this machine:  $(local_url)"
 	fi
@@ -895,12 +1131,16 @@ summary() {
 	if https; then
 		say "The API is served over HTTPS, with $TLS_CERT. From your own computer:"
 		say ""
-		say "    export BOXFORK_URL=https://<the name the certificate is for>:$(port_of "$LISTEN")"
+		say "    export BOXFORK_URL=$(public_url)"
 		say "    export BOXFORK_API_KEY=<the key from $DATA_DIR/api-key>"
 		say "    boxfork info"
 		say ""
-		say "After the certificate is renewed, restart the service to load the new one"
-		say "(systemctl restart boxfork); sandboxes keep running across a restart."
+		if [ -n "$(certbot_name "$TLS_CERT")" ]; then
+			say "certbot renews the certificate before it expires. Each renewal needs port 80"
+			say "open to the internet."
+		fi
+		say "The daemon serves a certificate that is renewed in its files from the next"
+		say "connection on, with no restart: sandboxes and their sessions are not touched."
 	else case "${LISTEN%:*}" in
 	127.0.0.1 | localhost | '[::1]')
 		say "The API listens on this machine only. To use it from your own computer, open"
@@ -916,7 +1156,31 @@ summary() {
 		say "port closed to the internet in the firewall."
 		;;
 	esac fi
+	certificate_left
 	closing_warnings
+}
+
+# public_url: the address of the API for a client on another machine, over
+# HTTPS.
+public_url() {
+	name="$(certbot_name "$TLS_CERT")"
+	if [ -z "$name" ]; then
+		printf 'https://<the name the certificate is for>:%s' "$(port_of "$LISTEN")"
+	elif [ "$(port_of "$LISTEN")" = 443 ]; then
+		printf 'https://%s' "$name"
+	else
+		printf 'https://%s:%s' "$name" "$(port_of "$LISTEN")"
+	fi
+}
+
+# certificate_left: when the service had a certificate of certbot and now has
+# another or none, what stays of it.
+certificate_left() {
+	if [ -n "$WAS_CERTBOT" ] && [ "$WAS_CERTBOT" != "$(certbot_name "$TLS_CERT")" ]; then
+		say ""
+		say "The service no longer uses the certificate of certbot for $WAS_CERTBOT."
+		certbot_kept "$WAS_CERTBOT"
+	fi
 }
 
 closing_warnings() {
@@ -929,6 +1193,7 @@ closing_warnings() {
 
 # ------------------------------------------------------------------- the run
 
+if [ -n "$TLS_DOMAIN" ]; then get_certificate; fi
 install_docker
 detect_gpus
 if [ "$GPU_COUNT" -gt 0 ]; then
