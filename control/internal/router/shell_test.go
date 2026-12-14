@@ -8,11 +8,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"boxfork/control/internal/router"
 	"boxfork/internal/apitest"
 	"boxfork/internal/client"
 	"boxfork/internal/join"
@@ -185,6 +188,25 @@ func (c *cutter) cut() {
 		conn.Close()
 	}
 	c.conns = nil
+}
+
+// A tunnel that the system ended because the cluster gave no answer in its
+// time gives the client of a terminal session a reason that says a timeout,
+// names the cluster and no address, and does not say that the sandbox went:
+// the cluster, and the sandbox in it, may still run.
+func TestATunnelThatTimedOutIsSaidAsATimeout(t *testing.T) {
+	timedOut := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(10, 0, 3, 17), Port: 7080},
+		Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	got := router.TunnelCut("a", timedOut)
+	if !strings.Contains(got, "timed out") || !strings.Contains(got, "cluster a") {
+		t.Fatalf("the reason of a tunnel that timed out: %q", got)
+	}
+	if strings.Contains(got, "10.0.3.17") || strings.Contains(got, "killed") {
+		t.Fatalf("the reason of a tunnel that timed out names an address or blames the sandbox: %q", got)
+	}
+	if other := router.TunnelCut("a", errors.New("read: connection reset by peer")); strings.Contains(other, "timed out") {
+		t.Fatalf("the reason of a tunnel that was reset says a timeout: %q", other)
+	}
 }
 
 // The join connection alone breaks: both the daemon and the control

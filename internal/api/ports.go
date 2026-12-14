@@ -141,11 +141,14 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	}()
 
 	// What the port sent, on its way to the client.
-	rerr, broke := pump(b, buf)
+	rerr, werr := pump(b, buf)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
+	if werr != nil {
+		s.clientBroke("a port bridge", id, werr)
+	}
 	switch why := b.Ended(rerr); {
-	case broke || clientLeft.Load():
+	case werr != nil || clientLeft.Load():
 		// The client is gone and the helper can still be in the sandbox: it
 		// waits in its read of the port, and only a signal ends it then.
 		s.endBridge(ctx, id, port, b)
@@ -220,20 +223,20 @@ func (s *Server) portEndedWell(ctx context.Context, id string, port int, b *sand
 func pump(b *sandbox.Bridge, to interface {
 	io.Writer
 	Flush() error
-}) (rerr error, broke bool) {
+}) (rerr, werr error) {
 	out := make([]byte, portPiece)
 	for {
 		n, err := b.Read(out)
 		if n > 0 {
 			if _, werr := to.Write(out[:n]); werr != nil {
-				return err, true
+				return err, werr
 			}
 			if ferr := to.Flush(); ferr != nil {
-				return err, true
+				return err, ferr
 			}
 		}
 		if err != nil {
-			return err, false
+			return err, nil
 		}
 	}
 }
@@ -284,7 +287,7 @@ func (s *Server) readPort(id string, port int, b *sandbox.Bridge, from io.Reader
 			return false
 		}
 		// The connection of the client broke.
-		s.Log.Info("the connection of a port bridge ended", "id", id, "port", port, "error", rerr)
+		s.clientBroke("a port bridge", id, rerr)
 		return true
 	}
 }

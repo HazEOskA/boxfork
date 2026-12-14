@@ -136,6 +136,9 @@ func (b *Bridge) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) && b.conn != nil && !b.ended.Load() && api.ResetSeen(b.conn) {
 		return n, fmt.Errorf("%w (a write took the reset of the connection)", ErrBridgeCut)
 	}
+	if api.TimedOut(err) {
+		return n, bridgeTimedOut{err}
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 		// net.ErrClosed is this caller's own Close, which is not an end the
 		// daemon said anything about.
@@ -143,6 +146,19 @@ func (b *Bridge) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// bridgeTimedOut is ErrBridgeCut for a connection that the system ended
+// because the other end gave no answer in its time: it says so, and it
+// does not say that the sandbox went.
+type bridgeTimedOut struct{ err error }
+
+func (e bridgeTimedOut) Error() string {
+	return "the bridge ended before the program in the sandbox closed its side, so what was read is not a whole answer: " + timedOut + " (" + e.err.Error() + ")"
+}
+
+func (e bridgeTimedOut) Is(target error) bool { return target == ErrBridgeCut }
+
+func (e bridgeTimedOut) Unwrap() error { return e.err }
 
 // Write sends bytes to the port in the sandbox.
 func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net"
 	"syscall"
 
@@ -24,4 +25,22 @@ import (
 func ResetSeen(conn net.Conn) bool {
 	sc, ok := Under(conn).(syscall.Conn)
 	return ok && tcpstate.Reset(sc)
+}
+
+// TimedOut reports whether the system ended a connection because the other
+// end gave no answer in its time (ETIMEDOUT): bytes that TCP sent again
+// until it gave up, about 15 minutes, or the probes of keep-alive. The
+// other end can still be there, and so can the sandbox: a log and a reason
+// that say this say a timeout, and not that a peer left or that a sandbox
+// was killed.
+func TimedOut(err error) bool { return errors.Is(err, syscall.ETIMEDOUT) }
+
+// clientBroke writes down the connection of the client of a session that
+// broke: what is "a port bridge" or "a terminal session".
+func (s *Server) clientBroke(what, id string, err error) {
+	if TimedOut(err) {
+		s.Log.Info("the connection of the client of "+what+" timed out: the system got no answer from the client in its time", "id", id, "error", err)
+		return
+	}
+	s.Log.Info("the connection of the client of "+what+" ended", "id", id, "error", err)
 }

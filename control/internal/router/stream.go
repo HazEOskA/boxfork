@@ -89,8 +89,10 @@ type session struct {
 	mu sync.Mutex
 	// why is set when the control service itself ends the session.
 	why string
-	// clientBroke is set when the connection of the client broke.
+	// clientBroke is set when the connection of the client broke, and
+	// clientErr, set before it, is the error of that.
 	clientBroke atomic.Bool
+	clientErr   error
 	// wmu is held for each write to the tunnel; tunnelErr is the failure
 	// of one. See toTunnel.
 	wmu       sync.Mutex
@@ -489,14 +491,23 @@ func (s *Server) splice(ss *session) {
 	case how == gone || ss.clientBroke.Load():
 		// The daemon must read a client that is gone, not the end of an
 		// input: it then ends what the session runs in the sandbox.
-		s.Log.Info("the client of a session went away", "id", ss.id, "cluster", ss.cluster, "framed", ss.framed, "error", err)
+		cerr := err
+		if how != gone {
+			cerr = ss.clientErr
+		}
+		if api.TimedOut(cerr) {
+			s.Log.Info("the connection of the client of a session timed out: the system got no answer from the client in its time",
+				"id", ss.id, "cluster", ss.cluster, "framed", ss.framed, "error", cerr)
+		} else {
+			s.Log.Info("the client of a session went away", "id", ss.id, "cluster", ss.cluster, "framed", ss.framed, "error", cerr)
+		}
 		reset(ss.tunnel)
 		reset(ss.client)
 		<-up
 	case ss.framed:
 		why := ss.reason()
 		if why == "" {
-			why = tunnelCut(ss.cluster)
+			why = tunnelCut(ss.cluster, err)
 		}
 		s.Log.Info("a terminal session was cut", "id", ss.id, "cluster", ss.cluster, "reason", why, "error", err)
 		reset(ss.tunnel)
@@ -508,7 +519,14 @@ func (s *Server) splice(ss *session) {
 		ss.endClient(up)
 	default:
 		why := ss.reason()
-		if why == "" {
+		ss.wmu.Lock()
+		terr := ss.tunnelErr
+		ss.wmu.Unlock()
+		switch {
+		case why != "":
+		case api.TimedOut(err) || api.TimedOut(terr):
+			why = fmt.Sprintf("the tunnel of the cluster %s timed out: the system got no answer from the cluster in its time: %v", ss.cluster, err)
+		default:
 			why = fmt.Sprintf("the tunnel of the cluster %s ended without the end of the program's stream: %v", ss.cluster, err)
 		}
 		s.Log.Info("a port bridge was cut; its client gets a reset", "id", ss.id, "cluster", ss.cluster, "reason", why)
@@ -519,10 +537,14 @@ func (s *Server) splice(ss *session) {
 }
 
 // tunnelCut is the reason that the client of a terminal session gets for a
-// tunnel that ended before the session. It is a fixed one: the error itself
-// names the addresses of the machines on the way, and it goes to the log
-// alone.
-func tunnelCut(cluster string) string {
+// tunnel that ended before the session. Each kind of end has a fixed one:
+// the error itself names the addresses of the machines on the way, and it
+// goes to the log alone.
+func tunnelCut(cluster string, err error) string {
+	if api.TimedOut(err) {
+		return fmt.Sprintf("the connection between the control service and the cluster %s timed out: the system got no answer from the cluster in its time. "+
+			"The program of the session was ended where the cluster still runs it", cluster)
+	}
 	return fmt.Sprintf("the connection between the control service and the cluster %s ended before the session did; the program of the session was ended", cluster)
 }
 
@@ -571,6 +593,7 @@ func (ss *session) up() {
 			// The session is ending: the linger after its end ran out, or
 			// the control service closed the connection itself.
 		default:
+			ss.clientErr = rerr
 			ss.clientBroke.Store(true)
 			reset(ss.tunnel)
 		}

@@ -267,14 +267,17 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	//
 	// It ends when the program ends, when the sandbox goes, or when the
 	// connection does.
-	rerr, broke := relay(sh, send)
+	rerr, werr := relay(sh, send)
+	if werr != nil {
+		s.clientBroke("a terminal session", id, werr)
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
 
 	// The person is what ended when the connection broke under what the
 	// terminal showed, or when their side of it ended.
-	if broke || clientLeft.Load() {
+	if werr != nil || clientLeft.Load() {
 		// There is nobody to tell how the program ended, and the program is
 		// still in the sandbox. The engine keeps the terminal of the exec
 		// open after this connection closes, so nothing in the sandbox sees
@@ -367,8 +370,8 @@ func cutReason(why error) string {
 
 // relay reads what the program writes and sends it on as frames, each of
 // the kind of the output it came from. It gives the error that ended the
-// reading, and whether the sending is what broke.
-func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke bool) {
+// reading, and the error of the sending where the sending is what broke.
+func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr, werr error) {
 	out := make([]byte, 32<<10)
 	for {
 		n, stderr, err := sh.Next(out)
@@ -377,12 +380,12 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 			if stderr {
 				typ = ShellErr
 			}
-			if send(typ, out[:n]) != nil {
-				return err, true
+			if werr := send(typ, out[:n]); werr != nil {
+				return err, werr
 			}
 		}
 		if err != nil {
-			return err, false
+			return err, nil
 		}
 	}
 }
@@ -453,7 +456,7 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			// before the linger of endStream ran out, are ordinary ends of
 			// a session. The log says what is wrong, and not that.
 			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
-				s.Log.Info("the connection of a terminal session ended", "id", id, "error", err)
+				s.clientBroke("a terminal session", id, err)
 			}
 			return
 		}

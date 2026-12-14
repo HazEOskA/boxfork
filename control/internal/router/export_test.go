@@ -25,3 +25,7 @@ func SetAnswerWait(d time.Duration) (restore func()) {
 	answerWait = d
 	return func() { answerWait = was }
 }
+
+// TunnelCut is the reason that the client of a terminal session gets for a
+// tunnel that ended with err.
+func TunnelCut(cluster string, err error) string { return tunnelCut(cluster, err) }
