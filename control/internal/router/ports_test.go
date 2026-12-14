@@ -368,10 +368,12 @@ func TestABridgeThatTheSandboxEndedIsAResetThroughTheControlService(t *testing.T
 
 	b := ctl.rawBridge(t, id, port)
 	// Bytes go up as well, all the time.
+	wrote := make(chan error, 1)
 	go func() {
 		chunk := make([]byte, 4<<10)
 		for {
 			if _, err := b.conn.Write(chunk); err != nil {
+				wrote <- err
 				return
 			}
 		}
@@ -382,7 +384,21 @@ func TestABridgeThatTheSandboxEndedIsAResetThroughTheControlService(t *testing.T
 	if status, body := ctl.do(t, "DELETE", "/v1/sandboxes/"+id, nil); status != http.StatusNoContent {
 		t.Fatalf("kill: %d %v", status, body)
 	}
-	if _, err := b.end(t); !isReset(err) {
+	// The system gives the reset to the first call after it. Where the
+	// client's own write takes it, the read after it gets the end of the
+	// stream, and the write's error is the reset: ECONNRESET, which a write
+	// gets only from a reset of an open connection. After an ordinary end
+	// the write goes on for the linger of the control service, and then
+	// gets EPIPE. The clients of boxfork read this case by the state of the
+	// connection (TestACutThatTheClientsWriteTakesIsACutThroughTheControlService).
+	_, err := b.end(t)
+	if err == nil {
+		select {
+		case err = <-wrote:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if !isReset(err) {
 		t.Fatalf("the kill reached the client as %v, want a reset", err)
 	}
 	ctl.settled(t, "a")
