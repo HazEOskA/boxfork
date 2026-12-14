@@ -50,10 +50,11 @@ case "${1:-}" in "" | *[!0-9]*) echo "sleep: invalid time interval: ${1:-}" >&2;
 	# As the real one: an address that is not there is only a failure when
 	# -f was given. Without it the error page is saved and all is well.
 	stub curl '
-out=""; url=""; strict=no
+out=""; url=""; strict=no; resolve=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	-o) out="$2"; shift 2 ;;
+	--resolve) resolve="$2"; shift 2 ;;
 	--retry | --retry-delay) shift 2 ;;
 	--*) shift ;;
 	-*f*) strict=yes; shift ;;
@@ -64,19 +65,23 @@ done
 echo "curl $url" >>"$M/calls"
 case "$url" in
 http://*/.well-known/acme-challenge/*)
-	# A request on port 80. It comes to the server of the check of
-	# with_domain, which the stand-in for python3 runs, at 127.0.0.1, and
-	# through the name as $M/port80 says: "here", "other" (another server
-	# answers) or "silent" (nothing answers).
-	host="${url#http://}"; host="${host%%/*}"
+	# A request on port 80, to the address that --resolve gives. It comes to
+	# the server of the check of with_domain, which the stand-in for python3
+	# runs, at 127.0.0.1; at another address as $M/port80.<address> or else
+	# $M/port80 says: "here", "other" (another server answers) or "silent"
+	# (nothing answers).
+	at="${resolve#*:*:}"; at="${at#[}"; at="${at%]}"
 	i=0
-	while [ ! -f "$M/listener-dir" ] && [ ! -f "$M/listener-dead" ] && [ "$i" -lt 100 ]; do '"$REAL_SLEEP"' 0.05; i=$((i + 1)); done
+	while [ ! -f "$M/listener-token" ] && [ ! -f "$M/listener-dead" ] && [ "$i" -lt 100 ]; do '"$REAL_SLEEP"' 0.05; i=$((i + 1)); done
 	mode=here
-	[ "$host" = 127.0.0.1 ] || mode="$(cat "$M/port80")"
+	if [ "$at" != 127.0.0.1 ]; then
+		mode="$(cat "$M/port80.$at" 2>/dev/null || cat "$M/port80")"
+	fi
 	case "$mode" in
 	here)
-		[ -f "$M/listener-dir" ] || { echo "curl: (7) Failed to connect to $host port 80" >&2; exit 7; }
-		cat "$(cat "$M/listener-dir")/${url#http://*/}" >"$out" 2>/dev/null || echo "<html>404 Not Found</html>" >"$out" ;;
+		[ -f "$M/listener-token" ] || { echo "curl: (7) Failed to connect to $at port 80" >&2; exit 7; }
+		t="$(cat "$M/listener-token")"
+		if [ "${url##*/}" = "$t" ]; then echo "$t" >"$out"; else echo "not found" >"$out"; fi ;;
 	other) echo "<html>Welcome to nginx!</html>" >"$out" ;;
 	*) echo "curl: (28) Connection timed out after 10001 milliseconds" >&2; exit 28 ;;
 	esac
@@ -90,10 +95,14 @@ fi
 cp "$f" "$out"'
 }
 
-# stub <name> <body>: a program on the machine. Its body sees $M.
+# stub <name> <body>: a program on the machine. Its body sees $M, and
+# "hold <step>": while $M/hold names that step, the program waits there for
+# up to 3 seconds, so that a test can send a signal meanwhile.
 stub() {
 	{
-		printf '%s\n' '#!/bin/sh' "M='$M'" "$2"
+		printf '%s\n' '#!/bin/sh' "M='$M'"
+		printf '%s\n' 'hold() { [ "$(cat "$M/hold" 2>/dev/null)" = "$1" ] || return 0; echo "$$" >"$M/held-pid"; i=0; while [ "$i" -lt 30 ] && [ -f "$M/hold" ]; do '"$REAL_SLEEP"' 0.1; i=$((i + 1)); done; }'
+		printf '%s\n' "$2"
 	} >"$M/bin/$1"
 	chmod +x "$M/bin/$1"
 }
@@ -188,6 +197,7 @@ fi
 seen=""
 for f in "$parts"/*.list "$parts"/*.sources; do [ ! -f "$f" ] || seen="$seen ${f##*/}"; done
 echo "apt-get $* [sources:$seen]" >>"$M/calls"
+case " $* " in *" install "*) hold apt ;; esac
 case " $* " in
 *" update "*)
 	n="$(cat "$M/apt-busy" 2>/dev/null || echo 0)"
@@ -243,12 +253,20 @@ with_domain() {
 grep -q "^$2 " "$M/dns" 2>/dev/null || exit 2
 grep "^$2 " "$M/dns" | while read -r n a; do printf "%-15s STREAM %s\n%-15s DGRAM\n%-15s RAW\n" "$a" "$n" "$a" "$a"; done'
 	stub ss '
-[ ! -f "$M/port80-taken" ] || echo "LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:((\"nginx\",pid=812,fd=6),(\"nginx\",pid=813,fd=6))"'
+case "$*" in
+*"sport = :80") [ ! -f "$M/port80-taken" ] || echo "LISTEN 0      511          0.0.0.0:80        0.0.0.0:*    users:((\"$(cat "$M/port80-taken" 2>/dev/null | sed -n 1p)\",pid=$(cat "$M/port80-taken" | sed -n 2p),fd=6))" ;;
+*"sport = :443") [ ! -f "$M/port443-taken" ] || echo "LISTEN 0      511          0.0.0.0:443       0.0.0.0:*    users:((\"nginx\",pid=900,fd=7))" ;;
+esac'
 	# As certbot does: the files in archive/, the links to them in live/,
 	# the two folders for root only, and the authority in renewal/.
 	stub certbot '
 echo "certbot $*" >>"$M/calls"
+hold certbot
 [ ! -f "$M/certbot-fails" ] || { cat "$M/certbot-fails" >&2; exit 1; }
+if [ "$1" = renew ]; then
+	[ -f "$M/cert-due" ] || { echo "Certificate not yet due for renewal"; exit 0; }
+	set -- certonly --cert-name "$3" --server "$(sed -n "s/^server = //p" "$M/root/etc/letsencrypt/renewal/$3.conf")"
+fi
 name=""; server="https://acme-v02.api.letsencrypt.org/directory"
 while [ "$#" -gt 0 ]; do case "$1" in --cert-name) name="$2"; shift 2 ;; --server) server="$2"; shift 2 ;; *) shift ;; esac; done
 le="$M/root/etc/letsencrypt"
@@ -261,21 +279,30 @@ ln -sf "../../archive/$name/privkey$n.pem" "$le/live/$name/privkey.pem"
 echo "server = $server" >"$le/renewal/$name.conf"
 echo "Successfully received certificate."'
 	mv "$M/bin/certbot" "$M/packages/certbot"
-	# python3 -m http.server: the server of the check on port 80, until it
-	# is stopped. It tells curl the folder it serves.
+	# python3 -I -c <program> <token> <seconds>: the server of the check on
+	# port 80, until it is stopped. It tells curl its token, and where it
+	# was started from. With $M/probe-fails it fails for another reason.
 	stub python3 '
-echo "python3 $*" >>"$M/calls"
-[ "$1 $2 $3 $4" = "-m http.server 80 --directory" ] || exit 2
-rm -f "$M/listener-dir" "$M/listener-dead"
-if [ -f "$M/port80-taken" ]; then
+echo "python3 $1 $2 ... $4 $5" >>"$M/calls"
+pwd >"$M/python3-pwd"
+echo "$$" >"$M/probe-pid"
+rm -f "$M/listener-token" "$M/listener-dead"
+if [ -f "$M/port80-taken" ] && kill -0 "$(sed -n 2p "$M/port80-taken")" 2>/dev/null; then
 	: >"$M/listener-dead"
-	echo "OSError: [Errno 98] Address already in use" >&2
+	echo "port 80: Address already in use" >&2
 	exit 1
 fi
-trap '"'"'kill "$s" 2>/dev/null; rm -f "$M/listener-dir"; exit 0'"'"' TERM
+if [ -f "$M/probe-fails" ]; then
+	: >"$M/listener-dead"
+	echo "SyntaxError: invalid syntax" >&2
+	exit 1
+fi
+trap '"'"'kill "$s" 2>/dev/null; rm -f "$M/listener-token"; exit 0'"'"' TERM
 '"$REAL_SLEEP"' 30 &
 s=$!
-echo "$5" >"$M/listener-dir"
+echo "$s" >"$M/probe-sleep-pid"
+if [ "$(cat "$M/hold" 2>/dev/null)" = probe ]; then '"$REAL_SLEEP"' 3 & wait "$!"; fi
+echo "$4" >"$M/listener-token"
 wait "$s"'
 	mv "$M/bin/python3" "$M/packages/python3"
 }
@@ -1387,9 +1414,9 @@ install --from "$M/boxfork" --tls-domain Box.Example.com
 status 0
 called "apt-get -o DPkg::Lock::Timeout=300 install -y -qq certbot curl"
 # The check runs before the authority is asked, and is gone after it.
-called "python3 -m http.server 80 --directory"; called "curl http://box.example.com/.well-known/acme-challenge/boxfork-check-"
-[ "$(grep -n 'python3 -m http.server' "$M/calls" | cut -d: -f1)" -lt "$(grep -n 'certbot certonly' "$M/calls" | cut -d: -f1)" ] || fail "port 80 was checked after the authority was asked"
-absent "$M/listener-dir"
+called "python3 -I -c"; called "curl http://box.example.com/.well-known/acme-challenge/boxfork-check-"
+[ "$(grep -n 'python3 -I -c' "$M/calls" | cut -d: -f1)" -lt "$(grep -n 'certbot certonly' "$M/calls" | cut -d: -f1)" ] || fail "port 80 was checked after the authority was asked"
+[ ! -f "$M/listener-token" ] || fail "the server of the check still runs"
 called "certbot certonly --standalone --non-interactive --agree-tos --cert-name box.example.com -d box.example.com --register-unsafely-without-email"
 not_called "--server"; not_called "--force-renewal"
 file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=/etc/letsencrypt/live/box.example.com/fullchain.pem"
@@ -1397,7 +1424,7 @@ file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=/etc/letsencrypt/live/box.ex
 file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:443"
 called "boxfork info [https://127.0.0.1:443]"; called "boxfork-pin /etc/letsencrypt/live/box.example.com/fullchain.pem"
 called "systemctl enable --now certbot.timer"
-says "box.example.com (203.0.113.7) comes to this machine on port 80"
+says "This machine answers for box.example.com on port 80 at 203.0.113.7, as seen from itself. Only the authority can see whether the internet reaches it."
 says "certbot renews the certificate before it expires"; says "with no restart"
 says "    export BOXFORK_URL=https://box.example.com"; says_not "<the name the certificate is for>"
 # The daemon runs as root and reads certbot's files where they are: their
@@ -1449,9 +1476,9 @@ done_t
 
 t "HTTPS for a domain: port 80 taken by another server stops the run, and names it"
 usual; with_domain
-: >"$M/port80-taken"
+printf 'nginx\n%s\n' "$$" >"$M/port80-taken"
 install --from "$M/boxfork" --tls-domain box.example.com
-refused; says "port 80 of this machine is taken by nginx (process 812)"; says "Nothing was asked of the authority"
+refused; says "port 80 of this machine is taken by nginx (process $$)"; says "Nothing was asked of the authority"
 not_called "certbot certonly"; not_called "docker"; absent /etc/boxfork/boxfork.env
 done_t
 
@@ -1459,7 +1486,7 @@ t "HTTPS for a domain: a name that comes to another server stops the run"
 usual; with_domain
 echo other >"$M/port80"
 install --from "$M/boxfork" --tls-domain box.example.com
-refused; says "box.example.com points to 203.0.113.7, and the server that answers there on port 80 is not this machine"
+refused; says "the A record of box.example.com gives 203.0.113.7, and the server that answers there on port 80 is not this machine"
 not_called "certbot certonly"; not_called "docker"; absent /etc/boxfork/boxfork.env
 done_t
 
@@ -1480,11 +1507,178 @@ t "HTTPS for a domain: a second run asks the authority nothing, and keeps it"
 usual; with_domain
 install --from "$M/boxfork" --tls-domain box.example.com
 install --from "$M/boxfork" --tls-domain box.example.com
-status 0; ran 1 "certbot certonly"; says "certbot has a certificate for box.example.com already"
+status 0; ran 1 "certbot certonly"; says "certbot has a certificate for box.example.com from"
+called "certbot renew --cert-name box.example.com --no-random-sleep-on-renew"; [ "$(cat "$M/certbot-count")" = 1 ] || fail "a certificate that was not due was renewed"
 install --from "$M/boxfork" --extra-args "--max-sandboxes 4"
 status 0; ran 1 "certbot certonly"
 file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=/etc/letsencrypt/live/box.example.com/fullchain.pem"
 file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:443"; says "    export BOXFORK_URL=https://box.example.com"
+done_t
+
+t "HTTPS for a domain: a later run renews a certificate that is due, also with no option"
+usual; with_domain
+install --from "$M/boxfork" --tls-domain box.example.com
+: >"$M/cert-due"
+install --from "$M/boxfork" --tls-domain box.example.com
+status 0; [ "$(cat "$M/certbot-count")" = 2 ] || fail "a certificate that was due was not renewed"
+install --from "$M/boxfork"
+status 0; [ "$(cat "$M/certbot-count")" = 3 ] || fail "a run with no option did not renew a certificate that was due"
+echo "Detail: the authority is down" >"$M/certbot-fails"
+install --from "$M/boxfork"
+refused; says "certbot could not renew the certificate for box.example.com"; says "the authority is down"
+done_t
+
+t "HTTPS for a domain: the folder the person is in and a PATH with . in it run nothing as root"
+usual; with_domain
+for p in certbot python3 curl cat sed getent; do
+	printf '#!/bin/sh\n: >"%s/planted-ran"\n' "$M" >"$M/$p"
+	chmod +x "$M/$p"
+done
+EXTRA_ENV="PATH=.::$M/bin:$M/tools" install --help
+EXTRA_ENV="PATH=.::$M/bin:$M/tools" install --from "$M/boxfork" --tls-domain box.example.com
+status 0; [ ! -f "$M/planted-ran" ] || fail "a program of the current folder ran"
+called "python3 -I -c"; [ "$(cat "$M/python3-pwd")" = / ] || fail "the server of the check ran in $(cat "$M/python3-pwd")"
+done_t
+
+t "HTTPS for a domain: a signal at each step leaves no process and no folder of the run"
+usual; with_domain
+mkdir -p "$M/tmp"
+for step in apt probe certbot; do
+	for how in INT:group TERM:pid HUP:group; do
+		rm -rf "$M/bin/certbot" "$M/bin/python3" "$M/root/etc/letsencrypt" "$M/probe-pid" "$M/probe-sleep-pid" "$M/held-pid" "$M/listener-token"
+		[ "$step" = apt ] || { cp "$M/packages/certbot" "$M/bin/certbot"; cp "$M/packages/python3" "$M/bin/python3"; }
+		echo "$step" >"$M/hold"
+		(
+			cd "$M" || exit 99
+			exec perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' env -i PATH="$M/bin:$M/tools" HOME="$M" TMPDIR="$M/tmp" BOXFORK_INSTALL_ROOT="$M/root" \
+				STUB_OS=Linux STUB_ARCH=x86_64 STUB_KERNEL=6.8.0-45-generic "$SH" "$SCRIPT" --from "$M/boxfork" --tls-domain box.example.com
+		) >"$M/out" 2>&1 &
+		run=$!
+		want="$M/held-pid"
+		[ "$step" = probe ] && want="$M/probe-sleep-pid"
+		i=0
+		while [ ! -f "$want" ] && [ "$i" -lt 100 ]; do "$REAL_SLEEP" 0.1; i=$((i + 1)); done
+		[ -f "$want" ] || fail "$step: the run never got there"
+		case "$how" in
+		*:group) kill "-${how%%:*}" "-$run" ;;
+		*) kill "-${how%%:*}" "$run" ;;
+		esac
+		rm -f "$M/hold"
+		wait "$run"
+		STATUS=$?
+		[ "$STATUS" != 0 ] || fail "$step, $how: the run went on to the end"
+		for f in probe-pid probe-sleep-pid; do
+			i=0
+			while [ -f "$M/$f" ] && kill -0 "$(cat "$M/$f")" 2>/dev/null && [ "$i" -lt 20 ]; do "$REAL_SLEEP" 0.1; i=$((i + 1)); done
+			if [ -f "$M/$f" ] && kill -0 "$(cat "$M/$f")" 2>/dev/null; then
+				fail "$step, $how: the server of the check still runs"
+				kill "$(cat "$M/$f")" 2>/dev/null
+			fi
+		done
+		[ -z "$(ls "$M/tmp")" ] || fail "$step, $how: left $(ls "$M/tmp")"
+		rm -rf "$M/tmp"/*
+	done
+done
+done_t
+
+t "HTTPS for a domain: what an earlier run left is found and removed"
+usual; with_domain
+mkdir -p "$M/tmp/boxfork-install.old111" "$M/root/proc"
+echo 999999 >"$M/tmp/boxfork-install.old111/pid"
+"$REAL_SLEEP" 30 &
+left=$!
+mkdir -p "$M/root/proc/$left"
+printf 'python3\000-I\000-c\000...\000boxfork-check-77-1797243419\00060\000' >"$M/root/proc/$left/cmdline"
+printf 'python3\n%s\n' "$left" >"$M/port80-taken"
+EXTRA_ENV="TMPDIR=$M/tmp" install --from "$M/boxfork" --tls-domain box.example.com
+status 0
+says "Removed $M/tmp/boxfork-install.old111, which an earlier run of this installer left."
+says "Stopped the server for the check that an earlier run of this installer left on port 80 (process $left)."
+! kill -0 "$left" 2>/dev/null || { fail "the earlier server for the check still runs"; kill "$left"; }
+[ -z "$(ls "$M/tmp")" ] || fail "left $(ls "$M/tmp")"
+done_t
+
+t "HTTPS for a domain: port 443 taken stops the run before the authority is asked"
+usual; with_domain
+: >"$M/port443-taken"
+install --from "$M/boxfork" --tls-domain box.example.com
+refused; says "port 443 of this machine is taken by nginx (process 900), so the API cannot listen on 0.0.0.0:443"
+not_called "certbot certonly"; not_called "docker"; absent /etc/boxfork/boxfork.env
+done_t
+
+t "HTTPS for a domain: a daemon that does not answer with it gets the settings from before back"
+usual; with_domain
+install --from "$M/boxfork"
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"
+: >"$M/daemon-down"
+install --from "$M/boxfork" --tls-domain box.example.com
+refused; says "The settings from before are back"
+file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT="
+ran 3 "systemctl restart boxfork.service"
+done_t
+
+t "HTTPS for a domain: the move to port 443 is said, and --no-tls goes back to the address from before"
+usual; with_domain
+install --from "$M/boxfork" --listen 127.0.0.1:8080
+install --from "$M/boxfork" --tls-domain box.example.com
+status 0
+[ "$(grep -n 'The API moves from 127.0.0.1:8080 to 0.0.0.0:443' "$M/out" | cut -d: -f1)" -lt "$(grep -n 'Asking it for a certificate' "$M/out" | cut -d: -f1)" ] || fail "the move was not said before the authority was asked"
+says "It is then open to the internet on port 443, and each holder of the API key can use it."
+says "The API moved from 127.0.0.1:8080 to 0.0.0.0:443: it is open to the internet on"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN=box.example.com"; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN_BEFORE_TLS=127.0.0.1:8080"
+install --from "$M/boxfork" --no-tls
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:8080"; says "the API is back on 127.0.0.1:8080"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_DOMAIN="; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN_BEFORE_TLS="
+# An address that a person gives is the person's: --no-tls keeps it.
+install --from "$M/boxfork" --tls-domain box.example.com --listen 0.0.0.0:8443
+install --from "$M/boxfork" --no-tls
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:8443"; says_not "the API is back on"
+done_t
+
+t "HTTPS for a domain: each address of the name is checked, and the record that is wrong is named"
+usual; with_domain
+echo "box.example.com 2001:db8::7" >>"$M/dns"
+echo other >"$M/port80.2001:db8::7"
+install --from "$M/boxfork" --tls-domain box.example.com
+refused; says "the AAAA record of box.example.com gives 2001:db8::7, and the server that answers there on port 80 is not this machine"
+not_called "certbot certonly"
+echo here >"$M/port80.2001:db8::7"
+install --from "$M/boxfork" --tls-domain box.example.com
+status 0; says "This machine answers for box.example.com on port 80 at 2001:db8::7 203.0.113.7, as seen from itself."
+done_t
+
+t "HTTPS for a domain: a firewall of the machine that keeps port 80 closed is said before the authority is asked"
+usual; with_domain
+stub ufw 'printf "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n"'
+install --from "$M/boxfork" --tls-domain box.example.com
+status 0; says "ufw is active and has no rule that lets port 80 in"
+[ "$(grep -n 'ufw is active' "$M/out" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'Asking it for a certificate' "$M/out" | cut -d: -f1)" ] || fail "the firewall was said after the authority was asked"
+stub ufw 'printf "Status: active\n\n22/tcp                     ALLOW       Anywhere\n80/tcp                     ALLOW       Anywhere\n"'
+install --from "$M/boxfork" --tls-domain box.example.com
+says_not "ufw is active"
+done_t
+
+t "HTTPS for a domain: on a loopback address, the summary gives no address that cannot work"
+usual; with_domain
+install --from "$M/boxfork" --tls-domain box.example.com --listen 127.0.0.1:7070
+status 0; says "The API is served over HTTPS on this machine only (127.0.0.1:7070)"
+says_not "export BOXFORK_URL=https://box.example.com"; says_not "API address:                  https://"
+done_t
+
+t "HTTPS for a domain: the terms, the e-mail, the true cause of a failed check, and the account"
+usual; with_domain
+: >"$M/probe-fails"
+install --from "$M/boxfork" --tls-domain box.example.com
+refused; says "the server for the check on port 80 did not start: SyntaxError"; says_not "is taken"
+rm -f "$M/probe-fails"
+install --from "$M/boxfork" --tls-domain box.example.com
+status 0
+says "With this run you accept, in your name, the terms of service of the certificate authority at https://acme-v02.api.letsencrypt.org/directory."
+says "No e-mail was given (--tls-email): the authority can write to nobody"
+install --uninstall
+says "The key of your account at the authority stays in /etc/letsencrypt/accounts"
+install --from "$M/boxfork" --tls-domain box.example.com --tls-email -x@y.zz
+refused; says "--tls-email must be an e-mail address"
 done_t
 
 t "HTTPS for a domain: another ACME directory gets a certificate in place of the one from before"
