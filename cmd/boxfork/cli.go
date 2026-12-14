@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -830,10 +831,28 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string, lim copyLi
 		return fmt.Errorf("the sandbox said nothing about %s for %v", shown(srcPath), lim.stall)
 	case err != nil:
 		return fmt.Errorf("reading %s of the sandbox: %s", shown(srcPath), fromSandbox(err))
-	case e.Type == "dir":
+	case e.Type == "dir", e.Type == "symlink" && isVolume(ctx, c, srcID, srcPath):
 		return copyTreeOut(ctx, c, srcID, srcPath, dst, lim)
 	}
 	return oneFileOut(ctx, c, srcID, srcPath, dst, lim)
+}
+
+// isVolume reports whether a path of a sandbox is where it mounts a volume.
+// In the process isolation mode a volume is a link that the daemon made at
+// that path, in a folder that only root changes, to the folder of the
+// volume, so the path is a link and the volume is a tree. The daemon's
+// record of the sandbox says which paths those are.
+func isVolume(ctx context.Context, c *client.Client, id, at string) bool {
+	sb, err := c.Get(ctx, id)
+	if err != nil {
+		return false
+	}
+	for _, m := range sb.Volumes {
+		if path.Clean(m.Path) == path.Clean(at) {
+			return true
+		}
+	}
+	return false
 }
 
 // copyTreeIn copies a directory of this machine into a sandbox, with the

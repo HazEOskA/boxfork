@@ -947,6 +947,10 @@ same "the second writes a file of its own there" "$(bx exec "$p" 'echo theirs >/
 same "and the first reads that one" "$(bx exec "$m" -- cat /mnt/s/pfile.txt)" "theirs"
 same "a command starts in the volume" "$(bx exec --cwd /mnt/s "$m" -- cat pfile.txt 2>&1)" "theirs"
 same "and a session" "$(bx shell --no-tty --cwd /mnt/s "$m" -- cat pfile.txt </dev/null 2>&1)" "theirs"
+# The path of the mount is a link that the daemon made, in a folder that
+# only root changes. boxfork cp follows that one link and copies the volume.
+out="$(bx cp "$m:/mnt/s" "$T/vol-out" 2>&1)"
+same "boxfork cp copies a volume from the path of its mount" "$(cat "$T/vol-out/pfile.txt" 2>&1)" "theirs"
 # The sticky bit holds nobody from the files of their own: a sandbox works
 # in a volume as it works in its own folder.
 same "the first sandbox replaces its own file with a new one" "$(bx exec "$m" 'echo new >/mnt/s/m2.txt && mv /mnt/s/m2.txt /mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "new"
