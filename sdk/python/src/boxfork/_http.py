@@ -147,13 +147,13 @@ class Connection:
 
     def open(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
              body: Union[None, bytes, Iterable[bytes]] = None, json_body: Any = None,
-             length: Optional[int] = None):
+             length: Optional[int] = None, headers: Optional[Mapping[str, str]] = None):
         """Send a request and return the open response. The caller closes it.
         A body of pieces needs its ``length``."""
         url = self.url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        headers = {"Authorization": "Bearer " + self.api_key}
+        headers = {**(headers or {}), "Authorization": "Bearer " + self.api_key}
         if json_body is not None:
             body = json.dumps(json_body).encode()
             headers["Content-Type"] = "application/json"

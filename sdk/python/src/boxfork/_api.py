@@ -44,6 +44,14 @@ class Request(NamedTuple):
     path: str
     query: Optional[Dict[str, str]] = None
     json_body: Any = None
+    #: Headers of the request beyond those of every request.
+    headers: Optional[Dict[str, str]] = None
+
+
+#: The header with which a client asks for an empty line in the stream of a
+#: command after each 15 seconds of silence, so that a proxy on the way
+#: keeps the connection. Both clients skip an empty line.
+BEAT_HEADER = "X-Boxfork-Beat"
 
 
 def _time(value: Optional[str]) -> Optional[datetime]:
@@ -586,7 +594,8 @@ def exec_request(sandbox_id: str, cmd: Union[str, Sequence[str]], *, cwd: Option
         body["stdin"] = stdin
     if stream:
         body["stream"] = True
-    return Request("POST", sandbox_path(sandbox_id, "/exec"), json_body=body)
+    return Request("POST", sandbox_path(sandbox_id, "/exec"), json_body=body,
+                   headers={BEAT_HEADER: "1"} if stream else None)
 
 
 def command_result(d: Mapping[str, Any]) -> CommandResult:

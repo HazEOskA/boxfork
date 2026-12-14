@@ -50,7 +50,7 @@ class Commands:
         if not stream:
             return _api.checked(_api.command_result(self._sb._conn.send(req)), check)
         events = _api.ExecStream(on_stdout, on_stderr)
-        with self._sb._conn.open(req.method, req.path, json_body=req.json_body) as res:
+        with self._sb._conn.open(req.method, req.path, json_body=req.json_body, headers=req.headers) as res:
             lines = iter(res)
             while True:
                 try:

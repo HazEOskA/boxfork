@@ -430,7 +430,7 @@ class AsyncConnection:
 
     def open(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
              body: Union[None, bytes, Iterable[bytes]] = None, json_body: Any = None,
-             length: Optional[int] = None) -> _Exchange:
+             length: Optional[int] = None, headers: Optional[Mapping[str, str]] = None) -> _Exchange:
         """Send a request; ``async with`` it for the answer. A status other than 2xx raises.
         A body of pieces needs its ``length``."""
         target = self._prefix + path
@@ -438,7 +438,7 @@ class AsyncConnection:
             target += "?" + urllib.parse.urlencode(query)
         if self.origin.proxy and self.origin.scheme == "http":
             target = self.url[:len(self.url) - len(self._prefix)] + target
-        headers = {"Authorization": "Bearer " + self.api_key, "User-Agent": "boxfork-python",
+        headers = {**(headers or {}), "Authorization": "Bearer " + self.api_key, "User-Agent": "boxfork-python",
                    "Accept-Encoding": "identity"}
         if json_body is not None:
             body = json.dumps(json_body).encode()

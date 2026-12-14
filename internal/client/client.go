@@ -263,7 +263,7 @@ func pinned(file string) (*tls.Config, error) {
 // it would hand the API key to wherever it points.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-func (c *Client) request(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string) (*http.Response, error) {
+func (c *Client) request(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string, header ...string) (*http.Response, error) {
 	u := c.URL + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -283,6 +283,9 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
@@ -495,7 +498,9 @@ func (c *Client) ExecStream(ctx context.Context, id string, opts ExecOptions, on
 	if err != nil {
 		return Event{}, err
 	}
-	res, err := c.request(ctx, "POST", sb(id)+"/exec", nil, bytes.NewReader(raw), "application/json")
+	// This client skips an empty line, so it asks the daemon for one each
+	// beat of silence: a proxy on the way then keeps the connection.
+	res, err := c.request(ctx, "POST", sb(id)+"/exec", nil, bytes.NewReader(raw), "application/json", api.BeatHeader, "1")
 	if err != nil {
 		return Event{}, err
 	}

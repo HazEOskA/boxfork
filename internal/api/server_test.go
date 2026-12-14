@@ -493,37 +493,57 @@ func TestExecStream(t *testing.T) {
 }
 
 // The stream of a command that prints nothing carries an empty line each
-// beat, so that a proxy that ends an idle connection does not end it. The
-// lines of events are as they were, and the empty ones come only while the
-// command is silent.
-func TestTheStreamOfASilentCommandCarriesAnEmptyLineEachBeat(t *testing.T) {
+// beat when the client asks for it with BeatHeader, so that a proxy that
+// ends an idle connection does not end it. A client that does not ask, as
+// each client of 0.4.1 and earlier, gets the stream as it always was: one
+// JSON object on each line, as the API promised.
+func TestTheStreamOfASilentCommandCarriesAnEmptyLineEachBeatForAClientThatAsks(t *testing.T) {
 	c := newServer(t, func(s *Server) { s.StreamBeat = 50 * time.Millisecond })
 	sb := c.create(nil)
-	resp := c.stream(context.Background(), "/v1/sandboxes/"+sb.ID+"/exec", map[string]any{"cmd": "sleep 0.5; echo done", "stream": true})
-	defer resp.Body.Close()
-	var lines []string
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		if sc.Text() == "" {
-			lines = append(lines, "")
+	for _, asks := range []bool{true, false} {
+		req, _ := http.NewRequest("POST", c.base+"/v1/sandboxes/"+sb.ID+"/exec", strings.NewReader(`{"cmd": "sleep 0.5; echo done", "stream": true}`))
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		if asks {
+			req.Header.Set(BeatHeader, "1")
+		}
+		resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if sc.Text() == "" && asks {
+				lines = append(lines, "")
+				continue
+			}
+			var ev event
+			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+				t.Fatalf("asks %v: the line %q is not one JSON object: %v", asks, sc.Text(), err)
+			}
+			lines = append(lines, ev.Type)
+		}
+		resp.Body.Close()
+		if !asks {
+			if got := strings.Join(lines, " "); got != "started stdout exit" || resp.Header.Get(BeatHeader) != "" {
+				t.Fatalf("a client that does not ask: lines %q and %s %q, want started, stdout and exit, and no such header", got, BeatHeader, resp.Header.Get(BeatHeader))
+			}
 			continue
 		}
-		var ev event
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			t.Fatalf("bad line %q: %v", sc.Text(), err)
+		// started, then the silence of 0.5 s: about ten beats of 50 ms.
+		empty := 0
+		for _, l := range lines[1 : len(lines)-2] {
+			if l != "" {
+				t.Fatalf("the lines are %q: an event in the silence", lines)
+			}
+			empty++
 		}
-		lines = append(lines, ev.Type)
-	}
-	// started, then the silence of 0.5 s: about ten beats of 50 ms.
-	empty := 0
-	for _, l := range lines[1 : len(lines)-2] {
-		if l != "" {
-			t.Fatalf("the lines are %q: an event in the silence", lines)
+		if lines[0] != "started" || lines[len(lines)-2] != "stdout" || lines[len(lines)-1] != "exit" || empty < 3 {
+			t.Fatalf("the lines are %q, want started, the empty lines of the silence, stdout and exit", lines)
 		}
-		empty++
-	}
-	if lines[0] != "started" || lines[len(lines)-2] != "stdout" || lines[len(lines)-1] != "exit" || empty < 3 {
-		t.Fatalf("the lines are %q, want started, the empty lines of the silence, stdout and exit", lines)
+		if got := resp.Header.Get(BeatHeader); got != "0.05" {
+			t.Fatalf("the answer gives %s %q, want the beat in seconds, 0.05", BeatHeader, got)
+		}
 	}
 }
 
