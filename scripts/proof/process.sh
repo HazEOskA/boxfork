@@ -381,6 +381,11 @@ info="$(bx info --json)"
 same "it reports the process isolation" "$(printf '%s' "$info" | field isolation)" "process"
 same "and that it makes no container" "$(printf '%s' "$info" | field engine)" "process"
 has "it warned at its start that the kernel is open to every sandbox" "$(cat "$T/daemon.log")" "Run only code you trust"
+# One daemon of this mode for each container: the daemons give their
+# sandboxes Linux users from one range. A second one, with a data directory
+# and a port of its own, does not start, and says why.
+second="$(timeout 30 "$BOXFORK" serve --isolation process --listen "127.0.0.1:$((PORT + 1))" --data-dir "$T/data2" --block-metadata off 2>&1)"
+has "a second daemon of the mode in this container does not start, and says why" "$second" "another daemon of the process isolation mode runs in this container"
 release="$(printf '%s' "$info" | field release)"
 abi="$(printf '%s' "$info" | number landlock_abi)"
 ports="$(printf '%s' "$info" | flag ports)"

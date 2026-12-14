@@ -468,7 +468,7 @@ All names are constants in [internal/sandbox](../internal/sandbox) and [internal
 | Trial container for gVisor | `boxfork-probe-<random>` | `boxfork.managed=true`, `boxfork.id=probe` |
 | Trial container for snapshots | `boxfork-check-<random>` | `boxfork.managed=true`, `boxfork.id=check` |
 | Network | `boxfork` | `boxfork.managed=true` |
-| Volume | `boxfork-vol-<volume name>` | `boxfork.managed=true`, `boxfork.volume=<volume name>` |
+| Volume | `boxfork-vol-<volume name>` | `boxfork.managed=true`, `boxfork.volume=<volume name>`, `boxfork.daemon=<mark of the daemon>` |
 | Image of a snapshot | `boxfork-snapshot:<snapshot id without "snap_">` | The labels of the container that it came from |
 | Firewall chain | `BOXFORK-METADATA` | None |
 

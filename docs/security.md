@@ -1044,6 +1044,7 @@ A volume stays when a sandbox goes, so its data can go from one sandbox to the n
 
 - A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on the engine is `boxfork-vol-<name>`.
 - The daemon uses and deletes only volumes that have its labels and the correct name. It does not touch other volumes of the engine.
+- It does not delete a volume with the mark of another daemon of the engine: the answer is `409 foreign`. A second daemon on the engine still lists and mounts that volume.
 - A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.boxfork`, `/proc`, `/sys` or `/dev`.
 - A sandbox mounts a maximum of 16 volumes.
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
@@ -1462,8 +1463,11 @@ This list is as important as the lists above: each item is a gap that boxfork do
   Such a client needs no API key.
 - **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
 - **Two daemons on one engine.** The second daemon does not remove the containers of the first one, because they have the mark of the first daemon.
-  The two daemons still share the volumes and the network `boxfork`, and no code refuses the second daemon.
+  The two daemons are one trust domain. They share the volumes, the GPUs, the network `boxfork` and the pulled images, and no code refuses the second daemon.
   A daemon of 0.4.1 or earlier removes the containers of each other daemon at its start.
+
+  A client of one daemon lists and mounts the volumes of the other. It does not delete a volume that the other daemon made, but it deletes a volume of 0.4.1 or earlier.
+  A daemon holds the GPUs only of the containers of the other daemon that it saw at its start. Thus two daemons can give one GPU to two sandboxes.
 - **A copy of a data directory beside its original.** The copy gets a mark of its own, but it also has the records of the sandboxes of before the copy.
   Two daemons then use the same containers. Do not run a copy of a data directory beside its original on one engine.
 - **A file system that gives itself no stable identity.** On such a file system a remount can change the identity of the data directory. The daemon then takes a new mark, as for a copy.

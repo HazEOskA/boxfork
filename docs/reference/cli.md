@@ -1226,6 +1226,7 @@ boxfork rmvolume <volume>...
 
 This command deletes one or more volumes and all their contents. It prints the name of each deleted volume.
 The daemon refuses to delete a volume while a sandbox mounts it.
+It also refuses a volume that a different daemon on the same Docker made, and the message gives the mark of that daemon.
 If one volume fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh

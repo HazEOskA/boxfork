@@ -109,6 +109,11 @@ func (m *Manager) save() error {
 	if path == "" {
 		return nil
 	}
+	if !m.loaded {
+		// A save before New has loaded the records would write a state file
+		// without them, and the next start would remove their containers.
+		return errSaveBeforeLoad
+	}
 	st := stateFile{Version: 1, Daemon: m.daemon, Folder: m.folder, CopiedFrom: m.copiedFrom, Sandboxes: make([]*record, 0, len(m.boxes))}
 	for _, rec := range m.boxes {
 		st.Sandboxes = append(st.Sandboxes, rec)
@@ -156,3 +161,25 @@ func writeState(path string, st stateFile) error {
 	}
 	return nil
 }
+
+// ErrLocked reports a lock that another process holds.
+var ErrLocked = errors.New("another process holds the lock")
+
+// lockFile is the file of the lock of a data folder.
+const lockFile = "daemon.lock"
+
+// LockFolder takes the lock of the data folder of the state file at path,
+// for as long as the daemon runs: keep the file that it returns open. Two
+// daemons on one data folder have one mark, and each removes the containers
+// of the other at its start; so the second one does not start.
+func LockFolder(path string) (*os.File, error) {
+	f, err := Lock(filepath.Join(filepath.Dir(path), lockFile))
+	if errors.Is(err, ErrLocked) {
+		return nil, fmt.Errorf("another daemon uses the data directory %s: two daemons on one data directory remove the sandboxes of each other, so this one does not start. Give each daemon a data directory of its own (--data-dir): %w", filepath.Dir(path), ErrLocked)
+	}
+	return f, err
+}
+
+// errSaveBeforeLoad refuses a write of the state file before New has
+// loaded its records.
+var errSaveBeforeLoad = errors.New("the state file is not written before the daemon has loaded its records")
