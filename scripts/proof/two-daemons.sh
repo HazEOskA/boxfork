@@ -185,9 +185,12 @@ same "the state file is as the backup, byte for byte" "$(sha256sum <"$T/b/state.
 docker volume rm boxfork-vol-taken >/dev/null
 up b
 same "the next start loses no sandbox: the one of the backup answers" "$(bx b exec "$s1" 'echo here')" "here"
-check "docker: and the container of the sandbox after the backup is there" [ -n "$(cid "$s2")" ]
 bx b kill "$s1" >/dev/null
-docker rm -f "$(cid "$s2")" >/dev/null
+# The sandbox made after the backup is in no record of the file that came
+# back, so the start removed its container as a leftover of its mark, as
+# decision 43 has it; a remove by hand covers an engine that kept it.
+c2="$(cid "$s2")"
+[ -z "$c2" ] || docker rm -f "$c2" >/dev/null
 down b
 
 echo "== end"
