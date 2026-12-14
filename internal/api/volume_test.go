@@ -103,3 +103,17 @@ func TestVolumesOverTheAPI(t *testing.T) {
 		}
 	}
 }
+
+// A delete of a volume that another daemon of the engine made gets 409 with
+// the code foreign, and the volume stays.
+func TestADeleteOfAVolumeOfAnotherDaemon(t *testing.T) {
+	c := newServer(t, nil)
+	c.eng.AddVolume("boxfork-vol-theirs", map[string]string{sandbox.LabelManaged: "true", sandbox.LabelVolume: "theirs", sandbox.LabelDaemon: "theirmark"})
+	body := c.want(http.StatusConflict, "DELETE", "/v1/volumes/theirs", nil)
+	if code := errCode(t, body); code != "foreign" || !strings.Contains(string(body), "theirmark") {
+		t.Fatalf("the answer: %s", body)
+	}
+	if !strings.Contains(strings.Join(c.eng.VolumeNames(), " "), "boxfork-vol-theirs") {
+		t.Fatal("the volume of the other daemon is gone")
+	}
+}

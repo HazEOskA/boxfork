@@ -360,6 +360,13 @@ func runAPI(args []string) error {
 
 	// The trial Sandbox has the mark of this API service, as each of its
 	// Sandboxes, so that a start removes it if it is left over.
+	// One API service for one state directory: a second one has the same
+	// mark, and each would remove the sandboxes of the other.
+	stateLock, err := sandbox.LockFolder(filepath.Join(*stateDir, "state.json"))
+	if err != nil {
+		return err
+	}
+	defer stateLock.Close()
 	mark, copiedFrom, err := sandbox.Mark(filepath.Join(*stateDir, "state.json"))
 	if err != nil {
 		return err

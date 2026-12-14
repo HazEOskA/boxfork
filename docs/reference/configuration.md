@@ -295,6 +295,11 @@ At its start the daemon lets anyone walk through the directories above its own f
 A walk through a directory is not a read of it, and the files of the daemon in those directories stay unreadable.
 The daemon writes one line that names the directories that it changed.
 
+Run one daemon of this mode in one container. The daemons of the mode give their sandboxes Linux users from one range.
+A second daemon thus gives its sandboxes the users of the sandboxes of the first, and they read the files of each other.
+A daemon of the mode holds the lock `/run/boxfork-process.lock`, and a second one in the same container does not start.
+Two containers that share the directory `/run` also refuse each other in this way.
+
 Run the daemon as the first process of its container, or under an init that collects orphaned processes.
 A program that a sandbox leaves running loses its parent.
 A process that waits to be collected counts against the limit of processes of its sandbox.
@@ -313,6 +318,7 @@ The daemon creates the directory with mode `0700` if it does not exist.
 |---|---|
 | `api-key` | The API key, on one line. Mode `0600`. |
 | `state.json` | The state file: the records of the sandboxes, the snapshots and the pools. |
+| `daemon.lock` | The lock of the data directory. The daemon holds it while it runs, and a second daemon on the same directory does not start. The kernel lets the lock go when the daemon stops, also after a kill. |
 | `.state-*` | A temporary file. The daemon writes the new state here and then renames it to `state.json`. |
 | `process/` | Only with `--isolation process`: the folder, the record, the snapshots and the volumes of each sandbox. See [The process mode](#the-process-mode). |
 

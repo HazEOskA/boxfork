@@ -36,6 +36,12 @@ var volumeName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 // ErrVolumeNotFound reports a volume that does not exist.
 var ErrVolumeNotFound = errors.New("volume not found")
 
+// ForeignError refuses a delete of a volume that another daemon of the
+// engine made: it has the mark of that daemon (LabelDaemon).
+type ForeignError struct{ Msg string }
+
+func (e *ForeignError) Error() string { return e.Msg }
+
 // ExistsError reports a name that is taken.
 type ExistsError struct{ Msg string }
 
@@ -212,7 +218,9 @@ func (m *Manager) createVolume(ctx context.Context, name string) (Volume, error)
 			return Volume{}, &LimitError{Msg: fmt.Sprintf("this host is at its limit of %d volumes", max)}
 		}
 	}
-	v, err := eng.CreateVolume(ctx, volumePrefix+name, map[string]string{LabelManaged: "true", LabelVolume: name})
+	// The mark of the daemon says which daemon of the engine made the
+	// volume, so that another one does not delete it (DeleteVolume).
+	v, err := eng.CreateVolume(ctx, volumePrefix+name, map[string]string{LabelManaged: "true", LabelVolume: name, LabelDaemon: m.daemon})
 	if errors.Is(err, engine.ErrExists) {
 		if _, mine := m.engineVolume(ctx, name); mine != nil {
 			// The engine's name is taken by a volume that is not boxfork's.
@@ -258,15 +266,22 @@ func (m *Manager) ListVolumes(ctx context.Context) ([]Volume, error) {
 
 // DeleteVolume deletes a volume and everything in it. It refuses while any
 // sandbox has the volume mounted, a suspended one included: that sandbox
-// would come back to an empty directory.
+// would come back to an empty directory. It refuses a volume with the mark
+// of another daemon of the engine: the sandboxes of that daemon are not in
+// the records of this one. A volume of an earlier build has no mark, and is
+// deleted as before.
 func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 	if !volumeName.MatchString(name) {
 		return fmt.Errorf("%w: %s", ErrVolumeNotFound, name)
 	}
 	m.volMu.Lock()
 	defer m.volMu.Unlock()
-	if _, err := m.engineVolume(ctx, name); err != nil {
+	v, err := m.engineVolume(ctx, name)
+	if err != nil {
 		return err
+	}
+	if mark := v.Labels[LabelDaemon]; mark != "" && mark != m.daemon {
+		return &ForeignError{fmt.Sprintf("volume %s was made by another boxfork daemon on this Docker, the one with the mark %s, and this daemon does not delete it. Delete it through that daemon, or with docker volume rm %s%s", name, mark, volumePrefix, name)}
 	}
 	if p := m.defaultPath(name); p != "" {
 		return &InUseError{fmt.Sprintf("volume %s is mounted at %s in every sandbox by the daemon's settings; take it out of them first", name, p)}
@@ -300,7 +315,7 @@ func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 		m.mu.Unlock()
 	}()
 
-	err := m.cfg.Engine.RemoveVolume(ctx, volumePrefix+name)
+	err = m.cfg.Engine.RemoveVolume(ctx, volumePrefix+name)
 	switch {
 	case errors.Is(err, engine.ErrNotFound):
 		return fmt.Errorf("%w: %s", ErrVolumeNotFound, name)

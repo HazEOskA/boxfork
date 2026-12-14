@@ -42,7 +42,9 @@ The design has these aims, and each one explains a part of the code that you wil
 
 - **One binary.** The file `boxfork` contains the daemon, the CLI and the MCP server, and also the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
 - **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container with its own mark that its state file does not know.
-  A second daemon thus leaves the containers of the first one. But the two share the volumes and the network, so two daemons cannot use one engine.
+  A second daemon thus leaves the containers of the first one. But the two share the volumes, the GPUs and the network, and they are one trust domain.
+
+  A daemon only refuses to delete a volume that the other one made. Use one daemon for each engine to keep two daemons apart.
 - **No database.** The daemon keeps its records in memory and in one JSON file. The engine keeps the containers, the images and the volumes, with labels that identify them.
 - **CPU and GPU sandboxes.** A sandbox gets zero or more full GPUs, and the GPU allocator gives each GPU to a maximum of one sandbox.
 - **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. It does not contain processes or memory.
@@ -949,7 +951,7 @@ The daemon marks all that it makes in the engine with a name and labels, so that
 | trial container for the runtime | `boxfork-probe-<ID>` | `boxfork.managed=true`, `boxfork.id=probe` | `tryRuntime` |
 | trial containers for the snapshot check | `boxfork-check-<ID>` | `boxfork.managed=true`, `boxfork.id=check`, `boxfork.gpus=` | `checkSnapshots` |
 | snapshot image | `boxfork-snapshot:<snapshot ID without snap_>` | The daemon sets no label on an image. The code comments in `New` and `boot` say that an image from a commit carries the labels of its container. | `snapshotRef`, `Engine.Commit` |
-| volume | `boxfork-vol-<name>` | `boxfork.managed=true`, `boxfork.volume=<name>` | `createVolume` |
+| volume | `boxfork-vol-<name>` | `boxfork.managed=true`, `boxfork.volume=<name>`, `boxfork.daemon=<mark of the daemon>`. A volume of 0.4.1 or earlier has no mark. | `createVolume` |
 | network | `boxfork` | `boxfork.managed=true`, driver `bridge`, option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
 
 `boot` sets all three labels on each container because of the snapshot image: a copy must not get the GPU label of the original.

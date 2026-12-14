@@ -558,6 +558,9 @@ func (f *Fake) Inspect(_ context.Context, id string) (engine.Container, error) {
 }
 
 func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error) {
+	if err := f.fail("List"); err != nil {
+		return nil, err
+	}
 	key, val, _ := strings.Cut(label, "=")
 	f.mu.Lock()
 	defer f.mu.Unlock()

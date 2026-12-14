@@ -52,6 +52,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 42 | HTTPS for a domain: certbot of the distribution gets the certificate, and the daemon reads a renewed certificate with no restart | Accepted on 14 December 2026 |
 | 43 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
 | 44 | No client stops the wait for a command, and the stream of a silent command gets an empty line each 15 seconds | Accepted on 14 December 2026 |
+| 46 | A daemon does not delete a volume that another daemon made, and the ownership of volumes waits | Accepted on 14 December 2026 |
 | 47 | A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
@@ -2320,6 +2321,63 @@ A command without a stream gets its whole answer at its end, so the daemon sends
 - A field of the body in place of the header. Not selected: a daemon of 0.4.1 refuses the request.
 
 Source: `exec`, `DefaultStreamBeat` and `BeatHeader` in [internal/api/server.go](../internal/api/server.go). `untimed`, `untimedFetch` and `open` in [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts). `lost_message` and `api_error` in [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py). `lost` and `request` in [internal/client/client.go](../internal/client/client.go).
+
+## 46. A daemon does not delete a volume that another daemon made, and the ownership of volumes waits
+
+**Context.** One Docker can serve two daemons, each with a data directory of its own.
+Decision 43 gave each daemon a mark, and a start removes only the containers with the mark of its daemon. The volumes had no mark.
+
+A tester made a volume with daemon A and wrote a file in it through a sandbox. Daemon B listed the volume, and `boxfork rmvolume` on B gave the status 0. The data of A was gone.
+Issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) has the steps.
+
+**Decision.**
+
+- A volume that a daemon makes has the label `boxfork.daemon` with the mark of the daemon. Its name on the engine stays `boxfork-vol-<name>`.
+- A delete of a volume with the mark of another daemon is refused: `409 foreign`. The message gives the mark and says that the volume is deleted through that daemon or with `docker volume rm`.
+- A volume without a mark, of 0.4.1 or earlier, and a volume with the mark of this daemon are deleted as before.
+- Nothing else changes. Each daemon of one engine lists and mounts each volume of boxfork on it. A create of a name that exists is refused as before. The start, the leftovers and the state file are as before.
+- A daemon that sees the mark of another daemon on a container or a volume of its engine writes one warning at its start. It says that the two daemons share the volumes and are one trust domain, and that one daemon for each engine keeps them apart.
+- A daemon locks its data directory (`daemon.lock`). A second daemon on the same directory does not start: the two had one mark, and each removed the sandboxes of the other.
+- A daemon of the process isolation mode locks `/run/boxfork-process.lock`. A second one in the same container does not start.
+  The daemons of the mode give their sandboxes Linux users from one range. Each one picks a user that no sandbox of its own has.
+  A sandbox of a second daemon thus got the user of a sandbox of the first, and read its files.
+- `save` refuses to write the state file before the start loads its records. No path of the start does that now; the guard keeps it so.
+
+**What was tried and dropped.** A first design gave each daemon only its own volumes. A list, a mount and a delete of the volume of another daemon got `404`, and the name on the engine held the mark.
+A volume of 0.4.1 has no mark, and Docker cannot add a label later. So the first start after an upgrade took over the old volumes, with a claim on the engine for each.
+The flags `--adopt-volume`, `--release-volume` and `--adopt-volumes` handled the rest.
+
+A file `mark.json` kept the mark when the state file was lost. Two reviews attacked it on Docker with gVisor:
+
+- A start that failed after a state file came back from a backup wrote the state file without its records. The next start removed the containers of the sandboxes.
+- Two idle daemons of 0.4.1 upgraded one after the other, and each took every old volume. The client of the second deleted a volume of the first. The claims on the engine closed this.
+- `--adopt-volume` took the volume of a daemon that ran, and later the volume of a suspended sandbox of a daemon that ran. A flag that stayed in the settings took a volume back at a later restart.
+- With `mark.json`, a lost state file made the containers of the sandboxes leftovers of the same mark: the second start removed them. In the process isolation mode, the folder of a sandbox went.
+- The notes for two daemons, followed as written, gave the second daemon an empty `/models`. A downgrade with the new flags did not start.
+
+Each round found a way for an ordinary daemon of one engine to lose sandboxes, in code that every start ran. Two daemons on one engine is a rare setup.
+So this release has only the refused delete. A later issue keeps the full design problem.
+Its parts are the old volumes after an upgrade, a lost state file, a copy of a data directory, and two daemons at one start.
+
+**Reason.**
+
+- The refused delete stops the loss that the tester found, and touches no other path. A machine with one daemon sees no change: each of its volumes has its own mark, or none.
+- The label on the volume keeps the owner with the volume. It needs no record in the state file.
+- The locks refuse a second daemon where it can only do harm. The kernel lets a lock go when its process ends, also after a kill.
+  The review killed a daemon 200 times during its start, and no lock refused the next start.
+
+**Other choices.** Each daemon with only its own volumes, as above. Not selected for this release: see what was tried.
+
+**Cost.**
+
+- Two daemons on one engine still share the volumes. A client of daemon B lists, mounts, reads and writes a volume of daemon A. Only the delete is refused.
+- A volume of 0.4.1 or earlier has no mark, and each daemon deletes it.
+- Two daemons on one engine still share the GPUs, the network `boxfork` and the pulled images.
+  A daemon holds the GPUs only of the containers of the other daemon that it saw at its start. Thus two daemons can give one GPU to two sandboxes.
+- Two containers that share `/run` cannot each run a daemon of the process isolation mode.
+- The answer `409 foreign` gives the mark of the other daemon to a client. The mark is not a secret (decision 43).
+
+Source: `DeleteVolume`, `createVolume` and `ForeignError` in [internal/sandbox/volume.go](../internal/sandbox/volume.go). `warnSecondDaemon` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `LockFolder` and `save` in [internal/sandbox/state.go](../internal/sandbox/state.go), and `Lock` in [internal/sandbox/lock_unix.go](../internal/sandbox/lock_unix.go). The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh).
 
 ## 47. A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails
 
