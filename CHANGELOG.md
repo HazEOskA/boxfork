@@ -204,6 +204,8 @@ These changes are planned for release 0.5.0.
 
 ### Fixed
 
+- A control service gives a free connection of a cluster to the ordinary call that waits first, before any port bridge or terminal session.
+  The sessions then get theirs in the order they came. Before, each waiter raced for each connection that arrived.
 - The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).
   The `fetch` of Node and of Bun stopped a request that got no byte for 300 seconds. So a command that printed nothing for 5 minutes failed, and the daemon stopped it.
   This was so with a stream and without one, in the tool kit and in `runSteps`.

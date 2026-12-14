@@ -1745,6 +1745,8 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - `--max-opening`, 32 by default, is the most sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
   The wait for that answer has a maximum of 10 seconds, then 504 `cluster_not_answering`. `GET /v1/clusters` gives the waiting sessions of each cluster in `opening`.
 - A session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` of the hub).
+  The requests that wait for a tunnel are in a line: ordinary requests first, and the sessions in the order they came.
+  A session waits as long as ordinary requests wait, and at most its own wait.
   A session that finds only that tunnel idle waits at most 10 seconds, the bound of an answer, not the 30 seconds of a call.
   It then gets 503 `cluster_busy`, which says that the session needs a second connection. A cluster that holds one connection at a time never has one.
 - No timer of the control service or of the daemon ends a connection of a session whose peer takes no bytes. A slow reader is not a reader that is gone.
@@ -1829,8 +1831,9 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   The linger and the lock give the same answer for each cut that we measured. Frames add only the case of a device on the way that ends a connection with an ordinary end.
 - The state of the connection in the control service, in place of the lock. Not selected: the control service ends the write half of the tunnel at the end of the input of the client.
   A connection whose two halves ended in the ordinary way is closed as well, so the state then says nothing.
-- An ordinary request first, for each tunnel that arrives, while it waits. Not selected: the reserve of one idle tunnel gives the same.
-  With the reserve, an ordinary request waits only where no tunnel is idle, and no session takes the next one. The test of the hub passed without the priority.
+- The reserve alone, with each request that waits woken for each tunnel that arrives. Built first, and then replaced by the line.
+  The sessions then got their tunnels in any order. Of two tunnels that came together, a session can take one while an ordinary request waits.
+  The test of the hub that failed now and then on the runners was not that case. The ordinary request had the tunnel, and the test lost the first bytes of its request.
 - A user timeout of TCP of 60 seconds (`TCP_USER_TIMEOUT`) on each connection of a session. Built, and then taken out.
   A path that dropped each packet then cut a bridge after 60 seconds and a terminal session after 61 seconds, in place of 948 seconds.
   But Linux applies the user timeout also to bytes that a closed window holds back, while the reader answers each probe (tcp(7)).

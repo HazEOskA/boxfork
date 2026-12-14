@@ -47,6 +47,61 @@ type link struct {
 	lostSince time.Time
 	// changed is closed, and replaced, when a tunnel arrives.
 	changed chan struct{}
+	// ordinary and sessions are the requests that wait for a tunnel, each
+	// kind in the order it came (see handOut).
+	ordinary, sessions []*waiter
+}
+
+// waiter is a request that waits for a tunnel. A tunnel that handOut gives
+// it arrives on got, which holds one.
+type waiter struct {
+	session bool
+	got     chan *idleConn
+}
+
+// handOut gives the idle tunnels of the link to the requests that wait,
+// with the hub locked. The first ordinary call that waits gets a tunnel
+// before any session. A session gets one only while no ordinary call waits
+// and sessionReserve tunnels stay idle, for the ordinary call that comes
+// next; sessions get theirs in the order they came. A session thus waits
+// as long as ordinary calls wait, and at most its own wait (see take).
+func (l *link) handOut() {
+	for len(l.idle) > 0 {
+		var w *waiter
+		switch {
+		case len(l.ordinary) > 0:
+			w, l.ordinary = l.ordinary[0], l.ordinary[1:]
+		case len(l.sessions) > 0 && len(l.idle) > sessionReserve:
+			w, l.sessions = l.sessions[0], l.sessions[1:]
+		default:
+			return
+		}
+		w.got <- l.takeIdle()
+	}
+}
+
+// takeIdle takes the newest idle tunnel, with the hub locked: the one least
+// likely to have been cut by something between the two ends.
+func (l *link) takeIdle() *idleConn {
+	n := len(l.idle)
+	ic := l.idle[n-1]
+	l.idle = l.idle[:n-1]
+	ic.taken = true
+	return ic
+}
+
+// leave takes w out of the line of the link, with the hub locked. A tunnel
+// that handOut gave it meanwhile goes back to the idle ones, for the next.
+func (l *link) leave(w *waiter) {
+	l.ordinary = slices.DeleteFunc(l.ordinary, func(o *waiter) bool { return o == w })
+	l.sessions = slices.DeleteFunc(l.sessions, func(o *waiter) bool { return o == w })
+	select {
+	case ic := <-w.got:
+		ic.taken = false
+		l.idle = append(l.idle, ic)
+		l.handOut()
+	default:
+	}
 }
 
 // signal wakes each request that waits for a tunnel of the link.
@@ -161,6 +216,7 @@ func (h *Hub) add(hello Hello, token [32]byte, c net.Conn) {
 	l.hello, l.helloAt = hello, time.Now()
 	l.open++
 	l.idle = append(l.idle, ic)
+	l.handOut()
 	l.signal()
 	h.mu.Unlock()
 	go h.watch(l, ic)
@@ -230,11 +286,13 @@ const sessionReserve = 1
 // once, and one that is coming back, such as after the control service
 // restarted, is waited for.
 //
-// A session (session is true) leaves sessionReserve tunnels idle. So an
-// ordinary request waits only where no tunnel is idle at all, and then the
-// next tunnel that arrives is its own: no session takes the last one. A
-// session that finds only those tunnels idle, for kept in a row, gives up:
-// a cluster that holds one tunnel at a time never opens a second one.
+// The requests that wait are in a line (see handOut): an ordinary request
+// gets the next free tunnel before any session, and a session (session is
+// true) takes one only while no ordinary request waits, and leaves
+// sessionReserve tunnels idle. So an ordinary request waits only where no
+// tunnel is idle at all, and then the next tunnel that arrives is its own.
+// A session that finds only the kept tunnels idle, for kept in a row, gives
+// up: a cluster that holds one tunnel at a time never opens a second one.
 func (h *Hub) take(ctx context.Context, name string, wait, kept time.Duration, session bool) (*usedConn, error) {
 	// net/http dials with a context that the end of the request does not
 	// cancel, as a later request can use the connection. Here no later
@@ -247,30 +305,55 @@ func (h *Hub) take(ctx context.Context, name string, wait, kept time.Duration, s
 	// keptSince is when the kept tunnels became the only idle ones, for as
 	// long as they are: a tunnel that arrives first of a few is not that.
 	var keptSince time.Time
+	// w is this request in the line of the link, once it waits; it keeps
+	// its place there until it has a tunnel or gives up.
+	var w *waiter
+	var l *link
+	defer func() {
+		if w != nil {
+			h.mu.Lock()
+			l.leave(w)
+			h.mu.Unlock()
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		h.mu.Lock()
-		l := h.linkLocked(name)
-		free := len(l.idle)
-		if session {
-			free -= sessionReserve
-		}
-		if n := len(l.idle); free > 0 {
-			// The newest: the one least likely to have been cut by
-			// something between the two ends.
-			ic := l.idle[n-1]
-			l.idle = l.idle[:n-1]
-			ic.taken = true
-			h.mu.Unlock()
-			ic.Conn.SetReadDeadline(time.Unix(1, 0))
-			<-ic.done
-			if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) && h.valid(name, ic) {
-				ic.Conn.SetReadDeadline(time.Time{})
-				return &usedConn{Conn: ic.Conn, hello: ic.hello, release: func() { h.drop(l, ic.Conn) }}, nil
+		l = h.linkLocked(name)
+		var ic *idleConn
+		if w == nil {
+			// One that does not wait yet takes an idle tunnel where the
+			// line allows it, and goes to the end of the line otherwise.
+			free := len(l.idle)
+			if session {
+				free -= sessionReserve
 			}
-			h.drop(l, ic.Conn)
+			if free > 0 && len(l.ordinary) == 0 && (!session || len(l.sessions) == 0) {
+				ic = l.takeIdle()
+			} else {
+				w = &waiter{session: session, got: make(chan *idleConn, 1)}
+				if session {
+					l.sessions = append(l.sessions, w)
+				} else {
+					l.ordinary = append(l.ordinary, w)
+				}
+				l.handOut()
+			}
+		}
+		if ic == nil && w != nil {
+			select {
+			case ic = <-w.got:
+				w = nil
+			default:
+			}
+		}
+		if ic != nil {
+			h.mu.Unlock()
+			if u := h.use(l, name, ic); u != nil {
+				return u, nil
+			}
 			continue
 		}
 		deadline := began.Add(wait)
@@ -293,16 +376,39 @@ func (h *Hub) take(ctx context.Context, name string, wait, kept time.Duration, s
 			h.mu.Unlock()
 			return nil, &UnavailableError{Cluster: name, Lost: lost, Kept: onlyKept}
 		}
-		changed := l.changed
+		changed, got := l.changed, w.got
 		h.mu.Unlock()
 		t := time.NewTimer(left)
 		select {
+		case ic := <-got:
+			t.Stop()
+			h.mu.Lock()
+			w = nil
+			h.mu.Unlock()
+			if u := h.use(l, name, ic); u != nil {
+				return u, nil
+			}
+			continue
 		case <-changed:
 		case <-t.C:
 		case <-ctx.Done():
 		}
 		t.Stop()
 	}
+}
+
+// use makes an idle tunnel that a request took its own: the watch of the
+// tunnel ends, and a tunnel that the daemon closed meanwhile, or whose token
+// is no longer the cluster's, is dropped (nil).
+func (h *Hub) use(l *link, name string, ic *idleConn) *usedConn {
+	ic.Conn.SetReadDeadline(time.Unix(1, 0))
+	<-ic.done
+	if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) && h.valid(name, ic) {
+		ic.Conn.SetReadDeadline(time.Time{})
+		return &usedConn{Conn: ic.Conn, hello: ic.hello, release: func() { h.drop(l, ic.Conn) }}
+	}
+	h.drop(l, ic.Conn)
+	return nil
 }
 
 // valid reports whether the token that opened the tunnel is still valid.
@@ -432,6 +538,9 @@ type Link struct {
 	HelloAt time.Time
 	// Open counts the tunnels that are open, Idle those of them that wait.
 	Open, Idle int
+	// Waiting counts the ordinary requests that wait for a tunnel, and
+	// WaitingSessions the sessions.
+	Waiting, WaitingSessions int
 	// LostSince is when the cluster lost its last tunnel, if Open is 0.
 	LostSince time.Time
 }
@@ -460,7 +569,8 @@ func (h *Hub) State(name string) Link {
 }
 
 func (l *link) state() Link {
-	s := Link{Cluster: l.name, Hello: l.hello, HelloAt: l.helloAt, Open: l.open, Idle: len(l.idle)}
+	s := Link{Cluster: l.name, Hello: l.hello, HelloAt: l.helloAt, Open: l.open, Idle: len(l.idle),
+		Waiting: len(l.ordinary), WaitingSessions: len(l.sessions)}
 	if l.open == 0 {
 		s.LostSince = l.lostSince
 	}

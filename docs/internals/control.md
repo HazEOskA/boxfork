@@ -409,7 +409,12 @@ It opens 4 at a time, and each takes round trips of its own.
 So a burst of sessions took each idle tunnel and each new one. A create or a get of the same cluster waited behind them.
 
 Now a session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` in [internal/join/hub.go](../../internal/join/hub.go)).
-An ordinary request thus waits only when no tunnel of the cluster is idle at all, and the next tunnel that arrives is its own.
+The requests that wait for a tunnel are in a line (`handOut`). A tunnel that arrives goes to the first ordinary request that waits.
+A session gets one only while no ordinary request waits and the kept tunnel stays idle. The sessions get theirs in the order they came.
+So an ordinary request waits only when no tunnel of the cluster is idle at all, and the next tunnel that arrives is its own.
+
+A session waits for as long as ordinary requests wait, and at most its own wait: 10 seconds while only the kept tunnel is idle, and the 30 seconds of `--wait` otherwise.
+It then gets 503 and the cause. Where the daemon opens tunnels faster than ordinary requests take them, the session gets the next one.
 
 **No timer cuts a slow reader.**
 A client that takes no bytes for a long time keeps its session. The control service, the daemon and the API service put no deadline and no user timeout of TCP on a connection of a session.

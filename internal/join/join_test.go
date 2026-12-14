@@ -253,19 +253,55 @@ func TestAClientThatHangsUpStopsTheCommand(t *testing.T) {
 // waits idle at the hub, as a tunnel of a daemon does.
 func openTunnel(t *testing.T, addr, cluster, token string) net.Conn {
 	t.Helper()
-	conn, err := net.Dial("tcp", addr)
+	conn, err := dialTunnel(addr, cluster, token)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+// dialTunnel opens a tunnel of a cluster as a daemon does, and gives the
+// daemon's end of it.
+func dialTunnel(addr, cluster, token string) (net.Conn, error) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
 	hello := base64.RawURLEncoding.EncodeToString([]byte(`{"cluster":"` + cluster + `"}`))
 	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\nAuthorization: Bearer %s\r\n%s: %s\r\n\r\n",
 		join.Path, addr, join.Protocol, token, join.HelloHeader, hello)
-	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	br := bufio.NewReader(conn)
+	res, err := http.ReadResponse(br, nil)
 	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("the join: %v %v", res, err)
+		conn.Close()
+		return nil, fmt.Errorf("the join: %v %v", res, err)
 	}
-	return conn
+	// A request that waited takes the tunnel at once, and its first bytes
+	// can come with the answer: they are in br, and the tunnel reads them
+	// first. Read from conn, they were lost, and a request that did arrive
+	// read as one that did not.
+	return &readerConn{conn, br}, nil
+}
+
+// readerConn is a connection whose reads come from r first.
+type readerConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// waitFor waits until the hub's state of the cluster holds.
+func (c *control) waitFor(t *testing.T, cluster, what string, holds func(join.Link) bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !holds(c.hub.State(cluster)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("cluster %s has %+v, want %s", cluster, c.hub.State(cluster), what)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // readsRequest reports whether a request arrives on the daemon's end of a
@@ -299,7 +335,10 @@ func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
 			}
 		}()
 	}
-	time.Sleep(300 * time.Millisecond)
+	ctl.waitFor(t, "a", "19 sessions in the line", func(s join.Link) bool { return s.WaitingSessions == 19 })
+	for deadline := time.Now().Add(5 * time.Second); taken.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if n := taken.Load(); n != 1 {
 		t.Fatalf("20 sessions took %d of 2 idle tunnels; one must stay for the ordinary calls", n)
 	}
@@ -315,7 +354,7 @@ func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
 	// The next one waits for a tunnel, and the next tunnel is its own, not
 	// one of the 19 sessions' that wait as well.
 	go ctl.client("a").List(ctx)
-	time.Sleep(200 * time.Millisecond)
+	ctl.waitFor(t, "a", "the ordinary call in the line", func(s join.Link) bool { return s.Waiting == 1 })
 	next := openTunnel(t, ctl.addr, "a", "tok-a")
 	if !readsRequest(next) {
 		t.Fatal("a new tunnel went to a waiting session, not to the ordinary call that waited")
@@ -323,6 +362,125 @@ func TestOrdinaryCallsComeBeforeTheSessionsOfTheirCluster(t *testing.T) {
 	if n := taken.Load(); n != 1 {
 		t.Fatalf("the sessions took %d tunnels while ordinary calls waited, want 1", n)
 	}
+}
+
+// The order among the requests that wait, forced: each waits in the line
+// before a tunnel comes. Two tunnels that come at once go to an ordinary
+// call that waits and to nobody else, so the kept one stays; the sessions
+// then get theirs in the order they came. Before, each waiter woke and
+// raced for the idle tunnels: a session that ran first took one of two
+// while an ordinary call waited, and the sessions took theirs in any order.
+func TestTheLineOfTheWaitersHasAnOrder(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	ctx, cancel := context.WithCancel(bg)
+	t.Cleanup(cancel)
+	// Five sessions, one after the other, so that the line has an order.
+	order := make(chan int, 5)
+	for i := range 5 {
+		go func() {
+			if c, _, err := ctl.hub.Take(ctx, "a", time.Minute, time.Minute); err == nil {
+				order <- i
+				t.Cleanup(func() { c.Close() })
+			}
+		}()
+		ctl.waitFor(t, "a", "the session in the line", func(s join.Link) bool { return s.WaitingSessions == i+1 })
+	}
+	// An ordinary call waits as well; then two tunnels come at once.
+	go ctl.client("a").List(ctx)
+	ctl.waitFor(t, "a", "the ordinary call in the line", func(s join.Link) bool { return s.Waiting == 1 })
+	ctl.hub.Hold(func() {
+		openTunnel(t, ctl.addr, "a", "tok-a")
+		openTunnel(t, ctl.addr, "a", "tok-a")
+	})
+	ctl.waitFor(t, "a", "the ordinary call served", func(s join.Link) bool { return s.Waiting == 0 })
+	time.Sleep(100 * time.Millisecond)
+	if s := ctl.hub.State("a"); s.Idle != 1 || s.WaitingSessions != 5 {
+		t.Fatalf("after two tunnels for one ordinary call and five sessions: %+v, want 1 idle and 5 sessions that wait", s)
+	}
+	// Each new tunnel now goes to the first session in the line.
+	for want := range 5 {
+		openTunnel(t, ctl.addr, "a", "tok-a")
+		select {
+		case got := <-order:
+			if got != want {
+				t.Fatalf("tunnel %d went to session %d, want %d: the first that came", want, got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("tunnel %d went to no session", want)
+		}
+	}
+}
+
+// A session waits while ordinary calls wait, and at most its own wait: a
+// flow of ordinary calls that the daemon keeps up with leaves it a tunnel
+// at the next refill, and one that the daemon does not keep up with ends
+// its wait with an error, never later.
+func TestASessionWaitsAtMostItsWaitUnderAFlowOfOrdinaryCalls(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	ctx, cancel := context.WithCancel(bg)
+	t.Cleanup(cancel)
+	// A daemon that keeps about four tunnels idle, as the real one does. It
+	// runs in a goroutine of its own, so it does not fail the test itself.
+	refill := make(chan struct{})
+	refilled := make(chan struct{})
+	var opened []net.Conn
+	var stopRefill sync.Once
+	stop := func() { stopRefill.Do(func() { close(refill) }); <-refilled }
+	t.Cleanup(func() {
+		stop()
+		for _, c := range opened {
+			c.Close()
+		}
+	})
+	go func() {
+		defer close(refilled)
+		for {
+			select {
+			case <-refill:
+				return
+			default:
+			}
+			if ctl.hub.State("a").Idle < 4 {
+				if conn, err := dialTunnel(ctl.addr, "a", "tok-a"); err == nil {
+					opened = append(opened, conn)
+				}
+				continue
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	ctl.waitFor(t, "a", "4 idle tunnels", func(s join.Link) bool { return s.Idle >= 4 })
+	// An ordinary call each 5 ms, each holding its tunnel.
+	flow := func(stop <-chan struct{}) {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				go ctl.client("a").List(ctx)
+			}
+		}
+	}
+	flowing := make(chan struct{})
+	go flow(flowing)
+	time.Sleep(200 * time.Millisecond)
+	began := time.Now()
+	c, _, err := ctl.hub.Take(ctx, "a", 10*time.Second, 10*time.Second)
+	if err != nil || time.Since(began) > time.Second {
+		t.Fatalf("a session under a flow that the daemon keeps up with: %v after %v, want a tunnel in a second", err, time.Since(began))
+	}
+	c.Close()
+	// The daemon stops opening tunnels: the ordinary calls now wait all the
+	// time, and the session gets none, until its wait ends.
+	stop()
+	time.Sleep(200 * time.Millisecond)
+	began = time.Now()
+	if _, _, err := ctl.hub.Take(ctx, "a", 500*time.Millisecond, 500*time.Millisecond); err == nil {
+		t.Fatal("a session took a tunnel while ordinary calls waited")
+	} else if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("a session under ordinary calls that wait ended after %v, want its wait of 500ms", took)
+	}
+	close(flowing)
 }
 
 // A session that finds only the idle tunnel kept for the ordinary calls
