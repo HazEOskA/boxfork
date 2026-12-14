@@ -48,6 +48,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 | 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
 | 40 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
+| 41 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2043,3 +2044,55 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - A setup line of a recipe that installs the agent as the user of the sandbox, for example `npm install --prefix`.
   Not selected: the issue asks for a program of the container, and the `PATH` of a sandbox does not hold its folder.
 - A refusal of the run, as before. Not selected: the three steps by hand are the steps of the command, without its rules for the copy and the end.
+
+## 41. The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon
+
+**Context.** Before this decision, the container of a sandbox had the name `boxfork-<sandbox ID>`.
+The name server of Docker at `127.0.0.11` gives the name of a container to each container on the network `boxfork` that asks.
+A trusted sandbox (decision 34) can ask it, and so can each sandbox of a daemon with `--isolation container`.
+A reverse question for an address thus gave the ID of the sandbox at that address. Issue [#173](https://github.com/mvplab-ai/boxfork/issues/173) asks for names without the ID.
+
+The change touches the rule of the start too. The start removed each container with the label `boxfork.managed=true` and a name that starts with `boxfork-` that the state file did not know.
+That rule also removed the sandboxes of a second daemon on the same engine.
+
+**Decision.**
+
+- The name of a new container is `boxfork-` and 16 characters from 10 random bytes of `crypto/rand`. The ID of the sandbox is in the label `boxfork.id` only.
+- If the engine refuses a create because a different container has the name, `boot` tries a new name, three times at most.
+  It never removes the container that has the name. Each engine says `ErrExists` for a name that a container has.
+- At its start, the daemon finds the container of each record by the container ID in the state file, as before.
+  It gives a new random name to each such container whose name has the ID of its sandbox. Docker then answers for the new name only.
+- Each container of a sandbox has the label `boxfork.daemon` with the mark of its daemon. The daemon makes the mark at its first start and keeps it in the state file.
+- At its start, the daemon removes a container without a record only when it has the mark of this daemon.
+  It must also have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
+  It leaves each other one and writes a warning. While such a container runs, the daemon gives its GPUs to no sandbox.
+
+**Reason.**
+
+- A random name holds nothing for the name server to give away. A name from a hash of the ID is not random: a program that guesses an ID can make the name.
+- The daemon cannot close `127.0.0.11` for a container, because it sets no firewall rule in the network of a container.
+- The start found the containers by their IDs in the state file already, not by their names. Thus an upgrade finds each sandbox of 0.4.1, and a rename takes the ID out of the old names.
+- A removal deletes work that nobody can get back (decision 34). A container without the mark can be one of a different daemon, so a person decides.
+- Ten random bytes make a second container with the same name improbable, but the engine can still refuse a name. A removal of the container that has the name removes the work of someone else.
+
+**Other choices.**
+
+- Keep the names, and keep a trusted sandbox from `127.0.0.11`. Not selected: the daemon sets no rule in the network of a container, and `--isolation container` has the same exposure.
+- A network for each sandbox, so that the name server answers only about the sandbox itself. Not selected: each sandbox then needs a bridge and a range of addresses, and the firewall rules of the metadata service follow each network.
+- A mark from the path of the data directory. Not selected: two daemons in two containers with the same path and one engine get the same mark.
+- A start that removes each container of 0.4.1 without a record, as before. Not selected: it can be the container of a different daemon.
+
+**Cost.**
+
+- A person does not find the container of a sandbox from its ID by the name. `docker ps --filter label=boxfork.id=<ID>` finds it.
+  After a reset that took a container of a pool, the label has the ID of the waiting sandbox. Only the state file then has the container.
+- A trusted sandbox still gets the address and the random name of each sandbox with network, and thus their number.
+- Each script of a person that uses the name `boxfork-<ID>` must change.
+- A leftover container of 0.4.1 without a record stays after an upgrade, and a person must remove it.
+  So does a trial container of a daemon that stopped in its start, because the daemon makes it before it reads its mark.
+- A state file that is gone takes the mark with it. The next start then leaves each container, and a person must remove them.
+- A daemon of 0.4.1 or earlier removes each container of another daemon on its engine. A downgrade keeps the sandboxes of its own state file, also those with the new names.
+- Two daemons on one engine still share the volumes and the network. Issue [#32](https://github.com/mvplab-ai/boxfork/issues/32) stays open.
+- The API service on Kubernetes uses the same manager, so its new Sandbox objects and their pods get the random names too.
+
+Source: `containerName`, `rename`, `boot` and `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `Create` and `Rename` in [internal/engine/docker.go](../internal/engine/docker.go). [security.md](security.md#limits-of-the-trusted-level) gives what a trusted sandbox can still learn.

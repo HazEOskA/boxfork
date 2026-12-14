@@ -8,6 +8,19 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ## Unreleased
 
+### Changed
+
+- The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
+  The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
+  **Change your scripts:** find the container of a sandbox with `docker ps --filter label=boxfork.id=<sandbox ID>`, not by its name.
+  At its start, the daemon renames each container of 0.4.1 or earlier that has the ID of its sandbox in its name. The sandboxes continue to run.
+- At its start, the daemon removes a container without a record only when the container has the mark of this daemon. The mark is in the new label `boxfork.daemon`.
+  It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID. Before, it removed each such container, also those of a second daemon on the same engine.
+  The state file keeps the mark. Without the state file, the next start removes none of the containers of before: remove them by hand.
+
+  A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
+  [Decision 41](docs/decisions.md#41-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
+
 ### Added
 
 - An OpenAPI file of the HTTP API, [docs/reference/openapi.json](docs/reference/openapi.json), in OpenAPI 3.1 JSON ([#152](https://github.com/mvplab-ai/boxfork/issues/152)).

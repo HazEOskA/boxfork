@@ -144,7 +144,7 @@ These items make the project easy to contribute to and safe to publish.
 
 | Item | State |
 |---|---|
-| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open |
+| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open. On branch `fix/container-names`, not released: a start removes only the containers with the mark of its daemon, so a second daemon leaves the containers of the first one ([decision 41](docs/decisions.md#41-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)). The two daemons still share the volumes and the network. |
 | A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/boxfork/issues/33)) | Open |
 | Give a volume a size limit ([#34](https://github.com/mvplab-ai/boxfork/issues/34)) | Open |
 | A kill of a sandbox fails while the daemon saves a snapshot of it ([#143](https://github.com/mvplab-ai/boxfork/issues/143)) | Open |
@@ -188,6 +188,7 @@ The full plan and its order are in issue [#124](https://github.com/mvplab-ai/box
 
 | Item | State |
 |---|---|
+| The name of a container gives the ID of its sandbox to a trusted sandbox through the name server of Docker ([#173](https://github.com/mvplab-ai/boxfork/issues/173)) | Done on branch `fix/container-names`, not released. A container has a random name, and the ID is in the label `boxfork.id` only. A start renames the containers of 0.4.1. `trusted.sh` and `upgrade.sh` ran on Docker with gVisor. See [decision 41](docs/decisions.md#41-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon). |
 | Secure by default: the daemon refuses where it now only warns ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) | Open. Needs a decision. |
 | Keep gVisor current: one tested version, a check at the start, a fast update ([#113](https://github.com/mvplab-ai/boxfork/issues/113)) | Open |
 | An attack suite: CI tries to break a sandbox for each pull request ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) | Open |

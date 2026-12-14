@@ -231,7 +231,7 @@ The client cannot cancel step 6, because a cancel in the middle leaves a contain
 - `engineMounts` makes sure that each volume of the record exists.
 - `boot` copies the helper of the current daemon into the new container.
 - `NetworkReady`, `setDNS`, `giveVolumes` and `checkGPUs` run again, as for a new sandbox.
-- The new container has the same name, `boxfork-<sandbox ID>`, and a new container ID.
+- The new container has a new random name and a new container ID. Its label `boxfork.id` has the ID of the sandbox.
 
 ### What a wake restores and what is lost
 

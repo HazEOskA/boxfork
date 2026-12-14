@@ -41,7 +41,8 @@ A client can do these operations on a sandbox:
 The design has these aims, and each one explains a part of the code that you will see below:
 
 - **One binary.** The file `boxfork` contains the daemon, the CLI and the MCP server, and also the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
-- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container that its state file does not know, so two daemons cannot use one engine.
+- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container with its own mark that its state file does not know.
+  A second daemon thus leaves the containers of the first one. But the two share the volumes and the network, so two daemons cannot use one engine.
 - **No database.** The daemon keeps its records in memory and in one JSON file. The engine keeps the containers, the images and the volumes, with labels that identify them.
 - **CPU and GPU sandboxes.** A sandbox gets zero or more full GPUs, and the GPU allocator gives each GPU to a maximum of one sandbox.
 - **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. It does not contain processes or memory.
@@ -943,7 +944,7 @@ The daemon marks all that it makes in the engine with a name and labels, so that
 
 | Object | Name | Labels and options | Source |
 |---|---|---|---|
-| container of a sandbox | `boxfork-<sandbox ID>` | `boxfork.managed=true`, `boxfork.id=<sandbox ID>`, `boxfork.gpus=<UUIDs with commas>` (empty without GPUs) | `boot` |
+| container of a sandbox | `boxfork-<16 random characters>`. The name holds no ID: the name server of Docker gives it to other containers. | `boxfork.managed=true`, `boxfork.id=<sandbox ID>`, `boxfork.gpus=<UUIDs with commas>` (empty without GPUs), `boxfork.daemon=<mark of the daemon>` | `boot` |
 | trial container for the runtime | `boxfork-probe-<ID>` | `boxfork.managed=true`, `boxfork.id=probe` | `tryRuntime` |
 | trial containers for the snapshot check | `boxfork-check-<ID>` | `boxfork.managed=true`, `boxfork.id=check`, `boxfork.gpus=` | `checkSnapshots` |
 | snapshot image | `boxfork-snapshot:<snapshot ID without snap_>` | The daemon sets no label on an image. The code comments in `New` and `boot` say that an image from a commit carries the labels of its container. | `snapshotRef`, `Engine.Commit` |
@@ -982,6 +983,7 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.
 5. `sandbox.New` starts. `ensureDefaultVolumes` makes each default volume that does not exist.
 6. `loadState` reads the state file. A file that is not correct JSON stops the start.
+   The file keeps the mark of the daemon. A file of 0.4.1 or earlier has no mark, and `New` makes one.
 7. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
 8. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
 9. `New` keeps each pool record, unless its snapshot is gone.
@@ -993,7 +995,10 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 15. `New` drops a GPU record if the machine has no GPUs now. It also drops the record if another sandbox holds one of its GPUs.
 16. If the record and the container disagree about pause, `markPaused` or `markResumed` corrects the record.
 17. `New` adds each kept sandbox as a user of its `Snapshot` and its `Disk` snapshot.
-18. `New` removes each boxfork container that no kept record owns.
+    0.4.1 and earlier put the ID of the sandbox in the name of its container. `rename` gives such a container a new random name.
+18. `New` removes each boxfork container with the mark of this daemon that no kept record owns.
+    It leaves each other one and writes a warning. While such a container runs, `Restore` holds its GPUs under `leftover-<container ID>`.
+    The trial containers of steps 1 and 2 have no mark. The daemon makes them before it reads the state file.
 19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
 20. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
     If the daemon does not permit trusted sandboxes now, `New` writes a warning with the trusted sandboxes that stay. It does not drop them.
