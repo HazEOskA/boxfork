@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -976,6 +977,135 @@ func TestADaemonThatStartsEndsTheSessionsLeftOpen(t *testing.T) {
 	}
 	if open := e.eng.TTYsOpen(); open != 0 {
 		t.Fatalf("%d terminals are open after the resume, want 0", open)
+	}
+}
+
+// A daemon that is killed while the engine starts the program of a session
+// or of a port bridge leaves that program running: the engine starts an
+// exec once it has answered the start, and a client of the engine that is
+// gone does not stop it. The daemon that starts next ends it all the same,
+// as it ends the sessions that were open.
+func TestADaemonKilledWhileTheEngineStartsASessionLeavesNoProgram(t *testing.T) {
+	for _, kind := range []string{"terminal session", "port bridge"} {
+		t.Run(kind, func(t *testing.T) {
+			e := setup(t, 0, nil)
+			ctx := context.Background()
+			sb := mustCreate(t, e.m, CreateRequest{})
+			open := e.eng.TTYsOpen
+			if kind == "port bridge" {
+				open = e.eng.BridgesOpen
+			}
+			// The engine starts the program, and the daemon never reads its
+			// answer: the daemon was killed at that moment.
+			var first atomic.Bool
+			started, killed := make(chan struct{}), make(chan struct{})
+			e.eng.TTYHook = func(id string, spec engine.ExecSpec, cols, rows uint16) *engine.ExecStream {
+				if !first.CompareAndSwap(false, true) {
+					// The inner call below: the engine's own program.
+					return nil
+				}
+				var stream *engine.ExecStream
+				var err error
+				if cols == 0 {
+					stream, err = e.eng.ExecPipes(ctx, id, spec)
+				} else {
+					stream, err = e.eng.ExecTTY(ctx, id, spec, cols, rows)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				close(started)
+				<-killed
+				return stream
+			}
+			// A program on the port that keeps its connection: the helper of
+			// the bridge then runs until something ends it.
+			port := servePort(t, func(c net.Conn) { io.Copy(io.Discard, c) })
+			opened := make(chan struct{})
+			go func() {
+				defer close(opened)
+				if kind == "port bridge" {
+					if b, err := e.m.Bridge(ctx, sb.ID, port); err == nil {
+						b.Close()
+					}
+					return
+				}
+				if sh, err := e.m.Shell(ctx, sb.ID, ShellRequest{Terminal: true}); err == nil {
+					sh.Close()
+				}
+			}()
+			t.Cleanup(func() {
+				close(killed)
+				<-opened
+			})
+			<-started
+			if n := open(); n != 1 {
+				t.Fatalf("%d programs run in the sandbox, want 1", n)
+			}
+
+			// Another daemon starts on the same state file.
+			if _, err := New(ctx, e.cfg); err != nil {
+				t.Fatal(err)
+			}
+			if !holdsWithin(5*time.Second, func() bool { return open() == 0 }) {
+				t.Fatalf("%d programs of the %s run 5s after the next daemon started, want 0: it sent the hangups %+v", open(), kind, e.eng.HangUps())
+			}
+		})
+	}
+}
+
+// A session that the engine did not start leaves nothing in the state: the
+// next start of the daemon makes no exec in the sandbox for it. On
+// Kubernetes each such exec is a call to the API server for one pod.
+func TestASessionThatDidNotStartLeavesNoHangUpForTheNextStart(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", errors.New("the engine refused the exec"))
+	e.eng.SetFail("ExecPipes", errors.New("the engine refused the exec"))
+	if _, err := e.m.Shell(ctx, sb.ID, ShellRequest{Terminal: true}); err == nil {
+		t.Fatal("the session opened")
+	}
+	if _, err := e.m.Bridge(ctx, sb.ID, 8000); err == nil {
+		t.Fatal("the bridge opened")
+	}
+
+	// The daemon is killed, and another starts on the same state file.
+	if _, err := New(ctx, e.cfg); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("a daemon that started sent %+v, want none", calls)
+	}
+}
+
+// An engine that started the program and gave back no stream gets the
+// hangup at once. When that hangup fails, the next start of the daemon
+// sends it again.
+func TestAFailedHangUpOfASessionThatCouldNotOpenIsSentAtTheNextStart(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", fmt.Errorf("%w: setting the size of the terminal: the engine refused", engine.ErrSessionStarted))
+	e.eng.HangUpAnswer = func(string, string) string { return guest.HangUpErr + " the sandbox is busy" }
+	if _, err := e.m.Shell(ctx, sb.ID, ShellRequest{Terminal: true}); err == nil {
+		t.Fatal("the session opened")
+	}
+	first := e.eng.HangUps()
+	if len(first) != 1 {
+		t.Fatalf("the daemon sent %+v, want one hangup", first)
+	}
+
+	e.eng.HangUpAnswer = nil
+	if _, err := New(ctx, e.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !holdsWithin(5*time.Second, func() bool { return len(e.eng.HangUps()) == 2 }) {
+		t.Fatalf("the next daemon sent %+v, want the hangup of %s again", e.eng.HangUps()[1:], first[0].Mark)
+	}
+	if again := e.eng.HangUps()[1]; again.Mark != first[0].Mark || again.Container != first[0].Container {
+		t.Fatalf("the next daemon sent %+v, want %+v", again, first[0])
 	}
 }
 

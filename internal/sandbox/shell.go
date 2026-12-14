@@ -233,6 +233,19 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 		m.freeSession(id)
 		return nil, err
 	}
+	// The mark goes into the state before the engine is asked. The engine
+	// starts the program once it has answered the start, also when the
+	// daemon is killed before it reads that answer, and the daemon that
+	// starts next ends only the sessions that the state names.
+	m.mu.Lock()
+	if rec, ok := m.boxes[id]; ok {
+		rec.Sessions = append(rec.Sessions, mark)
+		if err := m.save(); err != nil {
+			m.cfg.Log.Warn("the mark of a session could not be saved; a daemon that is killed leaves this session", "sandbox", id, "error", err)
+		}
+	}
+	m.mu.Unlock()
+	sh := &Shell{m: m, id: id, container: l.containerID, mark: mark}
 	stream, err := start(ctx, l.containerID)
 	if err != nil {
 		m.freeSession(id)
@@ -246,15 +259,20 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 			herr := m.HangUp(hctx, id, SessionEnv+"="+mark)
 			cancel()
 			if herr != nil {
+				// The mark stays in the state, so the next start of the
+				// daemon sends the hangup again.
 				m.cfg.Log.Warn("a session that could not be opened left a program running", "sandbox", id, "error", herr)
+				return nil, m.leaseErr(l, err)
 			}
 		}
+		// The state names the sessions that are open, and this one is not.
+		sh.forget(true)
 		return nil, m.leaseErr(l, err)
 	}
 	// From here the session is use of the sandbox: the lease ends when the
 	// stream is closed.
 	l.attach(stream)
-	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark}
+	sh.stream = stream
 	m.mu.Lock()
 	if m.stopping {
 		// The daemon stopped while the engine started this program, so
@@ -277,12 +295,6 @@ func (m *Manager) openSession(ctx context.Context, id, mark string,
 		m.shells = map[*Shell]struct{}{}
 	}
 	m.shells[sh] = struct{}{}
-	if rec, ok := m.boxes[id]; ok {
-		rec.Sessions = append(rec.Sessions, mark)
-		if err := m.save(); err != nil {
-			m.cfg.Log.Warn("the mark of a session could not be saved; a daemon that is killed leaves this session", "sandbox", id, "error", err)
-		}
-	}
 	m.mu.Unlock()
 	return sh, nil
 }

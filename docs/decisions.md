@@ -723,11 +723,24 @@ The first question was thus whether a session goes that way.
   So does an engine that started the program and gave back no stream for it.
   So does an engine that gives no exit status for a program whose stream ended.
   A paused sandbox takes no command, so the hangup of one named session waits for the resume of that sandbox.
-- The daemon hangs up only the sessions that it knows, and a start of the daemon sends none.
-  Two limits come with that, and both are accepted.
-  After a daemon that was killed, and not stopped, the program of an open session runs on.
-  The timeout of the sandbox is what ends it then.
-  The daemon also never signals a job that a user left in the background of a session that ended cleanly.
+- The daemon hangs up only the sessions that it knows.
+  It keeps the mark of each session in its state file. A start of the daemon sends the hangup to each mark that it finds there.
+  So after a daemon that was killed, and not stopped, the program of a session that was open runs on only until the next start.
+  The daemon never signals a job that a user left in the background of a session that ended cleanly.
+  The mark of that session left the state file when its program ended.
+
+  The mark goes into the state file before the daemon asks the engine to start the program, and not after the engine answers.
+  Docker starts the program of an exec once it has sent the answer of the start.
+  It does so also when its client is gone before it reads that answer.
+  A test with gVisor measured this: an exec whose client closed right after it sent the start did not start in 3 of 3 tries.
+  An exec whose client closed after the answer started in 3 of 3, 35 ms after the close.
+
+  With the mark written after the answer, a daemon killed between the two left a program that no start ended.
+  Such a program is the likely cause of one failure in CI of [scripts/proof/shell.sh](../scripts/proof/shell.sh).
+  The check there kills the daemon under three sessions.
+  A mark whose program did not start is taken out of the state file again.
+  One limit is left: the start sends each hangup one time.
+  A program that the engine starts later than that stays until the timeout of the sandbox.
 
   A search at the start was the first build: it sent one hangup for every process with a `BOXFORK_SESSION` in each running sandbox.
   It killed the background job of a session that ended cleanly, because such a job carries the mark for as long as it runs.

@@ -214,6 +214,11 @@ These changes are planned for release 0.5.0.
 
 ### Fixed
 
+- A daemon that is killed while it opens a terminal session or a port bridge leaves no program of it in the sandbox.
+  The engine starts the program once it answers the start, also when the daemon is gone before it reads that answer.
+  The daemon now puts the mark of the session in its state file before it asks the engine.
+  So its next start sends the hangup to that program too.
+  Before, such a program ran until the timeout of the sandbox.
 - A control service gives a free connection of a cluster to the ordinary call that waits first, before any port bridge or terminal session.
   The sessions then get theirs in the order they came. Before, each waiter raced for each connection that arrived.
 - The TypeScript SDK waits for a command as long as the daemon runs it ([#171](https://github.com/mvplab-ai/boxfork/issues/171)).

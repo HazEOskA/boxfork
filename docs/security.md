@@ -1488,13 +1488,22 @@ This list is as important as the lists above: each item is a gap that boxfork do
   The mark is the environment and not a terminal, so the hangup reaches more than the hangup of a real terminal does.
   A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
 
-  The daemon hangs up only the sessions that it knows.
-  A daemon that is killed, and not stopped, knows nothing of the sessions that were open.
-  The program of each of them runs on until the timeout of the sandbox.
+  The daemon keeps the mark of each session in its state file.
+  The mark goes there before the daemon asks the engine to start the program. It stays until the program ends or gets the hangup.
+  A daemon that is killed, and not stopped, thus sends the hangup at its next start.
+  It sends it to each session that was open or opening at the kill.
 
-  A start of the daemon sends no hangup either.
   A job that a session left in the background carries the mark of that session for as long as it runs.
+  When the program of the session ends, its mark goes out of the state file, so no start of the daemon ends such a job.
   Such a job is work that a user meant to leave running.
+
+  Some programs of a killed daemon stay all the same:
+
+  - A daemon that does not start again sends no hangup.
+  - When the daemon cannot write its state file, the file does not have the mark. The daemon then writes a warning to its log.
+  - The start sends each hangup one time. A program that the engine starts after that hangup stays.
+    In a test with gVisor, Docker started the program 35 ms after its answer. A daemon took more than 400 ms to start and send its hangups.
+
   A timeout on each sandbox is thus the one bound that always holds.
 
   The same holds for the helper of a port bridge: it carries the mark of its bridge, and the daemon sends the hangup to it.
