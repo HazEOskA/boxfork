@@ -2117,18 +2117,29 @@ Issue [#63](https://github.com/mvplab-ai/boxfork/issues/63) asked for the one se
   - A different program uses port 80.
   - A different server answers for the name on port 80.
 - For the check, the installer puts a token on a small server on port 80 and requests the token through the name.
-  The server is `python3 -m http.server`, which comes with certbot.
+  The server is a short program of the installer for `python3 -I`, which comes with certbot. It answers on IPv6 and IPv4 and stops by itself after 60 seconds.
+  The installer asks for the token at each A and AAAA address of the name, and it names the record that gives a different server.
+- The installer runs as root, so it runs nothing that the person can put in its way. It removes each `PATH` entry that is not a full path, and it changes to `/` before it runs a program.
+  Python with `-I` reads no variable and no module of the caller.
+- A trap for INT, TERM and HUP stops the small server and removes the temporary directory. A later run removes what a `kill -9` left.
 - If nothing answers through the name, the installer continues, and the authority decides. If certbot then fails, the message says that a firewall can be the cause.
 - The certificate step comes before all other steps of the run. When it fails, the installer changed nothing of boxfork.
 - `--tls-email` is not necessary. Without it, certbot makes the account with `--register-unsafely-without-email`.
 - `--tls-acme-server <url>` gives a different ACME directory, for example the staging service of Let’s Encrypt.
   A different directory on a later run gets a new certificate in place of the old one, with `--force-renewal --break-my-certs`.
 - `certbot.timer` of the package renews the certificate. The installer turns the timer on, because a package does not always start it.
+  A later run of the installer runs `certbot renew` for the name, which renews only a certificate in the window of certbot.
+- If the daemon does not answer with the settings of `--tls-domain`, the installer puts the settings from before back and stops with an error.
+  Before it asks the authority, it stops if a different program uses the port of the new address.
+- The daemon writes a warning when its certificate ends within 14 days, and an error when it ended. It does this at its start and once a day after.
+  `GET /v1/info` gives the end.
 - The daemon reads the files of the certificate again at the first handshake after one of them changes: a different file, time or size.
-  Until the key and the certificate agree, it serves the certificate from before. It writes one line to the log for each change.
+  It also compares the time at which the inode changed, which a copy in place with `cp -p` cannot keep.
+  Until the key and the certificate agree, it serves the certificate from before. It writes a warning only if they disagree for more than 10 seconds, longer than the swap of certbot.
 - The key stays where certbot puts it. The daemon runs as root and reads it there. The installer changes no permission in `/etc/letsencrypt`.
-- The installer keeps no setting for the name. The path of the certificate in `/etc/letsencrypt/live/<name>/` gives the name to a later run.
-  An uninstall, or a run that turns HTTPS off, then says that the certificate stays and gives `certbot delete --cert-name <name>`.
+- The installer writes the name and the address that it moved the API from in the settings file, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_LISTEN_BEFORE_TLS`.
+  The service does not read them. `--no-tls` puts the API back on that address, so plain HTTP does not stay on an address that the installer selected.
+  An uninstall, or a run that turns HTTPS off, says that the certificate stays and gives `certbot delete --cert-name <name>`.
 
 **Reason.**
 
@@ -2157,4 +2168,4 @@ Issue [#63](https://github.com/mvplab-ai/boxfork/issues/63) asked for the one se
 - The ACME client of `golang.org/x/crypto` in the daemon. Not selected: the first dependency of the module, in the program that holds the API key and controls Docker.
 - A deploy hook of certbot that restarts the daemon. Not selected: each renewal ends the sessions and the commands that stream.
 - A hook that copies the key to a directory of boxfork. Not selected: a second copy of the key, and a hook to keep correct. The daemon runs as root and can read the key of certbot.
-- A setting `BOXFORK_TLS_DOMAIN` in the settings file. Not selected: a second record of the name, and a change of the path by hand can then disagree with it.
+- The name read back from the path of the certificate, with no record. Not selected: a later run must not guess whether the installer or a person selected the address.

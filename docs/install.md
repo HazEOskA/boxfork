@@ -343,18 +343,32 @@ Any other ACME service works in the same way, if the machine trusts the certific
 
 The installer does these steps for `--tls-domain`, before it changes anything of boxfork:
 
-1. It installs `certbot` and `curl` with `apt`, if they are not on the machine.
-2. It does a check of the name. If the check fails, the installer stops and gives the cause. See [When the check of the name fails](#when-the-check-of-the-name-fails).
-3. It runs `certbot certonly --standalone` for the name. Without `--tls-email`, certbot makes the account at the authority without an e-mail address.
-4. It turns on the timer of certbot, `certbot.timer`, which runs `certbot renew` two times each day.
+1. If the API moves to a different address, it says so. It stops if a different program uses the port of that address.
+2. It installs `certbot` and `curl` with `apt`, if they are not on the machine.
+3. It does a check of the name. If the check fails, the installer stops and gives the cause. See [When the check of the name fails](#when-the-check-of-the-name-fails).
+4. It says that the run accepts the terms of service of the authority in your name. It gives the address of the authority.
+5. It runs `certbot certonly --standalone` for the name. Without `--tls-email`, certbot makes the account at the authority without an e-mail address.
+   Then the installer says that the authority can write to nobody.
+6. It turns on the timer of certbot, `certbot.timer`, which runs `certbot renew` two times each day.
 
 Then it sets the certificate and the key of the service to the files of certbot: `/etc/letsencrypt/live/<name>/fullchain.pem` and `privkey.pem`.
 If you do not give `--listen`, and the address of the API is on the loopback interface, the API listens on `0.0.0.0:443`.
-The installer does a check of the result. It sends a request to the daemon over HTTPS from the machine itself, and it trusts only that certificate.
-It also starts a test sandbox in the same way.
+The installer says this before it asks the authority, and again at the end.
+The API is then open to the internet, and each holder of the API key can use it.
 
-When you run the installer again, it keeps the certificate and asks the authority nothing.
-It asks the authority again only for a different `--tls-acme-server`.
+The installer writes the name and the address from before in `/etc/boxfork/boxfork.env`, as `BOXFORK_TLS_DOMAIN` and `BOXFORK_LISTEN_BEFORE_TLS`.
+A later run with `--no-tls` puts the API back on that address.
+Thus the API does not stay on plain HTTP on an address that the installer selected.
+An address that you give with `--listen` stays.
+
+The installer does a check of the result. It sends a request to the daemon over HTTPS from the machine itself, and it trusts only that certificate, and only between its dates.
+It also starts a test sandbox in the same way.
+If the daemon does not answer with the new settings, the installer puts the settings from before back. Then it starts the service again and stops with an error.
+
+When you run the installer again, it keeps the certificate. Then `certbot renew` renews the certificate only if it ends within the window of certbot.
+A run without `--tls-domain` does the same for the certificate that the service has.
+It asks for a new certificate only for a different `--tls-acme-server`.
+
 HTTPS stays on when you run the installer again with other settings. Only `--no-tls` or a certificate of your own sets it to off.
 The installer refuses `--tls-domain` together with `--tls-cert` and `--tls-key`.
 
@@ -366,8 +380,22 @@ The daemon reads the two files again at the first connection after they change. 
 Thus the sandboxes, the commands that stream and the terminal sessions continue during a renewal.
 Until the key and the certificate agree, the daemon continues to serve the certificate from before.
 
+The daemon sees a change of the file, of its time or size, and of the time at which its inode changed. Thus it also sees a copy in place with `cp -p`.
+If the key and the certificate do not agree for more than 10 seconds, the daemon writes a warning.
 The type is `tlsFiles` in [cmd/boxfork/main.go](../cmd/boxfork/main.go).
 A certificate of your own that you renew in its files gets the same treatment.
+
+#### When a renewal fails
+
+A renewal can fail, for example when the authority is down or a firewall closes port 80.
+Without `--tls-email`, the authority cannot tell you. These items tell you:
+
+- `boxfork info` gives the line `certificate of the API` with the end of the certificate. It marks a certificate that ends within 14 days, and one that ended.
+- The daemon writes a warning to its log when the certificate ends within 14 days, and an error when it ended. It writes the line again each day: `journalctl -u boxfork`.
+- `journalctl -u certbot.service` gives the message of each renewal, and `sudo certbot certificates` gives the end of each certificate.
+
+To renew by hand, correct the cause, then run `sudo certbot renew`. The daemon serves the new certificate from the next connection.
+A run of the installer also renews a certificate that is due.
 
 #### Who can read the key
 
@@ -379,13 +407,20 @@ certbot makes the directories `live` and `archive` readable by root only (`0700`
 
 Each request that fails at the authority counts against the limits of the authority.
 Thus the installer does a check of the name before it asks.
-For the check, it starts a small server on port 80, and it stops that server before certbot starts.
+For the check, it starts a small server on port 80, on IPv6 and IPv4, and it stops that server before certbot starts.
+The server stops by itself after 60 seconds, also if the installer is killed.
+
+The installer asks for its token at each address of the name, A and AAAA, as the machine sees them.
+The check shows only that this machine answers for the name from itself. Only the authority can see if the internet reaches port 80.
+If a firewall of the machine (`ufw`, nftables or iptables) clearly keeps port 80 closed, the installer gives a warning before it asks the authority.
 
 | Message | Cause | What to do |
 |---|---|---|
 | `<name> has no address: DNS gives no A or AAAA record for it` | The name has no DNS record. | Make an A or AAAA record for the name with the public address of the machine. When `getent hosts <name>` gives that address, run the installer again. |
 | `port 80 of this machine is taken by <program> (process <n>)` | A different server, for example nginx, uses port 80. | Stop that server, or move it to a different port. certbot needs port 80 at each renewal too. |
-| `<name> points to <address>, and the server that answers there on port 80 is not this machine` | The DNS record gives the address of a different machine. | Correct the DNS record. |
+| `the server for the check on port 80 did not start` | The small server failed for a different cause, which the message gives. | Correct that cause. |
+| `the A record of <name> gives <address>, and the server that answers there on port 80 is not this machine` | That record (A or AAAA) gives the address of a different machine. | Correct that DNS record. |
+| `port 443 of this machine is taken by <program> (process <n>), so the API cannot listen on 0.0.0.0:443` | A different server uses the port of the new address. | Stop that server, or give `--listen` with a different address. |
 | `certbot got no certificate for <name>` | The authority refused. The message of certbot comes before it, for example `Timeout during connect (likely firewall problem)`. | If the installer also says that nothing answered on port 80, a firewall closes port 80. Open port 80 to the internet in the firewall of the cloud, in the router or in `ufw`. |
 
 If no server answers on port 80 at the address of the name, the installer cannot know the cause.
@@ -393,6 +428,9 @@ Some networks do not let a machine reach its own public address. Thus the instal
 
 After each of these failures, the machine is as it was before the run, but for the package `certbot`.
 The installer changed nothing of boxfork, and the next run starts again from the beginning.
+
+The installer stops its small server and removes its temporary directory `boxfork-install.<letters>` also when Ctrl-C, `kill` or a hangup stops it.
+After `kill -9`, the next run stops a small server that the killed run left, and removes the directory.
 
 #### On a machine that the first-boot script installed
 
@@ -1093,6 +1131,7 @@ The command gives the name of a certificate of certbot that the service used.
 certbot continues to renew it, and each renewal needs port 80.
 To remove the certificate and stop its renewal, run `sudo certbot delete --cert-name <name>`.
 The timer `certbot.timer` is a part of the package `certbot`, and `sudo apt-get remove certbot` removes the two.
+The key of your account at the authority stays in `/etc/letsencrypt/accounts`. `sudo certbot unregister` closes the account.
 A later run of the installer with `--no-tls` or a certificate of your own says the same.
 
 ## What it assumes about the machine

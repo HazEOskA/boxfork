@@ -904,6 +904,8 @@ Each route but `/v1/health` needs the API key, and `auth` in [internal/api/serve
   The daemon reads the two files again at the first connection after one of them changes. Until the key and the certificate agree, it serves the certificate from before.
 - With `install.sh --tls-domain`, the private key is a file of certbot in `/etc/letsencrypt/archive/<name>/`, mode `0600` for root, in directories for root only.
   The daemon runs as root and reads it there. The installer makes no copy of the key and changes no permission of certbot. Root and certbot are the only holders of the key.
+- The installer runs as root, so it runs nothing from the directory of the person or from a relative entry of `PATH`.
+  It removes each `PATH` entry that is not a full path, and it changes to `/` before it runs a program. It starts Python with `-I`, which reads no variable and no module of the caller.
 - If the address is not a loopback address and TLS is off, the daemon starts but writes a warning.
   On that connection, a person on the network can read the key and all data.
 - The Go client and the Python SDK do not follow an HTTP redirect, so the API key does not go to a different server.

@@ -106,7 +106,8 @@ The service of the installer restarts the daemon 2 seconds after each failure (`
 | `the state file ... is damaged` | The file `state.json` is not valid JSON. | Make a copy of the file. Read [State file](reference/configuration.md#state-file) before you change the file. |
 | `reading the TLS certificate` | The daemon cannot read the files of `--tls-cert` and `--tls-key`. | Give the full paths of a PEM certificate and of its private key. |
 | `--tls-cert and --tls-key go together` | Only one of the two flags has a value. | Give the two flags, or neither of them. |
-| `the TLS certificate in its files changed and cannot be read; the one from before is still served` | This is a warning, and the daemon continues. The files changed, but they are not a pair: for example, the key is new and the certificate is old. | Usually certbot replaces the second file in the next second, and then the daemon writes `serving the TLS certificate from its files again`. If the warning stays, make sure that the two files are a certificate and its key. |
+| `the TLS certificate of the API ends soon and was not renewed`, `the TLS certificate of the API has ended` | This is a warning or an error, and the daemon continues. A renewal did not occur. | See [When a renewal fails](install.md#when-a-renewal-fails). |
+| `the TLS certificate in its files changed and cannot be read; the one from before is still served` | This is a warning, and the daemon continues. For more than 10 seconds, the files were not a pair: for example, the key is new and the certificate is old. | Make sure that the two files are a certificate and its key. When they agree, the daemon writes `serving the TLS certificate from its files again`. |
 | `reading this host's GPUs: nvidia-smi` | The host has `nvidia-smi`, but it fails. | Run `nvidia-smi` and correct the NVIDIA driver. See [A GPU is not seen](#a-gpu-is-not-seen). |
 | `sandboxes cannot be kept from the cloud metadata service, which --block-metadata require asks for` | The daemon cannot set its firewall rules. | Run the daemon as root on the machine of the engine, or use `--block-metadata auto`. See [install.md](install.md#the-clouds-metadata-service). |
 | `bind: address already in use` | A different program uses the address of `--listen`. This can be a second daemon. | Stop the other program, or give a different address in `--listen`. |
@@ -230,6 +231,11 @@ For a different condition, it writes a line that starts with `WARNING:` and cont
 | `has no address: DNS gives no A or AAAA record for it` | Make a DNS record for the name with the public address of the machine. See [When the check of the name fails](install.md#when-the-check-of-the-name-fails). |
 | `port 80 of this machine is taken by` | Stop the program that the message names, or move it to a different port. certbot needs port 80 at each renewal. |
 | `points to <address>, and the server that answers there on port 80 is not this machine` | Correct the DNS record of the name. |
+| `the server for the check on port 80 did not start` | Correct the cause that the message gives. |
+| `record of <name> gives <address>, and the server that answers there on port 80 is not this machine` | Correct that A or AAAA record. |
+| `so the API cannot listen on` | Stop the program that the message names, or give `--listen` with a different address. |
+| `certbot could not renew the certificate for` | Read the message of certbot above the line, and correct the cause. See [When a renewal fails](install.md#when-a-renewal-fails). |
+| `the daemon did not answer with the new settings` | The installer put the settings from before back. Read `journalctl -u boxfork` for the cause. |
 | `certbot got no certificate for` | Read the message of certbot above the line. If the installer said that nothing answered on port 80, open port 80 to the internet in the firewall. The installer changed nothing of boxfork. |
 | `--tls-domain needs certbot and curl, and this installer installs them with apt only` | Install certbot, then run the installer again. |
 | `give <file> as a full path` | Give the full path of the file. |
