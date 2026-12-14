@@ -540,58 +540,25 @@ func TestACutThatTheClientsWriteTakesIsACutThroughTheControlService(t *testing.T
 	}
 }
 
-// A client that reads nothing for a long time is slow, and not gone: no
-// timer of the daemon or of the control service cuts it. Here it takes
-// nothing for 90 seconds while megabytes wait, directly on a daemon and
-// through the control service, and then reads all: every byte, and an
-// ordinary end. With TCP_USER_TIMEOUT of 60 seconds on the connections of
-// a session, Linux ended each of them at 60 seconds: a window of the reader
-// that stays shut counts as bytes with no answer.
-func TestAReaderThatTakesNothingFor90SecondsGetsEveryByte(t *testing.T) {
-	t.Parallel()
+// A peer that takes nothing for a long time is slow, and not gone: no timer
+// of the daemon or of the control service cuts it. Here a client takes
+// nothing for 90 seconds while megabytes wait and then reads all, and a
+// program reads nothing for 90 seconds while the client sends 8 MiB and
+// then counts them: directly on a daemon and through the control service,
+// every byte and an ordinary end. With TCP_USER_TIMEOUT of 60 seconds on
+// the connections of a session, Linux ended them at 60 seconds: a window
+// that stays shut counts as bytes with no answer. The four run at once, on
+// one daemon and one control service.
+func TestAPeerThatTakesNothingFor90SecondsGetsEveryByte(t *testing.T) {
 	ctl, a, _ := two(t, options{})
 	direct := httptest.NewServer(a.Server.Handler())
 	t.Cleanup(direct.Close)
 	const size = 8 << 20
-	port := servePort(t, func(c net.Conn) {
+	sends := servePort(t, func(c net.Conn) {
 		c.Write(make([]byte, size))
 		c.Close()
 	})
-	id := ctl.create(t, map[string]any{"placement": map[string]string{"cloud": "aws"}})
-	for name, c := range map[string]*client.Client{
-		"directly":                    {URL: direct.URL, Key: apitest.Key, HTTP: &http.Client{}},
-		"through the control service": ctl.api,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			b, err := c.Bridge(bg, id, port)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer b.Close()
-			time.Sleep(90 * time.Second)
-			got, err := readAll(t, b)
-			if err != nil || len(got) != size {
-				t.Fatalf("after 90 seconds of no read the client got %d of %d bytes and %v, want each byte and an ordinary end", len(got), size, err)
-			}
-		})
-	}
-}
-
-// A program that reads nothing for 90 seconds while the client sends is
-// slow, and not gone, as is a client that reads nothing: no timer of the
-// daemon or of the control service cuts it. Here the program then reads
-// all of 8 MiB and answers with the count, directly on a daemon and through
-// the control service: every byte, and an ordinary end. With the user
-// timeout of TCP, the leg of the control service to the cluster, whose
-// window stayed shut, ended at 60 seconds.
-func TestAProgramThatReadsNothingFor90SecondsGetsEveryByte(t *testing.T) {
-	t.Parallel()
-	ctl, a, _ := two(t, options{})
-	direct := httptest.NewServer(a.Server.Handler())
-	t.Cleanup(direct.Close)
-	const size = 8 << 20
-	port := servePort(t, func(c net.Conn) {
+	counts := servePort(t, func(c net.Conn) {
 		time.Sleep(90 * time.Second)
 		n, _ := io.Copy(io.Discard, c)
 		fmt.Fprintf(c, "%d", n)
@@ -602,9 +569,22 @@ func TestAProgramThatReadsNothingFor90SecondsGetsEveryByte(t *testing.T) {
 		"directly":                    {URL: direct.URL, Key: apitest.Key, HTTP: &http.Client{}},
 		"through the control service": ctl.api,
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("a reader "+name, func(t *testing.T) {
 			t.Parallel()
-			b, err := c.Bridge(bg, id, port)
+			b, err := c.Bridge(bg, id, sends)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			time.Sleep(90 * time.Second)
+			got, err := readAll(t, b)
+			if err != nil || len(got) != size {
+				t.Fatalf("after 90 seconds of no read the client got %d of %d bytes and %v, want each byte and an ordinary end", len(got), size, err)
+			}
+		})
+		t.Run("a program "+name, func(t *testing.T) {
+			t.Parallel()
+			b, err := c.Bridge(bg, id, counts)
 			if err != nil {
 				t.Fatal(err)
 			}
