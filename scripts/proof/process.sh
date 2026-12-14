@@ -482,8 +482,11 @@ has "a file a client copies to /tmp is refused" "$out" "outside the paths this s
 has "and the refusal names the folder it may be written in" "$out" "$dira"
 check "a file a client copies into the folder is written" bx cp "$T/local.txt" "$a:$dira/local.txt"
 same "and the sandbox reads it" "$(bx exec "$a" -- cat local.txt)" "copied"
-out="$(bx run --no-copy --image process:local -- /bin/true 2>&1)"
-has "boxfork run is refused in this mode, and says what to use instead" "$out" "boxfork create"
+# boxfork run works in this mode, and run.sh with ISOLATION=process proves
+# it. An image of its own is the one thing of a run that the mode refuses
+# here, before a sandbox exists.
+out="$(bx run --no-copy --image python:3.12 -- /bin/true 2>&1)"
+has "boxfork run with an image of its own is refused, and the refusal names the one image of the mode" "$out" "process:local"
 
 echo "== 3. one sandbox cannot reach the files of another"
 out="$(bx exec "$b" -- ls "$dira" 2>&1)"

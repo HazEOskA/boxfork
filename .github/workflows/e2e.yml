@@ -362,6 +362,18 @@ jobs:
             -e BOXFORK=/w/proof/boxfork -e CONFINED=/w/proof/confined \
             python:3.12-slim sh scripts/proof/process.sh
 
+      # boxfork run against a daemon of the mode, in a container of the same
+      # shape: the agent is a program of the container, the project goes to
+      # work in the folder of the sandbox, and the snapshot of a setup is a
+      # copy of that folder. The part starts a daemon of its own.
+      - name: "boxfork run in a sandbox that is a folder and a user (scripts/proof/run.sh)"
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK=/w/proof/boxfork -e ISOLATION=process \
+            python:3.12-slim sh scripts/proof/run.sh
+
   clusters:
     name: control service with two daemons
     runs-on: ubuntu-24.04

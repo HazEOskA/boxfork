@@ -97,6 +97,13 @@ type stub struct {
 	// run makes before it says where the sandbox is. A test that must have
 	// the command inside its end uses it.
 	holdEnd chan struct{}
+	// process makes the stub a daemon of the process isolation mode: each
+	// sandbox reports that isolation and a folder of its own as its workdir.
+	process bool
+	// lookups are the programs that a run looked for in a sandbox, and
+	// missing are the ones that the sandbox does not have.
+	lookups []string
+	missing map[string]bool
 
 	url string
 }
@@ -142,6 +149,7 @@ func (s *stub) ids() []string    { return s.copyOf(&s.made) }
 func (s *stub) kills() []string  { return s.copyOf(&s.killed) }
 func (s *stub) snaps() []string  { return s.copyOf(&s.snapshots) }
 func (s *stub) setups() []string { return s.copyOf(&s.setupLines) }
+func (s *stub) looked() []string { return s.copyOf(&s.lookups) }
 
 func (s *stub) copyOf(of *[]string) []string {
 	s.mu.Lock()
@@ -204,7 +212,11 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && r.URL.Path == "/v1/info":
 		// A daemon of a mode a run works with: a run asks before it does
 		// anything.
-		stubJSON(w, api.Info{Version: "stub", Isolation: sandbox.IsolationContainer})
+		iso := sandbox.IsolationContainer
+		if s.process {
+			iso = sandbox.IsolationProcess
+		}
+		stubJSON(w, api.Info{Version: "stub", Isolation: iso})
 	case r.Method == "POST" && r.URL.Path == "/v1/sandboxes":
 		var in struct {
 			Image, Snapshot string
@@ -227,7 +239,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.made = append(s.made, id)
 		s.mu.Unlock()
-		sb := sandbox.Sandbox{ID: id, Image: in.Image, Snapshot: in.Snapshot, State: sandbox.StateRunning, Network: true}
+		sb := s.sandbox(id)
+		sb.Image, sb.Snapshot = in.Image, in.Snapshot
 		if s.expires != 0 {
 			at := time.Now().Add(s.expires)
 			sb.ExpiresAt = &at
@@ -241,7 +254,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			api.WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 			return
 		}
-		sb := sandbox.Sandbox{ID: strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"), State: sandbox.StateRunning, Network: true}
+		sb := s.sandbox(strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"))
 		if s.expires != 0 {
 			at := time.Now().Add(s.expires)
 			sb.ExpiresAt = &at
@@ -267,6 +280,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.killed = append(s.killed, strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"))
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
+	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/exec") && strings.Contains(raw, "command -v"):
+		s.lookUp(w, raw)
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/exec"):
 		s.doSetup(w, raw)
 	case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/files"):
@@ -288,6 +303,37 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		api.WriteError(w, http.StatusNotFound, "not_found", "the stub has no "+r.Method+" "+r.URL.Path)
 	}
+}
+
+// sandbox is one sandbox as the stub reports it.
+func (s *stub) sandbox(id string) sandbox.Sandbox {
+	sb := sandbox.Sandbox{ID: id, State: sandbox.StateRunning, Network: true}
+	if s.process {
+		sb.Isolation, sb.WorkDir = sandbox.IsolationProcess, stubFolder(id)
+	}
+	return sb
+}
+
+// stubFolder is the folder of a sandbox of the process isolation mode, as
+// such a daemon reports it as the workdir.
+func stubFolder(id string) string { return "/var/lib/boxfork/process/sandboxes/" + id }
+
+// lookUp answers the command that looks for the program of a run on the
+// PATH of the sandbox, as a shell does: the path and 0, or nothing and 1.
+func (s *stub) lookUp(w http.ResponseWriter, raw string) {
+	var in struct {
+		Argv []string `json:"argv"`
+	}
+	json.Unmarshal([]byte(raw), &in)
+	name := in.Argv[len(in.Argv)-1]
+	s.mu.Lock()
+	s.lookups = append(s.lookups, name)
+	s.mu.Unlock()
+	if s.missing[name] {
+		stubJSON(w, sandbox.Result{ExitCode: 1})
+		return
+	}
+	stubJSON(w, sandbox.Result{Stdout: "/usr/local/bin/" + name + "\n"})
 }
 
 // doSetup answers the streamed command that installs the program.
