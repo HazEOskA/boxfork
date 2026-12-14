@@ -412,7 +412,9 @@ An ordinary request thus waits only when no tunnel of the cluster is idle at all
 
 **No timer cuts a slow reader.**
 A client that takes no bytes for a long time keeps its session. The control service, the daemon and the API service put no deadline and no user timeout of TCP on a connection of a session.
-A user timeout (`TCP_USER_TIMEOUT` of Linux) also ends a connection whose reader keeps its window closed, so it cut a reader that paused for 60 seconds. Decision 37 gives what was measured.
+A user timeout (`TCP_USER_TIMEOUT` of Linux) also ends a connection whose reader keeps its window closed. So it cut a reader that paused for 60 seconds.
+Decision 37 gives what was measured.
+
 TCP keep-alive finds a peer that is gone. A path that drops each packet while output waits holds the session for about 15 minutes, because TCP sends unanswered bytes again for that long. The log then gives the error of the system, for example `connection timed out`.
 
 **The reason of a cut names no address.**

@@ -1820,10 +1820,14 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   With the reserve, an ordinary request waits only where no tunnel is idle, and no session takes the next one. The test of the hub passed without the priority.
 - A user timeout of TCP of 60 seconds (`TCP_USER_TIMEOUT`) on each connection of a session. Built, and then taken out.
   A path that dropped each packet then cut a bridge after 60 seconds and a terminal session after 61 seconds, in place of 948 seconds.
-  But Linux also applies the user timeout to bytes that a closed window of the reader holds back, also when the reader answers each probe (tcp(7)).
-  So it cut a reader that took nothing for 60 seconds: decision 24 rejected it for that reason.
+  But Linux applies the user timeout also to bytes that a closed window holds back, while the reader answers each probe (tcp(7)).
+  So it cut a reader that took nothing for 60 seconds. Decision 24 rejected it for that reason.
+
   On the runners of CI, a client of a daemon that read nothing for 75 seconds got a reset after 133120 of 268435456 bytes.
   On Kubernetes, the reason of the stall cut of 45 seconds waited behind the closed window, and the reset of the user timeout came first.
-  A test now has a reader take nothing for 90 seconds while 8 MiB wait, on a daemon and through the control service. Each byte and an ordinary end come in each case; with the user timeout, Linux reset both.
-  A detector that is exact is the open choice: a connection with bytes not acknowledged and no acknowledgement of any kind for 60 seconds, from `TCP_INFO`. A reader with a closed window still answers each probe.
+  A test now has a reader take nothing for 90 seconds while 8 MiB wait, on a daemon and through the control service.
+  Each byte and an ordinary end come in each case. With the user timeout, Linux reset both.
+
+  A detector that is exact is the open choice. It looks in `TCP_INFO` for bytes not acknowledged, and for no acknowledgement of any kind for 60 seconds.
+  A reader with a closed window still answers each probe, so that detector does not cut it.
 - More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.
