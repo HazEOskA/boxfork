@@ -171,12 +171,14 @@ test-install:
 	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh && TEST_SH=dash sh scripts/install_client_test.sh; fi
 
 # The mechanical writing rules of docs/STYLE.md for every page of the
-# documentation, the links between the pages, and the routes and error codes
-# of the reference page of the HTTP API against its OpenAPI file.
+# documentation, the links between the pages, the routes and error codes
+# of the reference page of the HTTP API against its OpenAPI file, and the
+# plugin for Claude Code against the skill that it loads.
 docs-check:
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/ste_check.py
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/docs_links.py
 	python3 -I scripts/openapi_check.py docs/reference/openapi.json docs/reference/http-api.md
+	python3 -I scripts/plugin_check.py
 
 # No program that a build made is in the repository.
 tree-check:

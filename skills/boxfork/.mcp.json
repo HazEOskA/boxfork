@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "boxfork": {
+      "command": "boxfork",
+      "args": ["mcp"]
+    }
+  }
+}

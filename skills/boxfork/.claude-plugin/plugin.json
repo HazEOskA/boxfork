@@ -1,0 +1,13 @@
+{
+  "name": "boxfork",
+  "version": "0.4.1",
+  "description": "Run code in isolated boxfork sandboxes on a machine that you control: the boxfork skill and the MCP server boxfork mcp.",
+  "author": {
+    "name": "mvplab.ai",
+    "url": "https://github.com/mvplab-ai"
+  },
+  "homepage": "https://boxfork.dev/",
+  "repository": "https://github.com/mvplab-ai/boxfork",
+  "license": "Apache-2.0",
+  "keywords": ["sandbox", "mcp", "self-hosted", "gvisor", "gpu"]
+}
