@@ -259,6 +259,8 @@ Then set `BOXFORK_URL` and `BOXFORK_API_KEY`, as [3. Use it](#3-use-it) tells, a
 [Connect an agent](reference/mcp-and-tools.md#connect-an-agent) tells how a coding agent on the Mac starts `boxfork mcp`.
 To remove the client, delete `~/.local/bin/boxfork`.
 
+For Claude Code, one command installs the plugin `boxfork`, which gives the MCP server and the skill. See [The plugin for Claude Code](reference/mcp-and-tools.md#the-plugin-for-claude-code).
+
 #### A file that a browser downloaded
 
 The program for macOS has no signature of Apple, and Apple did not notarize it. This is a limit of the release.

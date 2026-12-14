@@ -679,7 +679,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 | `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
 | `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
 | `make test-python on Python 3.12` | The tests of the Python SDK again, on 3.12. The `ssl` module of 3.10, 3.11 and 3.12 gives the end of a TLS stream where the others give the reset of the connection, and a port bridge tells those two ends apart. |
-| `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
+| `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. `make docs-check` also runs [scripts/plugin_check.py](../scripts/plugin_check.py), which fails when the plugin for Claude Code does not load the skill of the repository. |
 
 The build of the site in CI does not start a browser.
 It sets `BOXFORK_MERMAID_CACHE_ONLY`, and it uses the SVG files in [site/src/mermaid](../site/src/mermaid).
