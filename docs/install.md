@@ -565,7 +565,9 @@ More rules for such a container:
 - The daemon refuses `--dns`, `--docker-host`, `--default-image`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi` with this mode.
   [reference/configuration.md](reference/configuration.md#isolation) gives the reason for each one.
 - A sandbox writes files only in its folder and in its writable volumes.
-  `boxfork run` does not work with this mode. Use `boxfork create`, `boxfork cp` into the folder, and `boxfork exec` or `boxfork shell`.
+- `boxfork run` works with this mode. The agent must be a program of the container, on the `PATH` of the daemon, because a sandbox installs nothing as root.
+  For example, install Claude Code with `npm install -g @anthropic-ai/claude-code@latest` before you run `boxfork run claude`.
+  The project goes to `work` in the folder of the sandbox. [A run in the process isolation mode](reference/cli.md#a-run-in-the-process-isolation-mode) gives each difference.
 - The daemon sets no limit on memory or CPU in this mode, and it refuses a sandbox that asks for one.
 - Keep the container itself away from the metadata service of the cloud, and give it no role and no service account.
   The sandboxes are on the network of the container, so a rule for their traffic is a rule for the traffic of the daemon.

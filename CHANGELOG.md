@@ -10,6 +10,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- `boxfork run` works with a daemon of the process isolation mode ([#155](https://github.com/mvplab-ai/boxfork/issues/155)).
+  The agent is a program of the container of the daemon, and the command installs nothing and runs nothing as root.
+  If the program is not on the `PATH` of the sandbox, the command stops before the copy and says what to install in the container.
+  The project goes to `work` in the folder of the sandbox, and a setup line runs as the user of the sandbox.
+
+  The snapshot of a setup is a copy of the folder. The first line of such a run says that the sandbox shares the kernel of the container.
+  [A run in the process isolation mode](docs/reference/cli.md#a-run-in-the-process-isolation-mode) gives each flag, and [decision 38](docs/decisions.md#38-boxfork-run-in-the-process-isolation-mode-an-agent-of-the-container-the-project-in-work-of-the-folder-and-a-launcher-that-enters-a-directory-and-finds-a-program) gives the reason.
+- In the process isolation mode, a terminal session starts in its `cwd`. It finds a program by its name on the `PATH` of the sandbox.
+  `boxfork shell --cwd <dir>` and `boxfork shell <id> -- <program>` thus work in that mode as well.
+  The launcher does both as the user of the sandbox, after Landlock. The helper is now version 8.
+
 - The client for macOS in each release: `boxfork-darwin-arm64.tar.gz` for an Apple chip and `boxfork-darwin-amd64.tar.gz` for an Intel chip ([#150](https://github.com/mvplab-ai/boxfork/issues/150)).
   The program is the CLI and the MCP server `boxfork mcp`. A coding agent on a Mac can now use a daemon on a Linux machine with no build from the source.
   This command puts it in `~/.local/bin`, without `sudo`, and installs no daemon:

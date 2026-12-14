@@ -2017,12 +2017,18 @@ These requests are the exceptions, and each message says why:
 | `POST /v1/sandboxes` with `network: false`, on a kernel that governs no port | 501 `unsupported`. What keeps the network from such a sandbox is Landlock, which refuses each TCP connection and each port but the sandbox's own. The field `kernel.ports` of `GET /v1/info` says if the kernel governs ports. |
 | `POST /v1/sandboxes` with a volume at a path that another volume has on the machine | 501 `unsupported`. A volume is a folder of the machine, reached at the path of the mount through a link. |
 | A file route that writes, makes a directory, removes or renames outside the folder of the sandbox and its writable volumes | 403 `permission_denied`. The message names the folder and the writable volumes. The field `workdir` of the sandbox names the folder. |
-| `POST /v1/sandboxes/{id}/shell` with a `cwd` that is not the folder of the sandbox | 501 `unsupported`. The working directory of a sandbox is its folder. |
+| `POST /v1/sandboxes/{id}/shell` with a `cwd` that is not an absolute path | 501 `unsupported`. The program starts in a directory that its path names. |
 | `POST /v1/sandboxes/{id}/ports/{port}` for a port outside the range of the sandbox | 400 `invalid_request`. The message names the range of the sandbox. Each sandbox has a range of its own, and the variables `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` in the sandbox give it. |
 
-`boxfork run` of the CLI reads `GET /v1/info` first, and it refuses a daemon of this mode before it makes a sandbox.
-A run copies a project into `/work`, and a sandbox of this mode writes only in its folder.
-[cli.md](cli.md#boxfork-run) gives the steps to use instead.
+A terminal session starts in its `cwd`, and it finds a program without a `/` in its name on the `PATH` of the sandbox.
+The launcher enters that directory and finds that program as the user of the sandbox, under Landlock.
+Thus the `cwd` gives the sandbox no access that it did not have.
+A `cwd` that the user of the sandbox cannot enter, and a program that no directory of the `PATH` holds, start nothing.
+The session then ends with the status 1, and its error output gives the reason.
+The launcher is `lookPath` and `confine` in [../../internal/guest/confine_linux.go](../../internal/guest/confine_linux.go).
+
+`boxfork run` of the CLI works with a daemon of this mode. It copies a project to `work` in the folder of the sandbox.
+[cli.md](cli.md#a-run-in-the-process-isolation-mode) gives the differences.
 
 While the daemon saves the files of a sandbox for a snapshot, a fork or a reset, that sandbox takes no command.
 The processes of the sandbox are stopped for that moment, and a command starts a process that the copy does not catch.

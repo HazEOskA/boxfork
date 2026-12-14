@@ -308,14 +308,9 @@ A run adds nothing to the daemon. It is the other commands of this page in one o
 A run opens its session through the same code as [`boxfork shell`](#boxfork-shell), so each rule of a session is a rule of a run.
 The page [decisions.md](../decisions.md) gives the reason for each part.
 
-A run does not work against a daemon with `--isolation process`.
-In that mode a sandbox has no image, and it writes only in its own folder, not in `/work`.
-The command reads `GET /v1/info` first, and it stops with status 1 before it makes a sandbox.
-Do these steps instead:
-
-1. Make a sandbox with `boxfork create`.
-2. Copy the project into the folder that `boxfork ls` shows as its `WORKDIR`, with `boxfork cp`.
-3. Start the program with `boxfork exec` or `boxfork shell`.
+A run also works against a daemon with `--isolation process`.
+The agent is then a program of the container of the daemon, and the project goes to `work` in the folder of the sandbox.
+[A run in the process isolation mode](#a-run-in-the-process-isolation-mode) gives each difference.
 
 #### The recipes
 
@@ -556,6 +551,81 @@ The exit status of `boxfork run`:
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
+| The program is not on the `PATH` of a sandbox of the process isolation mode | 1 | `boxfork:`, the program, and what to install in the container |
+
+#### A run in the process isolation mode
+
+A daemon with `--isolation process` runs each sandbox as a folder and a Linux user of its own, in the container of the daemon.
+A run works there for your own code and an agent that you trust.
+
+**Caution:** Do not give a run in this mode code or an agent that you do not trust.
+Each sandbox uses the kernel of the container, and a defect in that kernel is a way out of the sandbox.
+The command writes this one time, as its first line:
+
+```
+boxfork: this daemon is in the process isolation mode: the sandbox shares the kernel of this container, so a run here is for your own code and an agent that you trust
+```
+
+[security.md](../security.md#the-process-isolation-mode) gives what the mode does not protect.
+A run in this mode has these differences, and [cmd/boxfork/run.go](../../cmd/boxfork/run.go) is the source:
+
+- **The agent is a program of the container.** A sandbox has no image, and it never runs a command as root.
+  So a recipe has the image `process:local` and no setup line, and the command installs nothing.
+- **The command looks for the program before it copies the project.** It runs `command -v` in the sandbox, as the user of the sandbox.
+  A sandbox gets the `PATH` of the daemon.
+  If the program is not there, the command stops with status 1 and removes the sandbox.
+  The message names the program and what to install in the container.
+  For a recipe, it gives the setup line of the recipe, for example `npm install -g @anthropic-ai/claude-code@latest`.
+- The command does not look for two programs, and the session finds them itself.
+  These are a path with a `/` that does not start at `/`, such as `./run.sh`, which is a program of the project.
+  A run whose `--env` gives `PATH` is the second case, because a value of `--env` goes into no other request.
+  A program that the session does not find ends the session with status 1.
+- **The project goes to `work` in the folder of the sandbox.** The folder is the `workdir` of the sandbox, and it is also the home of the program.
+  An agent keeps its login and its caches in its home.
+  A copy of the project in the folder itself thus mixes the project with those files, and `--out` brings them out.
+  The program starts in `work`, and `--out` and the end of the run read `work`.
+- **A setup line runs as the user of the sandbox, in its folder.** It cannot install a program as root.
+  It can install a program in the folder, for example with `pip install --user`.
+  The snapshot of the setup is a copy of the folder, with the rules of [A snapshot and a volume in this mode](../security.md#a-snapshot-and-a-volume-in-this-mode).
+  The next run of the same setup line starts from that snapshot, as on a daemon with images.
+- Each sandbox has a folder of its own. A path of the folder that a setup wrote into a file is not the path of the next folder.
+  So a setup line must not write the path of its folder into a file that a later run uses.
+
+Each flag of a run in this mode:
+
+| Flag | In the process isolation mode |
+|---|---|
+| `--image` | Works for `process:local`. The daemon refuses another image with status 1, because a sandbox runs the programs of the container. |
+| `--setup` | Works. The line runs as the user of the sandbox, in its folder, and not as root. |
+| `--fresh` | Works the same. |
+| `--dir`, `--no-copy` | Work the same. The project goes to `work` in the folder. With `--no-copy` the program starts in the folder. |
+| `--env` | Works the same. A sandbox also gets the variables of the daemon that `--pass-env` names, and the `PATH` of the daemon. |
+| `--out`, `--with-git`, `--rm` | Work the same, on `work` in the folder. |
+| `--timeout` | Works the same. |
+| `--gpu` | Works the same. The sandbox opens the device files of its own GPUs only. |
+| `--cpus`, `--memory-mb` | The daemon refuses them with status 1. The control groups of the container are read-only, so nothing holds a sandbox to a limit of either. |
+| `--no-network` | Works where the kernel governs TCP ports. On another kernel the daemon refuses it with status 1 and gives the reason. |
+| `--tty`, `--no-tty` | Work the same. |
+| `--url`, `--key`, `--json` | Work the same. |
+
+A daemon of this mode from an earlier build refuses the session of the program in `work`.
+The command then removes the sandbox and the snapshot that it made, and it says that you must upgrade the daemon.
+
+The end of a run is the same: the three lines, `--rm`, the sandbox that a signal keeps, and the exit status.
+The command that gets the work names `work` in the folder:
+
+```
+boxfork:   get the work:  boxfork cp sbx_k3v7q2mzj5xw4n6a:/var/lib/boxfork/process/sandboxes/3f9c0d8e1b2a4c6d8e0f1a2b3c4d5e6f/work work-sbx_k3v7q2mzj5xw4n6a
+```
+
+These lines start the daemon and run an agent in a container that you rent. The agent must be installed in the container first:
+
+```sh
+$ npm install -g @anthropic-ai/claude-code@latest
+$ boxfork serve --isolation process --data-dir /var/lib/boxfork --block-metadata off &
+$ export BOXFORK_API_KEY="$(cat /var/lib/boxfork/api-key)"
+$ boxfork run --env ANTHROPIC_API_KEY claude
+```
 
 ### `boxfork exec`
 
@@ -636,8 +706,9 @@ Rules:
 - The command is a program with its arguments. No shell reads it.
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
-- On a daemon with `--isolation process`, `--cwd` names the folder of the sandbox or nothing.
-  The daemon refuses another directory with the code `unsupported`. See [http-api.md](http-api.md#the-process-isolation-mode).
+- On a daemon with `--isolation process`, `--cwd` must be an absolute path. The sandbox enters it as its own user.
+  A directory that the sandbox cannot enter starts nothing, and the session ends with status 1.
+  See [http-api.md](http-api.md#the-process-isolation-mode).
 
 #### The two kinds of session
 

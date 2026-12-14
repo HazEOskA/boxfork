@@ -510,15 +510,36 @@ The daemon refuses a file request that writes outside those paths: a write, a ne
 The answer is 403 with the code `permission_denied`, and the message names the folder and the writable volumes.
 A read of a file outside the folder works where the user of the sandbox can read the file.
 
-`boxfork run` does not work against a daemon in this mode.
-It copies a project into `/work` of a sandbox that it makes from an image.
-In this mode a sandbox has no image, and it writes only in its folder.
-The command reads `GET /v1/info` first, and it refuses the run before it makes anything.
-Do these steps instead: `boxfork create`, `boxfork cp` into the folder that `WORKDIR` names, then `boxfork exec` or `boxfork shell`.
+A terminal session can start in another directory, and it finds a program by its name on the `PATH` of the sandbox.
+The launcher enters that directory and finds that program as the user of the sandbox, after Landlock.
+Thus a session gets no access from its directory. A directory that the sandbox cannot enter starts nothing.
 
 Sections 1 and 2 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure this.
 The `workdir` of a sandbox is the directory in which its commands start.
-A copy to `/tmp` is refused with the folder in the message, a copy into the folder works, and `boxfork run` is refused.
+A copy to `/tmp` is refused with the folder in the message, and a copy into the folder works.
+`TestASessionFindsItsProgramAndStartsInItsDirectory` in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) starts a session in the folder of another sandbox.
+The kernel refuses it, and the program does not start.
+
+### `boxfork run` in this mode
+
+`boxfork run` works against a daemon in this mode. [cli.md](reference/cli.md#a-run-in-the-process-isolation-mode) gives the command.
+These rules keep the run inside the rights that a sandbox of the mode has:
+
+- **Nothing runs as root.** The agent is a program of the container, and the command installs nothing.
+  A setup line runs as the user of the sandbox, in its folder.
+- **The copy in writes as the user of the sandbox.** The copy writes each file through the helper, and the launcher started the helper with the rules of the sandbox.
+  A link in the folder that points outside it thus takes the copy nowhere.
+  A link in the project is not copied and not followed, as in each mode.
+- **The copy out writes only below the directory of `--out`.** It is the copy of [What comes back from a sandbox is not trusted](#what-comes-back-from-a-sandbox-is-not-trusted).
+  A link of the agent stays in the sandbox, and nothing of the file that it names comes out.
+  The copy out reads as the user of the sandbox. Thus it reads only files that the agent can read itself.
+- **The command says the limit of the mode.** Its first line says that the sandbox shares the kernel of the container.
+  A run on a daemon of another mode does not write that line.
+
+The part of [scripts/proof/run.sh](../scripts/proof/run.sh) for this mode measures each rule in a container with the default rights of Docker.
+A setup makes `work` a link to a folder outside the sandbox that each user can write.
+The copy of the project then stops with `permission denied`, and that folder stays empty.
+A project with a link to that folder puts nothing in it. An agent that makes links to `/etc` gets no link and no file of `/etc` back through `--out`.
 
 ### A snapshot and a volume in this mode
 
@@ -1011,6 +1032,9 @@ The boundaries above apply to the sandbox of a run as they apply to each other s
   Each later run of the same recipe, or of the same image and setup line, starts from that snapshot.
   The command takes the snapshot before it copies the project.
   Thus the snapshot holds the program and nothing of the work of the person.
+- **A run in the process isolation mode is for your own code and an agent that you trust.**
+  The sandbox uses the kernel of the container, and the command says so in its first line.
+  [`boxfork run` in this mode](#boxfork-run-in-this-mode) gives the rules of such a run.
 
 The gaps of [What is not protected](#what-is-not-protected) apply to a run as well.
 Three of them matter most for an agent.
@@ -1427,6 +1451,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.
 - Nobody ran a real coding agent with a real key in a sandbox.
   The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
+- `boxfork run` in the process isolation mode ran with a stand-in for the agent only.
+  It ran on arm64 and kernel 7.1.8, in a container with the default rights of Docker.
+  Claude Code and Codex did not run in that mode. A run with `--gpu` did not run in that mode, and no run of that mode ran in a container that a cloud rents.
 - On 6 December 2026 the daemon ran on one Google Cloud VM with an NVIDIA L4.
   The VM was Ubuntu 24.04.5 on x86_64.
   [gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.

@@ -1347,7 +1347,9 @@ Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/s
 - **Cost.** A sandbox has no image. It runs the programs of the container that the daemon runs in, so an operator puts what a sandbox needs in that container.
   Each sandbox reports the image `process:local`, and the daemon refuses `--default-image` with the mode.
 - **Cost.** A sandbox writes only in its folder and its writable volumes, and the folder is not `/work`.
-  So `boxfork run` does not work with the mode. Each sandbox reports its folder as `workdir`.
+  Each sandbox reports its folder as `workdir`. `boxfork run` copies the project to `work` in that folder, and the agent is a program of the container (decision 38).
+- **The launcher.** It enters the `cwd` of a session and finds a program by its name on the `PATH` of the sandbox.
+  It does both after the user and Landlock, so that neither gives the sandbox more access.
 - **Cost.** The mode keeps one copy of the helper for the whole machine, at `/.boxfork/guest`.
   The daemon puts its own copy there at its start, before it starts a process in a sandbox. That copy has the version 6, in which the launcher reads its spec from a pipe.
 - **Cost.** The code of the engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.

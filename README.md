@@ -394,6 +394,7 @@ The page [docs/self-hosting.md](docs/self-hosting.md) is the full guide, with a 
 
 Docker and gVisor do not run in a container that you rent, so there the daemon runs with `--isolation process`.
 A sandbox is then a folder and a Linux user of its own. The kernel of the machine is open to it, so that mode is for your own code only.
+`boxfork run` works there with an agent that the container already has ([#155](https://github.com/mvplab-ai/boxfork/issues/155)).
 
 You need a Linux machine, virtual or physical, x86_64 or arm64, with `sudo`. We tested Ubuntu 24.04.
 Docker Engine from docker.com can be on the machine already. If Docker is missing, the installer installs it.
