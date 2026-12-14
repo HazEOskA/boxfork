@@ -2262,13 +2262,17 @@ A command without a stream gets its whole answer at its end, so the daemon sends
   - Under Node, it sends each request through the dispatcher of Node's own `fetch`, with `headersTimeout` and `bodyTimeout` set to 0.
     It reads that dispatcher from the global that Node reads: `undici.globalDispatcher.2` for undici 8 (Node 26), `undici.globalDispatcher.1` before.
   - Under Bun, it gives `fetch` the option `timeout: false`.
-- The stream of a command gets an empty line after each 15 seconds without an event. Each client of 0.4.1 and later skips an empty line.
+- Under Node, where the SDK finds no such global, `run` without a callback asks for a stream, collects the output and gives the same result.
+  A daemon that sends no empty line then loses a command that is silent past the limit of Node. The error names the limit and says to upgrade the daemon.
+- A client that sends the header `X-Boxfork-Beat` gets an empty line in the stream of a command after each 15 seconds without an event.
+  The answer has the header too, with the seconds of the beat. The SDKs and the CLI of this release send it on each stream.
+- A stream without the header is as before: one JSON object on each line.
 - A client sends a command one time. When the connection ends after the request went out, the error says three things:
   - the client sets no time limit
   - the daemon, or something between the two such as a proxy, ended the connection
   - the daemon stops a command whose connection ends
 - An answer 502, 503 or 504 without an error of the daemon comes from something between the client and the daemon. The message says so.
-- `run` without a callback asks for the whole answer at the end, as before, and not for a stream.
+- Where the SDK can turn the limit off, `run` without a callback asks for the whole answer at the end, as before.
 
 **Reason.**
 
@@ -2277,7 +2281,17 @@ A command without a stream gets its whole answer at its end, so the daemon sends
 - **The dispatcher of Node.** Node has no public setting for these two limits, and the SDK has no dependency.
   The global is the dispatcher that Node's `fetch` reads, so a dispatcher that the program sets, for example for a proxy, stays in use.
 - **The empty line.** A client cannot make a proxy wait longer. A byte each 15 seconds keeps the connection active for a proxy with an idle time of 30 seconds or more.
-  Each client of each release skips the line, so the change needs no new client.
+- **Only for a client that asks.** A daemon with the empty line for each client ran a command that was silent for 40 seconds, then printed and exited with 3.
+  These released clients gave the output, the exit code 3 and no error:
+  - the Python SDK of 0.1.0 to 0.4.1, sync and async, with and without a stream, the tool kit, and `run_steps` from 0.3.1
+  - `boxfork exec` of each of these releases, and `boxfork mcp` of 0.4.1
+  - the TypeScript SDK of 0.1.0 and 0.4.1 under Bun
+
+  The wheels on PyPI hold the same files as the tags, and 0.1.0 is not on PyPI, so the tags ran.
+  But the HTTP API of 0.4.1 promised one JSON object on each line. A reader that parses each line as JSON stopped at the first empty line, and `jq` did not.
+  So the empty line goes only to a client that asks. A header and not a field of the body, because a daemon of 0.4.1 refuses a field that it does not know.
+- **The stream when Node keeps its limit.** The globals are not a promise of Node. A stream gets its head at once, and the empty lines keep its body active.
+  So `run` still works when the globals are gone, at the cost of the kept connection.
 - **No stream for each `run`.** A command without a stream goes on the kept connection (decision 13).
   That takes about 1 millisecond under gVisor, and an exec of the engine takes 10 or more.
   Also, Node and Bun stop a body that is silent for 300 seconds, so a stream alone does not remove their limits.
@@ -2287,10 +2301,11 @@ A command without a stream gets its whole answer at its end, so the daemon sends
 
 - A client waits as long as the daemon takes. If the daemon stops but its connection stays open, the client waits until TCP finds that the connection is dead.
 - The dispatcher of Node comes from globals of undici that Node does not document. We measured them on Node 20, 22, 24 and 26.
-  If a later Node changes them, the SDK finds no dispatcher, and the limit of 300 seconds comes back. The test `long.test.ts` then fails.
+  If a later Node changes them, `run` takes the stream. Each other call keeps the limit of 300 seconds, for example a call of the tool kit.
 - Bun 1.3.11 has no way to lower its limit, so no fast test holds the change under Bun. `scripts/proof/long-command.sh` waits the 300 seconds for real.
 - Without a stream, a proxy in front of the daemon must permit an idle time longer than the longest command. With a stream, 15 seconds is sufficient.
 - A new client with a daemon of 0.4.1 has no limit of its runtime, so a command runs to its end. Behind a proxy, the stream of such a daemon gets no empty line.
+- A client of 0.4.1 or earlier does not ask for the empty line. Behind a proxy with a limit of idle time, its user must upgrade it.
 - The daemon holds one more goroutine and one timer for each streamed command.
 - On Kubernetes, the exec of the API server carries each command. The kubelet ends an exec that is idle for `--streaming-connection-idle-timeout`, 4 hours by default. We did not measure it.
 
@@ -2300,5 +2315,7 @@ A command without a stream gets its whole answer at its end, so the daemon sends
 - The head of the answer without a stream at once, with spaces before the JSON. Not selected: an error after the start can then not have its status, and a daemon of 0.4.1 refuses a new field of the request.
 - `node:http` in place of `fetch` under Node. Not selected: a second HTTP client in the SDK, with its own TLS, proxies and errors.
 - A limit of the client from the `timeout` of the call. Not selected: a call without a timeout gives no limit, and the client does not know the lifetime of the sandbox.
+- The empty line for each client. Not selected: a reader that took the promise of 0.4.1 word for word stops at it.
+- A field of the body in place of the header. Not selected: a daemon of 0.4.1 refuses the request.
 
-Source: `exec` and `DefaultStreamBeat` in [internal/api/server.go](../internal/api/server.go). `untimed` and `open` in [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts). `lost_message` and `api_error` in [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py). `lost` and `request` in [internal/client/client.go](../internal/client/client.go).
+Source: `exec`, `DefaultStreamBeat` and `BeatHeader` in [internal/api/server.go](../internal/api/server.go). `untimed`, `untimedFetch` and `open` in [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts). `lost_message` and `api_error` in [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py). `lost` and `request` in [internal/client/client.go](../internal/client/client.go).

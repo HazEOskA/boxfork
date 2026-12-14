@@ -346,8 +346,9 @@ Something between the SDK and the daemon can end the connection first, for examp
 
 - Without `on_stdout` and `on_stderr`, the daemon sends nothing until the command ends. A proxy that ends a connection with no traffic, for example nginx after 60 seconds, then ends the command.
   The SDK raises `DaemonUnreachable`, or `APIError` for the 502, 503 or 504 of the proxy. The message says that something between the two can be the cause.
-- With `on_stdout` or `on_stderr`, the daemon sends an empty line after each 15 seconds without output, and the SDK skips it. A proxy then must permit an idle time of 30 seconds or more.
-  A daemon of 0.4.1 or earlier does not send the empty line.
+- With `on_stdout` or `on_stderr`, the SDK asks for an empty line after each 15 seconds without output (`X-Boxfork-Beat`), and skips it.
+  A proxy then must permit an idle time of 30 seconds or more. A daemon of 0.4.1 or earlier does not send the empty line.
+- An SDK of 0.4.1 or earlier does not ask for the empty line. Behind a proxy with a limit of idle time, upgrade it.
 
 To run a long silent command through a proxy, give `on_stdout`. Or let the proxy keep a connection with no traffic for longer than the command.
 The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon, and [decision 44](../decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.

@@ -706,8 +706,8 @@ A command of 20 minutes that printed nothing ran to its end through the CLI, dir
 Something between the CLI and the daemon can end the connection first, for example a proxy that ends a connection with no traffic. The daemon then stops the command.
 The CLI gives `boxfork: the connection ended before the command did; whether it finished is not known`, with the cause.
 
-The daemon sends an empty line after each 15 seconds without output. A proxy with an idle time of 30 seconds or more thus keeps the connection.
-A daemon of 0.4.1 or earlier does not send the empty line.
+The CLI asks the daemon for an empty line after each 15 seconds without output, with the header `X-Boxfork-Beat`. A proxy with an idle time of 30 seconds or more thus keeps the connection.
+A daemon of 0.4.1 or earlier does not send the empty line, and a CLI of 0.4.1 or earlier does not ask for it.
 The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon.
 
 ### `boxfork shell`

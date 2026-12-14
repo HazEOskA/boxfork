@@ -312,12 +312,20 @@ The `fetch` of each runtime has a limit that the SDK turns off for each of its r
 | Node | 300 seconds without the head of the answer, and 300 seconds between two parts of its body | It sends each request through the dispatcher of Node's `fetch`, with `headersTimeout` and `bodyTimeout` 0. |
 | Bun | 300 seconds without a byte | It gives `fetch` the option `timeout: false`. |
 
+Node does not document the global in which its `fetch` keeps its dispatcher. The SDK finds it on Node 20, 22, 24 and 26.
+If a later Node changes it, `run` without `onStdout` and `onStderr` asks for a stream in its place, and collects the output. The result is the same.
+
+The daemon then sends an empty line after each 15 seconds without output, so the limit of Node does not end the wait.
+A daemon of 0.4.1 or earlier sends no empty line. With such a daemon, a command that prints nothing for 300 seconds then fails with `BoxforkError`.
+The message names the limit of Node and says to upgrade the daemon.
+
 Something between the SDK and the daemon can end the connection first, for example a proxy or a load balancer. When the connection ends, the daemon stops the command.
 
 - Without `onStdout` and `onStderr`, the daemon sends nothing until the command ends. A proxy that ends a connection with no traffic, for example nginx after 60 seconds, then ends the command.
   The SDK throws `DaemonUnreachable`, or `APIError` for the 502, 503 or 504 of the proxy. The message says that something between the two can be the cause.
-- With `onStdout` or `onStderr`, the daemon sends an empty line after each 15 seconds without output, and the SDK skips it. A proxy then must permit an idle time of 30 seconds or more.
-  A daemon of 0.4.1 or earlier does not send the empty line.
+- With `onStdout` or `onStderr`, the SDK asks for an empty line after each 15 seconds without output (`X-Boxfork-Beat`), and skips it.
+  A proxy then must permit an idle time of 30 seconds or more. A daemon of 0.4.1 or earlier does not send the empty line.
+- An SDK of 0.4.1 or earlier does not ask for the empty line. Behind a proxy with a limit of idle time, upgrade it.
 
 To run a long silent command through a proxy, give `onStdout`. Or let the proxy keep a connection with no traffic for longer than the command.
 The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon, and [decision 44](../decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
@@ -1080,7 +1088,7 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 - A `SandboxInfo` does not change after the read.
 - The SDK waits as long as the daemon takes. If the daemon stops but its connection stays open, the SDK waits until TCP finds that the connection is dead.
 - Under Node, the SDK finds the dispatcher of `fetch` in globals of undici that Node does not document.
-  If a version of Node has no such global, the limit of 300 seconds stays, and `test/long.test.ts` fails.
+  If a version of Node has no such global, `run` uses a stream, and the other calls keep the limit of 300 seconds. An example is a call of the tool kit.
 
 ## Not proven
 
@@ -1104,4 +1112,6 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 - A command that printed nothing for 330 seconds ran to its end under Node 26.14.0 and Bun 1.3.11. A command of 20 minutes did too.
   Both ran directly and through a control service.
   Before this change, `fetch` stopped each one after 300 seconds. The runs used the test server on macOS and [scripts/proof/long-command.sh](../../scripts/proof/long-command.sh).
-- The globals of the dispatcher, with a limit of one second, ran on Node 20, 22, 24 and 26. Bun 1.3.11 cannot lower its limit, so no fast test holds the change under Bun.
+- The tests of this SDK, `long.test.ts` with them, ran on Linux on arm64 under Node 20.20.2, 22.24.0, 24.24.0 and 26.15.0, with Bun 1.3.11. CI runs Node 24 only.
+  Under Node 20, one test of a proxy fails, because Node 20 refuses `--use-env-proxy` in `NODE_OPTIONS`.
+- Bun 1.3.11 cannot lower its limit, so no fast test holds the change under Bun.

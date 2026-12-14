@@ -498,7 +498,7 @@ Source: `Manager.Exec` in [internal/sandbox/run.go](../internal/sandbox/run.go),
 4. `Exec` sends one `FrameSpec` frame. In the helper, `runCmd` calls `start`.
 5. `Server.exec` sends status 200 with the content type `application/x-ndjson`.
 6. A goroutine reads each event with `Process.Next`. `Server.exec` writes each event as one line of JSON, and flushes each line.
-   After each 15 seconds without an event (`DefaultStreamBeat`), it writes an empty line. A proxy then keeps the connection.
+   If the request has the header `X-Boxfork-Beat`, it writes an empty line after each 15 seconds without an event (`DefaultStreamBeat`). A proxy then keeps the connection.
 7. The events are `started`, `stdout`, `stderr` and `exit`. The output data is base64 text in the JSON.
 8. If the stream breaks after the status line, the daemon sends an event of type `error`.
 9. If the client goes away, `context.AfterFunc` closes the stream. The helper then kills the process group with `SIGKILL`.

@@ -521,13 +521,15 @@ These are the causes:
 - A proxy or a load balancer between the client and the daemon ends a connection that carries no bytes for its idle time. For example, nginx ends it after 60 seconds (`proxy_read_timeout`).
 
 When the connection ends, the daemon stops the command, and the client does not send it again.
-A command without a stream sends nothing until its end. A stream of a daemon of this release gets an empty line after each 15 seconds without output.
+A command without a stream sends nothing until its end. A stream gets an empty line after each 15 seconds without output, when the client and the daemon are of this release.
 
 To correct the problem:
 
 1. Find out if the command did its work before you run it again. The daemon stopped the command, but it can have done a part of its work.
 2. If you use the TypeScript SDK of 0.4.1 or earlier, install the SDK of this release.
-3. If a proxy is between the client and the daemon, run the command with a stream: `onStdout` in TypeScript, `on_stdout` in Python, or `boxfork exec`. Upgrade the daemon to this release, so that the stream gets the empty line.
+3. If a proxy is between the client and the daemon, run the command with a stream: `onStdout` in TypeScript, `on_stdout` in Python, or `boxfork exec`.
+   Upgrade the daemon and the client to this release. A client of 0.4.1 or earlier does not ask for the empty line.
+   A daemon of 0.4.1 or earlier does not send it.
 4. If you cannot use a stream, give the proxy an idle time longer than your longest command. For nginx, set `proxy_read_timeout`.
 5. For a command that runs for hours, start it in the background in the sandbox, and read its log later. Examples are `nohup make > /tmp/make.log 2>&1 &`, and the tool `sandbox_exec` with `background: true`.
 
