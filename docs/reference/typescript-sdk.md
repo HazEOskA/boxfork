@@ -42,6 +42,7 @@ The build needs the network one time, for the TypeScript compiler.
 
 The package name is `boxfork`. The version in `package.json` is the version of the release of the clone.
 
+<!-- example: ts; prints: hello -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -153,6 +154,7 @@ Errors:
 | `TypeError` | A string in `volumes` does not have the correct form. |
 | `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
 
+<!-- example: ts; prints: sbx_ -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -176,6 +178,7 @@ Sandbox.list({ url, apiKey } = {}): Promise<SandboxInfo[]>
 `connect` returns a `Sandbox` object for a sandbox that exists. It throws `NotFound` if the sandbox does not exist.
 `list` lists the sandboxes of the host, the oldest first. Use `connect` to control one of them.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -227,6 +230,7 @@ A download whose data started to arrive before the reset throws `BoxforkError` w
 A paused sandbox throws `APIError` with the code `sandbox_paused`.
 [internals/reset.md](../internals/reset.md) gives the full list of what stays and what goes.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -285,6 +289,7 @@ Errors:
 | `NotFound` | The sandbox does not exist. |
 | `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. |
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -341,6 +346,7 @@ Notes:
 - A path that does not exist throws `NotFound` with the code `not_found`.
 - Other file errors throw `APIError`. `code` is `permission_denied`, `is_directory`, `not_directory`, `invalid_argument` or `io_error`.
 
+<!-- example: ts; prints: ok -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -408,6 +414,7 @@ Since then each round of each row gave `BridgeCut` ([ports.ts](../../sdk/typescr
 Anything that speaks to that address speaks to the port in the sandbox.
 A client of HTTP, a client of a WebSocket or a program of your own all work.
 
+<!-- example: ts; prints: 200 -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -459,6 +466,7 @@ A connection that gets its bridge clears `lastError`, so a failure that is over 
 
 `openPort` gives one connection, for code that speaks the protocol of the port itself and wants no local listener.
 
+<!-- example: ts; prints: HTTP/1.0 200 -->
 ```ts
 import { BridgeCut, Sandbox } from "boxfork";
 
@@ -623,6 +631,7 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 `sbx.snapshot()` creates a snapshot. `Sandbox.create({ snapshot })` creates a sandbox from it.
 `delete()` throws `APIError` with the code `in_use` while a sandbox or a pool uses the snapshot.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox, Snapshot } from "boxfork";
 
@@ -659,6 +668,7 @@ A `Mount` has the fields `name`, `path` and `readOnly`. `readOnly` is `false` wh
 `parseMount(text)` reads a string of the form `"name:/path"`, `"name:/path:ro"` or `"name:/path:rw"` and returns a `Mount`.
 It throws `TypeError` for a string of a different form.
 
+<!-- example: ts; prints: kept -->
 ```ts
 import { Sandbox, Volume } from "boxfork";
 
@@ -733,6 +743,7 @@ It throws a `DOMException` with the name `TimeoutError` after `timeout` seconds.
 
 The fields of a `Pool` object do not change. `refresh`, `wait` and `resize` return a new object.
 
+<!-- example: ts -->
 ```ts
 import { Pool, Sandbox } from "boxfork";
 
@@ -771,6 +782,7 @@ hostInfo({ url, apiKey } = {}): Promise<HostInfo>
 
 In `SandboxInfo.gpus`, only the first five fields have values from the daemon.
 
+<!-- example: ts -->
 ```ts
 import { gpus, hostInfo } from "boxfork";
 
@@ -848,6 +860,7 @@ Errors:
 | `TypeError` | `steps` is one string, `steps` is empty, or `maxRestarts` is less than 0. |
 | Each other error | It reaches the caller as it is. The helper does not start a new sandbox for it. |
 
+<!-- example: ts; prints: prepared -->
 ```ts
 import { runSteps, StepFailed, TooManyRestarts } from "boxfork";
 
@@ -871,6 +884,7 @@ Then the `reason` of the signal reaches the caller, by default a `DOMException` 
 - A create of a sandbox or a save of the files ends first. Then the helper has their identifiers, and the cleanup removes them.
   So a stop during a save can take as long as the save.
 
+<!-- example: ts; prints: 2 -->
 ```ts
 import { runSteps } from "boxfork";
 
@@ -894,6 +908,7 @@ The helper sets `cause` of the error of the task to the `LeftBehind`.
 If that error had a `cause` already, the `LeftBehind` gets it as its own `cause`, so the chain keeps it.
 Walk the chain:
 
+<!-- example: ts; prints: undefined -->
 ```ts
 import { LeftBehind } from "boxfork";
 
@@ -955,6 +970,7 @@ The SDK also throws these errors of the platform:
 | The `reason` of the signal | `runSteps` after a stop of its `signal`. |
 | An error of the runtime with a `code` | `files.upload` and `files.download` for an error with the local file, and `forward` for a local port that is taken. |
 
+<!-- example: ts; prints: no GPU: -->
 ```ts
 import { APIError, CommandError, GPUUnavailable, Sandbox } from "boxfork";
 
@@ -1012,6 +1028,7 @@ A call that fails does not throw. The result has `isError` set, and `text` tells
 The codes of a result are those of `run_tool` in the [tool kit of the Python SDK](python-sdk.md#tool-kit).
 `ToolResult` has the fields `text`, `data`, `isError`, `code` and `callId`, and the methods `asOpenAIMessage()` and `asAnthropicBlock()`.
 
+<!-- example: ts; prints: 42 -->
 ```ts
 import { Toolkit } from "boxfork";
 

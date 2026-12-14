@@ -51,6 +51,7 @@ Your laptop needs only a client. From release 0.4.2, the second command puts the
 It installs no daemon. With release 0.4.1 and the releases before it, build the client on a Mac from the source with Go.
 [Which machine needs what](docs/self-hosting.md#which-machine-needs-what) gives each part.
 
+<!-- example: python; prints: hello -->
 ```python
 from boxfork import Sandbox
 
@@ -62,6 +63,7 @@ with Sandbox.create("python:3.12") as sbx:
 
 On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
 
+<!-- example: none; why: it needs a host with a free NVIDIA GPU -->
 ```python
 with Sandbox.create("python:3.12", gpu=1) as sbx: print(sbx.run("python3 -c 'print(6 * 7)'").stdout)
 ```
@@ -222,6 +224,7 @@ boxfork kill <id>
 pip install boxfork
 ```
 
+<!-- example: python; prints: hello -->
 ```python
 from boxfork import Sandbox
 

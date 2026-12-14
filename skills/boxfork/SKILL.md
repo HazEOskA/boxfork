@@ -79,6 +79,7 @@ Do the work in these steps:
 
 With the MCP tools, the first call without a `sandbox_id` creates the sandbox of the session.
 
+<!-- example: mcp sandbox_exec; prints: exit code: 0 | 42 -->
 ```json
 {"command": "python3 -c 'print(6 * 7)'"}
 ```
@@ -88,6 +89,7 @@ Call `sandbox_create` only for a specific image, a GPU, more memory or a second 
 
 With the CLI:
 
+<!-- example: sh; first: printf 'open("/work/out.txt", "w").write("42")\n' > main.py -->
 ```sh
 id=$(boxfork create --image python:3.12 --timeout 30m)
 boxfork cp ./main.py $id:/work/main.py
@@ -98,6 +100,7 @@ boxfork kill $id
 
 With the Python SDK:
 
+<!-- example: python; prints: 42 -->
 ```python
 from boxfork import Sandbox
 

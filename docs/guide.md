@@ -230,6 +230,7 @@ A terminal is not a command. These are the differences from `boxfork exec`:
 
 A session also works with a pipe or a file for its input:
 
+<!-- example: sh; first: sb=$(boxfork create --timeout 1h); keeps -->
 ```sh
 $ printf 'ls /etc | wc -l\n' | boxfork shell "$sb"
 94
@@ -540,6 +541,7 @@ A model cache lets each sandbox use model weights without a download of its own.
 To fill the model cache, create a sandbox that mounts the same volume at the same path without `:ro`.
 That sandbox can write to the volume.
 
+<!-- example: sh; keeps; time: 900 -->
 ```sh
 # once: download into the shared volume
 id=$(boxfork create --image python:3.12-slim --volume models:/models \

@@ -533,6 +533,7 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
 - **The contents of each file are the work of the program in the sandbox.**
   Read a change before you run it, and read `.git/config` and `.git/hooks` before you run git in such a directory.
 
+<!-- example: none; why: it starts coding agents, which need the key of a model and the package registry -->
 ```sh
 $ boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
 
@@ -1036,6 +1037,7 @@ A directory out of a sandbox:
   A program in the sandbox gives a directory its shape, also the shape of the directory that you ask for.
 - It writes one line that says what came out, and one line for each kind of entry that did not.
 
+<!-- example: sh; sandbox: ubuntu:24.04; first: echo a,b > data.csv; printf 'echo ok\n' > run.sh; mkdir service; echo x > service/main.py; boxfork exec sbx_k3v7q2mzj5xw4n6a -- sh -c 'mkdir -p /work; echo {} > /work/result.json' -->
 ```sh
 $ boxfork cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
 $ boxfork cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
