@@ -56,6 +56,35 @@ Source:
 | `GET /v1/tools` | List the tools for a model. |
 | `POST /v1/tools/{name}` | Do one tool call. |
 
+## The OpenAPI file
+
+[openapi.json](openapi.json) gives the same routes in OpenAPI 3.1 JSON, for a program that makes a client and for an agent that calls the API.
+The site serves it at <https://boxfork.dev/openapi.json>.
+
+For each route, the file gives the fields of the request and of the answer, the statuses, and the API key.
+The schema `ErrorCode` has the field `x-boxfork-codes`: each error code that the daemon sends, with its statuses.
+A client must accept a code that it does not know. A control service and a later release can send other codes.
+
+A test makes the file from the code. These checks keep the file true:
+
+| Check | It compares the file with | Command |
+|---|---|---|
+| `TestOpenAPIFile` in [internal/api/openapi_test.go](../../internal/api/openapi_test.go) | The routes of the server, the type that each handler reads, the fields of the Go types, and the error codes of `WriteError` | `go test ./internal/api -run TestOpenAPIFile` |
+| `TestOpenAPIFileHoldsForTheAnswersOfTheServer` in [internal/api/openapi_answers_test.go](../../internal/api/openapi_answers_test.go) | The real answers of a test daemon: the status, the headers and the body of each kind of call to each route | `go test ./internal/api -run TestOpenAPI` |
+| [scripts/openapi_check.py](../../scripts/openapi_check.py) | This page: the table of routes, the table of errors, and the sections that the file links to | `make docs-check` |
+
+After a change to a route, a field or an error code, `TestOpenAPIFile` fails.
+Run `go test ./internal/api -run TestOpenAPIFile -update`, and read the change of the file before you commit it.
+
+The API service of the Kubernetes operator runs the same code, so the file is true for it too.
+Where its engine cannot do an operation, for example a pause, the answer is 501 `unsupported`.
+
+The file does not give these things:
+
+- The stream after the upgrade of a terminal session or a port bridge. The file gives the request and the answer before the upgrade. See [Terminals](#terminals) and [Ports](#ports).
+- The routes and the codes that only a control service has. See [Through a control service](#through-a-control-service).
+- Each error that a route can give. For each route, the file names the statuses that its test makes happen. Another error has the answer `default`, with the same body.
+
 ## General rules
 
 The daemon listens on `127.0.0.1:7070` unless `boxfork serve --listen` gives a different address.

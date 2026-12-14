@@ -45,6 +45,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 | 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
+| 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1837,3 +1838,40 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   A detector that is exact is the open choice. It looks in `TCP_INFO` for bytes not acknowledged, and for no acknowledgement of any kind for 60 seconds.
   A reader with a closed window still answers each probe, so that detector does not cut it.
 - More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.
+
+## 38. The OpenAPI file of the API comes from the code, through a test
+
+**Context.** Issue [#152](https://github.com/mvplab-ai/boxfork/issues/152) asks for an OpenAPI file of the HTTP API that cannot be different from the code.
+A program that makes a client and an agent that calls the API read it.
+The module of the daemon has no dependency outside the standard library, and must keep none.
+
+**Decision.**
+
+- The file is [reference/openapi.json](reference/openapi.json), OpenAPI 3.1 in JSON. The tests read it with `encoding/json`, so no YAML library is necessary.
+- A test of `internal/api` makes the file. It takes the routes from the list of the server, and the fields from the Go types.
+  It takes the type of each JSON request from the call of `decode` in the handler, and the error codes from the calls of `WriteError`.
+  A table in the test adds the words, the query parameters and the type of each answer.
+- The test fails when the file in the repository is not what the code gives. `-update` writes it again.
+- A second test holds the file against the answers of a test daemon, and `make docs-check` holds it against the reference page.
+- The file describes the daemon. The API service of the Kubernetes operator runs the same code. The routes and the codes that only a control service has stay on the reference page.
+- An error code is a string, and `x-boxfork-codes` gives each code of the daemon with its statuses. The file has no `enum` for it.
+
+**Reason.**
+
+- A file from the code cannot name a field or a code that the daemon does not have. A file that a person writes can.
+- A test that makes the file is a tool that a reviewer runs again. It needs no program to install.
+- The test of the answers finds what the types do not say: a field that is `null`, a status, a header, a required field.
+- A client from the file talks to a control service and to a later daemon too. Those send codes that this file does not name, and a client that has an `enum` refuses such a code.
+
+**Other choices.**
+
+- A file that a person writes, and a test that only compares it with the code. Not selected: a person types each field again, and the test finds the mistakes only afterward.
+- A generator program, such as one that reads comments of the code. Not selected: it is a dependency, or a tool that each contributor must install.
+- One file for the daemon and the control service, with `x-` fields for the differences. Not selected: no test of the control service holds the file, so those parts can be wrong.
+
+**Cost.**
+
+- A change to a route, a field or an error code needs a run of the test with `-update`. It also needs a change to the reference page.
+- A change to the words of the file is a change to the table in the test, not to the file.
+
+Source: [internal/api/openapi_test.go](../internal/api/openapi_test.go), [internal/api/openapi_answers_test.go](../internal/api/openapi_answers_test.go) and [scripts/openapi_check.py](../scripts/openapi_check.py).
