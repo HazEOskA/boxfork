@@ -45,7 +45,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 | 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
-| 38 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
+| 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1839,7 +1839,7 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   A reader with a closed window still answers each probe, so that detector does not cut it.
 - More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.
 
-## 38. Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment
+## 39. Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment
 
 **Context.** Trainers and evaluations expect an environment with `reset()` and `step(action)`, and a vector form for many environments.
 Each user of boxfork wrote that wrapper on the SDK ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
