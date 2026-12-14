@@ -4,13 +4,16 @@ package guest
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -355,9 +358,6 @@ func confine(spec ConfineSpec, argv []string) error {
 	if _, _, errno := syscall.RawSyscall(sysLandlockRestrictSelf, uintptr(ruleset), 0, 0); errno != 0 {
 		return fmt.Errorf("applying Landlock: %w", errno)
 	}
-	if err := syscall.Chdir(spec.Dir); err != nil {
-		return fmt.Errorf("entering the sandbox's folder: %w", err)
-	}
 	filter, err := seccompFilter(spec.Network)
 	if err != nil {
 		return err
@@ -365,10 +365,101 @@ func confine(spec ConfineSpec, argv []string) error {
 	if err := setSeccomp(filter); err != nil {
 		return fmt.Errorf("applying the seccomp filter: %w", err)
 	}
+
+	// From here on, each value of the spec that a client chose is used: the
+	// directory to start in, and the name and the PATH of the program. Each
+	// use comes after every step above, so it has the rights of the sandbox
+	// and no others: the user, no new privileges, Landlock and the filter.
+	// TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox holds the order.
+	if err := syscall.Chdir(spec.Dir); err != nil {
+		return fmt.Errorf("entering the sandbox's folder: %w", err)
+	}
+	if spec.Cwd != "" {
+		if err := syscall.Chdir(spec.Cwd); err != nil {
+			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+		}
+		// Where the change of directory led, after each link: see StartRule.
+		here, err := syscall.Getwd()
+		if err != nil {
+			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+		}
+		if ruleOf(spec).Refuses(here) {
+			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, syscall.EACCES)
+		}
+	}
+	if spec.Private != "" && argv[0] == Path {
+		// A helper that starts commands itself, as the one that serves the
+		// commands of a client does, keeps them to the same rule.
+		raw, _ := json.Marshal(ruleOf(spec))
+		spec.Env = append(spec.Env, startRuleEnv+"="+string(raw))
+	}
+	progs, err := lookPath(argv[0], spec.Env)
+	if err != nil {
+		return err
+	}
 	// Last of all, and on this same thread, so that the program starts with
 	// every one of the steps above.
-	return fmt.Errorf("running %s: %w", argv[0], syscall.Exec(argv[0], argv, spec.Env))
+	return execFirst(progs, argv, spec.Env)
 }
+
+// ruleOf is the start rule of a spec: the folder of the engine, and the
+// paths that Landlock gives the sandbox.
+func ruleOf(spec ConfineSpec) StartRule {
+	return StartRule{Private: spec.Private, Own: append(append([]string{}, spec.Write...), spec.Read...)}
+}
+
+// execFirst runs the first of progs that the kernel lets this process run,
+// as execvp does: a file that the mode of the file lets the user run can
+// still be one that Landlock refuses, and the next file of that name on the
+// PATH is then the program. It returns only where none of them ran, with
+// the reason for the first one.
+func execFirst(progs, argv, env []string) error {
+	var first error
+	for _, p := range progs {
+		err := syscall.Exec(p, argv, env)
+		if first == nil {
+			first = err
+		}
+		if err != syscall.EACCES && err != syscall.ENOENT {
+			return fmt.Errorf("running %s: %w", argv[0], err)
+		}
+	}
+	return fmt.Errorf("running %s: %w", argv[0], first)
+}
+
+// lookPath gives the files that can run for name, in the order a shell
+// tries them: name itself where it holds a slash, and otherwise each file of
+// that name that this user may run, in a directory of the PATH of env. Only
+// a directory that starts at / counts, so that where a program starts does
+// not change which program it is.
+func lookPath(name string, env []string) ([]string, error) {
+	if strings.Contains(name, "/") {
+		return []string{name}, nil
+	}
+	search := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			search = v
+		}
+	}
+	var progs []string
+	for _, dir := range filepath.SplitList(search) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && syscall.Access(p, accessExec) == nil {
+			progs = append(progs, p)
+		}
+	}
+	if len(progs) > 0 {
+		return progs, nil
+	}
+	return nil, fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search)
+}
+
+// accessExec is X_OK of access(2): may this user run the file.
+const accessExec = 1
 
 func prctl(option, arg uintptr) error {
 	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, option, arg, 0, 0, 0, 0); errno != 0 {

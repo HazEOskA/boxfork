@@ -264,7 +264,7 @@ A sandbox of the mode has these properties:
 - **Paths are real paths.** The home and the working directory of a sandbox are its folder, `<data-dir>/process/sandboxes/<id>`.
   The sandbox reports the folder as `workdir`, and `boxfork ls` shows it as `WORKDIR`.
 - **It writes only in its folder and its writable volumes.** A file request that writes elsewhere gets 403 `permission_denied`, with the folder in the message.
-  `boxfork run` does not work with this mode, because it copies a project into `/work`.
+  So `boxfork run` copies a project to `work` in the folder and not to `/work`. See [cli.md](cli.md#a-run-in-the-process-isolation-mode).
 - **No limit of CPUs or of memory.** A create or a pool that asks for `cpus` or `memory_mb` gets 400 `invalid_request`, with the reason.
   A sandbox and a pool report 0 for both, which means no limit.
 - **A directory for temporary files.** Nothing writes to the `/tmp` of the machine. Each sandbox gets a directory of its own, and `TMPDIR` names it.

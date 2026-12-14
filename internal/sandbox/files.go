@@ -124,8 +124,10 @@ func (f *FileReader) Close() error {
 }
 
 // ReadFile opens a file in a sandbox. The caller must close the reader.
-func (m *Manager) ReadFile(ctx context.Context, id, path string) (*FileReader, int64, error) {
-	stream, r, err := m.fsOp(ctx, id, guest.FSSpec{Op: "read", Path: path})
+// within, where it is not empty, is a directory above path: the helper then
+// follows no link at it or below it (guest.FSSpec.Within).
+func (m *Manager) ReadFile(ctx context.Context, id, path, within string) (*FileReader, int64, error) {
+	stream, r, err := m.fsOp(ctx, id, guest.FSSpec{Op: "read", Path: path, Within: within})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -200,8 +202,8 @@ func (m *Manager) Stat(ctx context.Context, id, path string) (guest.Entry, error
 }
 
 // ListDir lists a directory.
-func (m *Manager) ListDir(ctx context.Context, id, path string) ([]guest.Entry, error) {
-	h, err := m.simple(ctx, id, guest.FSSpec{Op: "list", Path: path})
+func (m *Manager) ListDir(ctx context.Context, id, path, within string) ([]guest.Entry, error) {
+	h, err := m.simple(ctx, id, guest.FSSpec{Op: "list", Path: path, Within: within})
 	if err != nil {
 		return nil, err
 	}

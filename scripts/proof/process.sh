@@ -482,8 +482,11 @@ has "a file a client copies to /tmp is refused" "$out" "outside the paths this s
 has "and the refusal names the folder it may be written in" "$out" "$dira"
 check "a file a client copies into the folder is written" bx cp "$T/local.txt" "$a:$dira/local.txt"
 same "and the sandbox reads it" "$(bx exec "$a" -- cat local.txt)" "copied"
-out="$(bx run --no-copy --image process:local -- /bin/true 2>&1)"
-has "boxfork run is refused in this mode, and says what to use instead" "$out" "boxfork create"
+# boxfork run works in this mode, and run.sh with ISOLATION=process proves
+# it. An image of its own is the one thing of a run that the mode refuses
+# here, before a sandbox exists.
+out="$(bx run --no-copy --image python:3.12 -- /bin/true 2>&1)"
+has "boxfork run with an image of its own is refused, and the refusal names the one image of the mode" "$out" "process:local"
 
 echo "== 3. one sandbox cannot reach the files of another"
 out="$(bx exec "$b" -- ls "$dira" 2>&1)"
@@ -509,6 +512,19 @@ st=$?
 check "the other still cannot read that file" [ "$st" != 0 ]
 has "and what refuses it is Landlock, since its user would be let in" "$out" "Permission denied"
 lacks "and it reads nothing of it" "$out" "opened-to-all"
+# Nor does a program of the other start in that folder: a command and a
+# session keep to one rule, which / and /tmp pass.
+bx exec "$a" 'chmod 777 .' >/dev/null
+out="$(bx exec --cwd "$dira" "$b" -- pwd 2>&1)"
+has "a command of the other sandbox does not start in that open folder" "$out" "permission denied"
+lacks "and it ran nothing there" "$out" "$dira
+"
+out="$(bx shell --no-tty --cwd "$dira" "$b" -- pwd </dev/null 2>&1)"
+has "nor does a session" "$out" "permission denied"
+same "a command starts in /" "$(bx exec --cwd / "$b" -- pwd 2>&1)" "/"
+same "and in /tmp" "$(bx exec --cwd /tmp "$b" -- pwd 2>&1)" "/tmp"
+same "a session starts in /" "$(bx shell --no-tty --cwd / "$b" -- pwd </dev/null 2>&1)" "/"
+same "and in /tmp" "$(bx shell --no-tty --cwd /tmp "$b" -- pwd </dev/null 2>&1)" "/tmp"
 bx exec "$a" 'chmod 700 .' >/dev/null
 # The cost of that wall, which the docs name: / is on the way to the
 # engine's folder, so a sandbox cannot list it.
@@ -929,6 +945,12 @@ has "nor replace it with a file of its own" "$out" "Operation not permitted"
 same "so the file is still the one the first sandbox wrote" "$(bx exec "$m" -- cat /mnt/s/mfile.txt)" "mine"
 same "the second writes a file of its own there" "$(bx exec "$p" 'echo theirs >/mnt/s/pfile.txt && cat /mnt/s/pfile.txt')" "theirs"
 same "and the first reads that one" "$(bx exec "$m" -- cat /mnt/s/pfile.txt)" "theirs"
+same "a command starts in the volume" "$(bx exec --cwd /mnt/s "$m" -- cat pfile.txt 2>&1)" "theirs"
+same "and a session" "$(bx shell --no-tty --cwd /mnt/s "$m" -- cat pfile.txt </dev/null 2>&1)" "theirs"
+# The path of the mount is a link that the daemon made, in a folder that
+# only root changes. boxfork cp follows that one link and copies the volume.
+out="$(bx cp "$m:/mnt/s" "$T/vol-out" 2>&1)"
+same "boxfork cp copies a volume from the path of its mount" "$(cat "$T/vol-out/pfile.txt" 2>&1)" "theirs"
 # The sticky bit holds nobody from the files of their own: a sandbox works
 # in a volume as it works in its own folder.
 same "the first sandbox replaces its own file with a new one" "$(bx exec "$m" 'echo new >/mnt/s/m2.txt && mv /mnt/s/m2.txt /mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "new"

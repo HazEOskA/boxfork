@@ -564,6 +564,25 @@ Thus it needs no key of a model and no package registry.
 | 11. A program that destroys its own filesystem | A program that removes the whole filesystem of its sandbox ends. The daemon runs, the machine has its files, and the engine answers. A run from the cache works at once after it. |
 | 18. The end | No sandbox, no container and no cache of the script are left. |
 
+With `ISOLATION=process`, the script runs a part of its own for the process isolation mode, and none of the sections above.
+That part starts a daemon of that mode on its own port, and it needs no Docker.
+Run it as root in a container with the default rights of Docker and an init, as `process.sh` runs.
+The job `the process isolation mode` of CI runs it after `process.sh`.
+The stand-in for the agent is `claude` in a directory on the `PATH` of the daemon.
+
+| Section | What it proves |
+|---|---|
+| Process 1. The daemon | The daemon reports the isolation `process`, and no sandbox is there. |
+| Process 2. No agent | A run of `claude` in a container without it ends with status 1. The message names the program and the setup line of the recipe. The run says one time that the sandbox shares the kernel, and it leaves no sandbox and no folder. |
+| Process 3. The agent of the container | The status of the program is the status of the command. The program starts in `work` in the folder, its home is the folder, and it runs as a user that is not root. The project is there, and its two links are not. A link to a folder that each user can write puts nothing in that folder. A value of `--env` reaches the program and is in no file of the daemon. The two commands that the end prints run as they are printed. |
+| Process 4. A setup and its snapshot | The setup runs as the user of the sandbox. The cache is a folder of the daemon with the file of the setup and nothing of the project. The second run does no setup, its program has the file of the setup, and its sandbox comes from the cache. |
+| Process 5. `--out` and links of the agent | The work comes back. The links that the agent made to `/etc` stay in the sandbox, and nothing of `/etc` comes back. Thus `--rm` keeps the sandbox. A run whose work all came back is removed with `--rm`. |
+| Process 5b. A swap during `--out` | A program that runs on after the agent changes a file of `work` to a link to `/etc/passwd` and back. In six runs with `--out`, nothing of `/etc/passwd` comes out. |
+| Process 6. A link in the folder | A setup makes `work` a link to a folder that each user can write. The copy of the project stops, that folder stays empty, and no sandbox is left. |
+| Process 7. Refusals | An image of its own and `--cpus` are refused with status 1 and the reason, and no sandbox is left. |
+| Process 8. A signal | `SIGINT` during the session keeps the sandbox, with the work in its folder. |
+| Process end | No snapshot, no sandbox, no folder and no user of a sandbox are left. |
+
 ### What `process.sh` proves
 
 The script proves the process isolation mode, in which a sandbox is not a container.
@@ -582,7 +601,11 @@ These are the facts that the script shows:
 - Each sandbox reports its folder as its `workdir`.
 - One sandbox cannot read, list or write the folder of the other.
 - One sandbox cannot send a signal to the other, and it cannot read the environment of the other.
-- A write outside the folder of a sandbox is refused. A copy to `/tmp` is refused with the folder in the message, and `boxfork run` is refused.
+- A write outside the folder of a sandbox is refused. A copy to `/tmp` is refused with the folder in the message.
+  `boxfork run` with an image other than `process:local` is refused. `run.sh` with `ISOLATION=process` proves a run in the mode.
+- A command and a session start in `/`, in `/tmp` and in a volume.
+  Neither starts in the folder of another sandbox at the mode 0777.
+  `boxfork cp` copies a volume from the path of its mount, which is a link that the daemon made.
 - The seccomp filter refuses `ptrace` and `io_uring`. A fork, a thread, `subprocess` and `posix_spawn` work, and `clone3` gets `ENOSYS`.
 - The filter refuses the sockets of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`, each with the answer of the kernel.
 - The report of the daemon about the ports is honest in both directions.
@@ -803,7 +826,7 @@ It also makes sure that five pages of the site answer with 200.
 | Fork | `journey.sh` 5: each copy has the files, and a write in one copy does not reach the others. `mcp_e2e.py`: `sandbox_fork`. |
 | Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
 | Kept connection | `conn.sh`: all sections. |
-| A program in a fresh sandbox (`boxfork run`) | `run.sh`: all sections. The setup that runs one time, the snapshot that is the cache, `--fresh`, the project in `/work`, the exit status, a value of `--env` that is in no place that boxfork keeps, `--out`, `--rm`, the commands that the end prints, an interrupt during the setup, and a program that destroys the filesystem of its own sandbox. `make test-go`: the tests of `cmd/boxfork` for the order of the calls, the bounds of the copy, the links it leaves and each way out. |
+| A program in a fresh sandbox (`boxfork run`) | `run.sh`: all sections, and the part for the process isolation mode in the job of that mode. The setup that runs one time, the snapshot that is the cache, `--fresh`, the project in `/work`, the exit status, a value of `--env` that is in no place that boxfork keeps, `--out`, `--rm`, the commands that the end prints, an interrupt during the setup, and a program that destroys the filesystem of its own sandbox. `make test-go`: the tests of `cmd/boxfork` for the order of the calls, the bounds of the copy, the links it leaves and each way out. |
 | What comes back out of a sandbox | `run.sh` sections 13 to 16: a hostile `/work`, `--with-git`, `boxfork cp` of a directory in both directions, and the bounds against a file of 2 GiB. `make test-go`: the table of `cmd/boxfork/copyout_test.go`, which answers each listing and each read as a hostile helper would. |
 | The recipes of `boxfork run` | `recipes.sh`, in a job that is not required: each recipe installs its program and the program gives its version. |
 | Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
@@ -846,7 +869,7 @@ It also makes sure that five pages of the site answer with 200.
 | A port bridge and a terminal on Kubernetes | `k8s-sessions.sh`: the exec policy refuses the token of the API service the pods of the operator, the API service, a node agent and the registry, and permits the pods of two sandboxes. Then `ports.sh` and `shell.sh` with `PLATFORM=kubernetes`, from a container on the network of kind, through a NodePort. On Kubernetes, check 13 of `ports.sh` reads a cut after a stall of 75 seconds before an answer of 256 MiB, more than any buffer on the way holds. Then it checks that the API service holds no connection of the bridge and logs no heartbeat of client-go that is left. The pods land where the scheduler puts them, as on the three nodes of CI. A measure of the API service runs on the node of its pod at the time, through a probe pod on each node, and a measure that counts no connection fails. |
 | A port bridge and a terminal through a control service | The job `a control service in front of one daemon`: `ports.sh` and `shell.sh` with the address and the key of the control service, and `control-cuts.sh` for five cuts under a bridge and a session. `k8s-sessions.sh` with `CONTROL=yes` does the same with the API service of a kind cluster. `make test-behind-control`: the port tests of the two SDKs. `make test-control`: the tests of [control/internal/router/ports_test.go](../control/internal/router/ports_test.go), [shell_test.go](../control/internal/router/shell_test.go) and [kill_test.go](../control/cmd/boxfork-control/kill_test.go), for the ends, the refusals, the limits, the key, a daemon of 0.4.1 and `SIGKILL` of each process. |
 | Trusted sandboxes | `trusted.sh`: all sections. `make test-go`: [internal/sandbox/trusted_test.go](../internal/sandbox/trusted_test.go) for the level, the snapshot rule, forks, resets, pools, suspend and a restart without the flag. [internal/api/trusted_test.go](../internal/api/trusted_test.go) for each route and code, [internal/tools/trusted_test.go](../internal/tools/trusted_test.go) and [internal/mcp/trusted_test.go](../internal/mcp/trusted_test.go) for the argument and the refusal that a model gets, and [cmd/boxfork/trusted_test.go](../cmd/boxfork/trusted_test.go) for the runtime and the CLI. `bin/boxfork-testserver --allow-trusted` gives the SDK tests a daemon that permits the level. |
-| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
+| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. Then `run.sh` with `ISOLATION=process`, in the same kind of container: `boxfork run` with an agent of the container, a setup and its snapshot, `--out`, links in both directions, and a signal. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change
 

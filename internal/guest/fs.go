@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -118,8 +120,18 @@ func runFS(arg string, in io.Reader, out io.Writer) int {
 		return fsFail(out, err)
 	}
 
+	within := ""
+	if spec.Within != "" && (spec.Op == "read" || spec.Op == "list") {
+		if within, err = filepath.Abs(spec.Within); err != nil {
+			return fsFail(out, err)
+		}
+	}
+
 	switch spec.Op {
 	case "read":
+		if within != "" {
+			return fsReadWithin(within, path, out)
+		}
 		return fsRead(path, out)
 	case "write":
 		return fsWrite(path, spec.Mode, in, out)
@@ -131,17 +143,13 @@ func runFS(arg string, in io.Reader, out io.Writer) int {
 		e := entryFor(path, info)
 		writeHeader(out, FSHeader{OK: true, Entry: &e})
 	case "list":
-		des, err := os.ReadDir(path)
+		infos, err := listDir(within, path)
 		if err != nil {
 			return fsFail(out, err)
 		}
-		entries := make([]Entry, 0, len(des))
-		for _, de := range des {
-			info, err := de.Info()
-			if err != nil {
-				continue // removed while listing
-			}
-			entries = append(entries, entryFor(filepath.Join(path, de.Name()), info))
+		entries := make([]Entry, 0, len(infos))
+		for _, info := range infos {
+			entries = append(entries, entryFor(filepath.Join(path, info.Name()), info))
 		}
 		writeHeader(out, FSHeader{OK: true, Entries: entries})
 	case "mkdir":
@@ -181,6 +189,53 @@ func runFS(arg string, in io.Reader, out io.Writer) int {
 	return 0
 }
 
+// listDir lists a directory, in the order of the names: by its path, or,
+// within a directory, through listWithin. An entry that went while the
+// listing was made is not in it.
+func listDir(within, path string) ([]fs.FileInfo, error) {
+	var infos []fs.FileInfo
+	if within != "" {
+		var err error
+		if infos, err = listWithin(within, path); err != nil {
+			return nil, err
+		}
+	} else {
+		des, err := os.ReadDir(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, de := range des {
+			if info, err := de.Info(); err == nil {
+				infos = append(infos, info)
+			}
+		}
+	}
+	slices.SortFunc(infos, func(a, b fs.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
+	return infos, nil
+}
+
+// fsReadWithin reads a file through openWithin, which follows no link at
+// within or below it. The type comes from what was opened, so a name that
+// became a link, a directory or a pipe since the listing is refused here.
+func fsReadWithin(within, path string, out io.Writer) int {
+	f, err := openWithin(within, path, false)
+	if err != nil {
+		return fsFail(out, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fsFail(out, err)
+	}
+	if info.IsDir() {
+		return fsFail(out, &fs.PathError{Op: "read", Path: path, Err: syscall.EISDIR})
+	}
+	if !info.Mode().IsRegular() {
+		return fsFail(out, invalid("%s is not a regular file", path))
+	}
+	return sendFile(f, info, path, out)
+}
+
 // maxSizeless is the most that is read from a file that reports no size.
 const maxSizeless = 16 << 20
 
@@ -208,6 +263,12 @@ func fsRead(path string, out io.Writer) int {
 	if !info.Mode().IsRegular() {
 		return fsFail(out, invalid("%s is not a regular file", path))
 	}
+	return sendFile(f, info, path, out)
+}
+
+// sendFile answers a read with a header and the bytes of an open regular
+// file.
+func sendFile(f *os.File, info fs.FileInfo, path string, out io.Writer) int {
 	bw := bufio.NewWriterSize(out, 64<<10)
 	if info.Size() == 0 {
 		// Files in /proc and /sys say they are empty and are not. Their

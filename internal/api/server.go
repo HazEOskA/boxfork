@@ -971,7 +971,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	body, size, err := s.Manager.ReadFile(r.Context(), r.PathValue("id"), path)
+	body, size, err := s.Manager.ReadFile(r.Context(), r.PathValue("id"), path, r.URL.Query().Get("within"))
 	if err != nil {
 		return err
 	}
@@ -1040,7 +1040,7 @@ func (s *Server) listDir(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	entries, err := s.Manager.ListDir(r.Context(), r.PathValue("id"), path)
+	entries, err := s.Manager.ListDir(r.Context(), r.PathValue("id"), path, r.URL.Query().Get("within"))
 	if err != nil {
 		return err
 	}

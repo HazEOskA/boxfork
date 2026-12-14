@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,7 +29,8 @@ import (
 // order: create a sandbox, run a setup line in it, keep the result as a
 // snapshot, copy the project in, open a session for the program, and copy
 // the work back. Decision 25 in docs/decisions.md gives the reason for each
-// part.
+// part, and decision 40 gives a run against a daemon of the process
+// isolation mode, where the agent is a program of the container.
 //
 // Three things are worth knowing before you read on:
 //
@@ -266,8 +268,85 @@ func findCache(ctx context.Context, c *client.Client, mark string) (string, erro
 	return best.ID, nil
 }
 
-// where the project goes in the sandbox, and where the program starts.
+// where the project goes in a sandbox made from an image, and where the
+// program starts.
 const workDir = "/work"
+
+// workIn is the directory of a sandbox that holds the project and the work,
+// or an empty string where the daemon did not say where that is.
+//
+// A sandbox of the process isolation mode writes only in its own folder,
+// its workdir, so the project goes in a directory "work" there. Not in the
+// folder itself: the folder is also the home of the program, and an agent
+// keeps its login, its settings and its caches in its home. --out would
+// bring those out with the work. The folder changes at a reset and at a
+// wake from a suspension, so this is read again from each answer of the
+// daemon and never kept.
+func workIn(sb sandbox.Sandbox) string {
+	if sb.Isolation != sandbox.IsolationProcess {
+		return workDir
+	}
+	if sb.WorkDir == "" {
+		return ""
+	}
+	return path.Join(sb.WorkDir, "work")
+}
+
+// inProcess is the spec for a daemon of the process isolation mode. A
+// sandbox there runs the programs of the container the daemon runs in, as
+// its own user and never as root, so a recipe has the one image of that
+// mode and no setup: the setup of a recipe installs the program as root.
+// The program must be on the PATH of the sandbox instead (findProgram).
+//
+// A setup line of the person stays: it runs as the user of the sandbox, in
+// its folder, and the snapshot of it is a copy of that folder.
+func (s spec) inProcess() spec {
+	if s.recipe != "" {
+		s.image, s.setup = sandbox.ProcessImage, ""
+	}
+	return s
+}
+
+// findProgram makes sure that the program of a run is on the PATH of the
+// sandbox, and says what to install where it is not.
+//
+// The program is looked up in the sandbox, with its user, its PATH and its
+// rules, and not on this machine: that is where the session looks for it.
+// The check is one command, `command -v`, which a shell of any container
+// has. Two programs are left to the session, which looks them up itself and
+// ends with the status 1 of the launcher where one is missing:
+//
+//   - A path with a slash that does not start at /, such as ./run.sh. That
+//     is a program of the project, which is not copied yet.
+//   - Any program of a run whose --env gives PATH. A value of --env goes
+//     into the request that starts the program and into no other.
+func findProgram(ctx context.Context, c *client.Client, id string, sp spec) error {
+	name := sp.argv[0]
+	if _, given := opt.pass.env["PATH"]; given || (strings.Contains(name, "/") && !path.IsAbs(name)) {
+		return nil
+	}
+	res, err := c.Exec(ctx, id, client.ExecOptions{Argv: []string{"/bin/sh", "-c", `command -v -- "$1"`, "sh", name}})
+	switch {
+	case err != nil:
+		return fmt.Errorf("looking for %s in the sandbox: %s", shown(name), fromSandbox(err))
+	case res.Error != "":
+		// The shell itself did not start, which says nothing of the program.
+		return fmt.Errorf("looking for %s in the sandbox: %s", shown(name), shown(res.Error))
+	case res.ExitCode == 0 && res.Signal == "" && !res.TimedOut && path.IsAbs(strings.TrimSpace(res.Stdout)):
+		// A path, which is what the session finds. A shell answers with the
+		// name alone for one of its own commands, such as cd, and with a
+		// path that does not start at / for a directory of the PATH that
+		// does not; the session runs neither.
+		return nil
+	}
+	install := "install it in the container that the daemon runs in, in a directory on the PATH of the daemon, or give its full path"
+	for _, r := range recipes {
+		if r.name == sp.recipe {
+			install = fmt.Sprintf("install %s in the container that the daemon runs in, as root, for example with: %s", r.about, r.setup)
+		}
+	}
+	return fmt.Errorf("%s is not on the PATH of the sandbox. In the process isolation mode a sandbox runs the programs of the container that the daemon runs in, and boxfork run installs nothing there: %s. A sandbox gets the PATH of the daemon", shown(name), install)
+}
 
 // runTimeout is the life that a run asks for when the person gave no
 // --timeout. A person who talks to an agent needs hours, and the default of
@@ -496,16 +575,18 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
-	// Before anything is copied or made: a run copies the project into
-	// /work of a sandbox made from an image and starts the program there,
-	// and a sandbox of the process isolation mode has no image and writes
-	// only in its own folder.
+	// Before anything is copied or made: the mode of the daemon decides
+	// where the program comes from and where the project goes.
 	info, err := c.Info(ctx)
 	if err != nil {
 		return err
 	}
-	if info.Isolation == sandbox.IsolationProcess {
-		return errors.New("boxfork run does not work with a daemon in the process isolation mode: a run copies the project into /work of a sandbox made from an image, and in that mode a sandbox has no image of its own and writes only in its own folder. Make a sandbox with boxfork create, copy the project into the folder that boxfork ls shows as its WORKDIR with boxfork cp, and start the program with boxfork exec or boxfork shell")
+	inProcess := info.Isolation == sandbox.IsolationProcess
+	if inProcess {
+		// Said one time, and before anything else: the person reads it
+		// before the program can do anything.
+		fmt.Fprintln(os.Stderr, "boxfork: this daemon is in the process isolation mode: the sandbox shares the kernel of this container, so a run here is for your own code and an agent that you trust")
+		sp = sp.inProcess()
 	}
 	// A closed output must not end this command: the clean-up of this
 	// function is what removes the sandbox that the run made, and a sandbox
@@ -537,10 +618,8 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}
 	// The kind of session, which also says what a flag must not ask for.
+	// Its directory is known when the sandbox is.
 	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
-	if !opt.noCopy {
-		shell.Cwd = workDir
-	}
 	own, err := askedTerminal(&shell)
 	if err != nil {
 		return err
@@ -626,6 +705,22 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}()
 
+	// Where the project goes and the program starts.
+	work := workIn(sb)
+	if work == "" {
+		return fmt.Errorf("the daemon gave the sandbox %s no workdir, and in the process isolation mode the project goes below it", sb.ID)
+	}
+	if !opt.noCopy {
+		shell.Cwd = work
+	}
+	if inProcess {
+		// The program is one of this container, and nothing installs it, so
+		// a program that is not there is said before the setup and the copy.
+		if err := findProgram(ctx, c, sb.ID, sp); err != nil {
+			return err
+		}
+	}
+
 	if sp.setup != "" && cached == "" {
 		if err := doSetup(ctx, c, sb.ID, sp.setup); err != nil {
 			return err
@@ -659,15 +754,15 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", project.skipped)
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB%s\n",
-			from, workDir, sb.ID, len(project.files), (project.bytes+1023)/1024, left)
+			from, work, sb.ID, len(project.files), (project.bytes+1023)/1024, left)
 		// The directory itself, before the files. The copy is one request
 		// for each file and the helper makes the directories of a path that
 		// arrives, so a project with no file would leave the sandbox with no
-		// /work at all and the session asks to start there.
-		if err := c.Mkdir(ctx, sb.ID, workDir); err != nil {
-			return fmt.Errorf("making %s in the sandbox: %s", workDir, fromSandbox(err))
+		// directory of the work at all and the session asks to start there.
+		if err := c.Mkdir(ctx, sb.ID, work); err != nil {
+			return fmt.Errorf("making %s in the sandbox: %s", work, fromSandbox(err))
 		}
-		if err := copyIn(ctx, c, sb.ID, workDir, project); err != nil {
+		if err := copyIn(ctx, c, sb.ID, work, project); err != nil {
 			return err
 		}
 	}
@@ -685,9 +780,15 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// run that fails before the program started leaves nothing, so
 			// the sandbox goes, with --rm and without it.
 			if isUnsupported(ran) {
-				// And this address holds no session at all, so no run here
-				// can ever use the snapshot of this setup either.
+				// And no run here can ever start its program, so no run
+				// here can ever use the snapshot of this setup either.
 				keepSnapshot = false
+				if inProcess {
+					// A daemon of the mode from an earlier build: its
+					// launcher starts a program only in the folder, and only
+					// one that a path names.
+					return fmt.Errorf("%w\nboxfork: nothing of this run is left here. A daemon of the process isolation mode of an earlier build starts no program in the copy of a project; upgrade the daemon", ran)
+				}
 				return fmt.Errorf("%w\nboxfork: nothing of this run is left here, because a run is a session and this address holds none", ran)
 			}
 			// The snapshot of a setup that finished is a whole cache, and
@@ -718,15 +819,16 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	// the command never destroys work, and a git repository, a HEAD or a
 	// symlink that the copy left behind is work that only the sandbox holds.
 	//
-	// inWork says that /work of the sandbox holds the work, which is what
-	// the command that gets it reads. The project went there, or a copy out
-	// read it: with --no-copy and no copy out, boxfork made no /work, and
-	// the end then offers a terminal in the place of that command.
+	// inWork says that the directory of the work holds the work, which is
+	// what the command that gets it reads. The project went there, or a copy
+	// out read it: with --no-copy and no copy out, boxfork made no such
+	// directory, and the end then offers a terminal in the place of that
+	// command.
 	stayed, withGit, inWork := false, false, !opt.noCopy
 	if opt.out != "" {
 		lim := copyBounds()
 		lim.git = opt.withGit
-		sum, err := copyOut(ctx, c, sb.ID, workDir, opt.out, lim)
+		sum, err := copyOut(ctx, c, sb.ID, work, opt.out, lim)
 		if err != nil {
 			// The work did not come out, or not all of it, so it is in the
 			// sandbox: --rm must not take it away now.
@@ -736,8 +838,9 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
-		// The copy read /work, so /work is there whatever --no-copy says.
-		stayed, withGit, inWork = sum.gitStayed() || sum.skipped > 0, sum.gitStayed(), true
+		// The copy read the directory of the work, so it is there whatever
+		// --no-copy says.
+		stayed, withGit, inWork = sum.leftBehind(), sum.gitStayed(), true
 	}
 	if opt.rm && !stayed {
 		// The kill is here, and not in the cleanup above, because a kill
@@ -802,7 +905,7 @@ func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied, 
 		fmt.Fprintf(os.Stderr, "boxfork:   what came out of it is in %s\n", alsoAt)
 		return
 	}
-	fmt.Fprintf(os.Stderr, "boxfork:   the work that was in %s is gone with the sandbox; --out copies the work out while the sandbox is there\n", workDir)
+	fmt.Fprintf(os.Stderr, "boxfork:   the work that was in %s is gone with the sandbox; --out copies the work out while the sandbox is there\n", workIn(sb))
 }
 
 // sayWhere writes the lines of a sandbox that is there.
@@ -828,11 +931,11 @@ func sayWhere(sb sandbox.Sandbox, copied, withGit bool, why, when string) {
 		if withGit {
 			cp += " --with-git"
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workDir, when)
+		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workIn(sb), when)
 		fmt.Fprintf(os.Stderr, "boxfork:   get the work:  boxfork cp%s %s %s\n",
-			cp, shellArg(sb.ID+":"+workDir), shellArg("work-"+sb.ID))
+			cp, shellArg(sb.ID+":"+workIn(sb)), shellArg("work-"+sb.ID))
 	} else {
-		// Without a copy there is no /work to take, and the command that
+		// Without a copy there is no work to take, and the command that
 		// reads it would fail as it is printed.
 		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, and %s\n", why, sb.ID, when)
 		fmt.Fprintf(os.Stderr, "boxfork:   look inside:   boxfork shell%s %s\n", at, shellArg(sb.ID))

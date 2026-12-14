@@ -201,6 +201,12 @@ type FSSpec struct {
 	Path string `json:"path"`
 	To   string `json:"to,omitempty"`   // rename target
 	Mode uint32 `json:"mode,omitempty"` // write: permission bits; 0 keeps or defaults
+	// Within, for a read and a list, is a directory above Path that the
+	// answer must come from. The helper follows no link at Within or below
+	// it, so a name that a program swapped for a link brings nothing from
+	// outside it: the answer is then an error. A helper of an earlier build
+	// does not know the field, and follows each link as it did.
+	Within string `json:"within,omitempty"`
 }
 
 // FSHeader is the first line the helper prints for an fs operation. For a

@@ -33,12 +33,21 @@
 # Reads the journal of the service boxfork, so it needs root. Check 5b needs
 # a daemon with no --max-timeout: a run with no timeout of its own asks for
 # four hours. Check 16 writes 1 GiB to the temporary directory.
+#
+# ISOLATION=process is the part for a daemon of the process isolation mode,
+# where a sandbox is a folder and a Linux user of its own and runs the
+# programs of the container the daemon runs in. That part starts a daemon of
+# its own on PORT (7181 by default) and needs no URL, no KEY and no docker:
+#
+#   ISOLATION=process BOXFORK=/tmp/boxfork sh run.sh
+#
+# Run it as root in a container with the default rights of Docker and an
+# init, as process.sh is run: that is the rented container the mode is for.
+# It puts the stand-in for the agent in /opt/boxfork-run-proof, which is the
+# program of the container, and it removes that folder at its end.
 # Exits 1 if a check failed.
 set -u
-URL="${URL:-http://127.0.0.1:7070}"
-KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
-IMAGE="${IMAGE:-ubuntu:24.04}"
 BOXFORK="${BOXFORK:-boxfork}"
 T="$(mktemp -d)"
 FAILS=0
@@ -51,10 +60,7 @@ lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 
-export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
-boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
-cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
 # cache_ids <mark> gives the snapshots that boxfork run keeps for one
 # setup, which it marks with the metadata boxfork.run.setup.
 cache_ids() {
@@ -77,6 +83,250 @@ a_sandbox() { [ -n "$(one_id)" ]; }
 # no_sandbox is for until_true as well: the sweep of the daemon takes a
 # sandbox past its timeout away, and it runs each second.
 no_sandbox() { [ "$(ids | wc -l | tr -d ' ')" = "0" ]; }
+
+if [ "$ISOLATION" = process ]; then
+	# The part for a daemon of the process isolation mode. A sandbox there
+	# has no image and installs nothing as root: the agent is a program of
+	# the container, the project goes to work in the folder of the sandbox,
+	# and the snapshot of a setup is a copy of that folder.
+	PORT="${PORT:-7181}"
+	DATA="$T/data"
+	# The programs of the container that a sandbox may run. The daemon gets
+	# this PATH, and a sandbox gets the PATH of the daemon, so the proof
+	# decides what a sandbox finds: no agent at the start, and then the
+	# stand-in. OPEN is a folder outside every sandbox that each user may
+	# write, so only the rules of the mode keep a sandbox out of it.
+	HERE=/opt/boxfork-run-proof
+	BIN="$HERE/bin"
+	OPEN="$HERE/open"
+	daemon=""
+	gone() {
+		[ -z "$daemon" ] || kill "$daemon" 2>/dev/null
+		rm -rf "$HERE"
+	}
+	trap gone EXIT HUP INT TERM
+	export BOXFORK_URL="http://127.0.0.1:$PORT"
+	# The end of a run prints commands that start with "boxfork", and the
+	# proof runs them as they are printed.
+	boxfork() { "$BOXFORK" "$@"; }
+	boxes() { bx ls | tail -n +2 | wc -l | tr -d ' '; }
+	folders() { ls -A "$DATA/process/sandboxes" 2>/dev/null | wc -l | tr -d ' '; }
+	no_folder() { [ "$(folders)" = 0 ]; }
+	users() { grep -c '^boxfork[0-9]' /etc/passwd || true; }
+	no_user() { [ "$(users)" = 0 ]; }
+	workdir() { bx ls --json | sed -n 's/^  *"workdir": "\([^"]*\)".*/\1/p' | head -n 1; }
+	said() { grep -c "the sandbox shares the kernel of this container" "$1" | tr -d ' '; }
+	both() { [ -n "$1" ] && [ -n "$2" ]; }
+	# not_root <uid>: true for the number of a user that is not root
+	not_root() { case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac; }
+
+	mkdir -p "$BIN" "$OPEN"
+	chmod 755 "$HERE" "$BIN"
+	chmod 777 "$OPEN"
+	env PATH="$BIN:/usr/bin:/bin" "$BOXFORK" serve --isolation process --listen "127.0.0.1:$PORT" \
+		--data-dir "$DATA" --block-metadata off >>"$T/daemon.log" 2>&1 &
+	daemon=$!
+	k=0
+	while [ "$k" -lt 600 ] && ! { [ -f "$DATA/api-key" ] && BOXFORK_API_KEY="$(cat "$DATA/api-key")" bx info >/dev/null 2>&1; }; do
+		sleep 0.1
+		k=$((k + 1))
+	done
+	BOXFORK_API_KEY="$(cat "$DATA/api-key" 2>/dev/null)"
+	export BOXFORK_API_KEY
+
+	# The stand-in for an agent: it says where it runs, as which user and
+	# with what, writes a file as an agent writes one, reads its input, and
+	# ends with the status it is given. With "links" as its second argument
+	# it also leaves links in the work that point out of the sandbox.
+	cat >"$T/stand-in" <<'AGENT'
+#!/bin/sh
+echo "AGENT_PWD=$PWD"
+echo "AGENT_HOME=$HOME"
+echo "AGENT_UID=$(id -u)"
+echo "AGENT_KEY=${MARKED_KEY:-none}"
+echo "AGENT_SEES=$(ls -A . 2>/dev/null | sort | tr '\n' ',')"
+echo "AGENT_SETUP=$(cat "$HOME/made-by-setup" 2>/dev/null || echo none)"
+echo "agent was here" >>./made-by-agent.txt
+if [ "${2:-}" = links ]; then
+	ln -s /etc etc-link
+	ln -s ../.. up-link
+	ln -s /etc/passwd passwd-link
+fi
+if [ "${2:-}" = race ]; then
+	# A program that goes on after the agent ends: it swaps a file of the
+	# work for a link to /etc/passwd and back, while the copy out reads.
+	echo "of the work" >swapped
+	setsid sh -c 'i=0; while [ $i -lt 400 ]; do mv swapped swapped.d; ln -s /etc/passwd swapped; sleep 0.01; rm -f swapped; mv swapped.d swapped; sleep 0.01; i=$((i+1)); done' </dev/null >/dev/null 2>&1 &
+fi
+cat >/dev/null
+exit "${1:-0}"
+AGENT
+	SECRET="marked-secret-4b1d0e7a"
+	# The project. A link to a file outside it and a link to a folder that
+	# every user may write go nowhere: the copy follows no link.
+	mkdir -p "$T/project/pkg"
+	echo "print('hello')" >"$T/project/main.py"
+	echo "X = 1" >"$T/project/pkg/lib.py"
+	printf '#!/bin/sh\necho from-the-project\n' >"$T/project/run.sh"
+	chmod 755 "$T/project/run.sh"
+	echo "a file the person did not mean to send" >"$T/outside-the-project"
+	ln -s "$T/outside-the-project" "$T/project/escape"
+	ln -s "$OPEN" "$T/project/escape-dir"
+
+	echo "== process 1. the daemon of the mode"
+	has "the daemon reports the process isolation" "$(bx info 2>&1)" "process"
+	same "no sandbox is there at the start" "$(boxes)" "0"
+
+	echo "== process 2. an agent that the container does not have"
+	bx run --dir "$T/project" claude </dev/null >"$T/out2" 2>"$T/err2"
+	same "the run ends with status 1" "$?" "1"
+	has "the message names the program" "$(cat "$T/err2")" '"claude" is not on the PATH of the sandbox'
+	has "and what to install in the container, as root" "$(cat "$T/err2")" "npm install -g @anthropic-ai/claude-code"
+	same "the run said one time that the sandbox shares the kernel" "$(said "$T/err2")" "1"
+	same "no sandbox is left" "$(boxes)" "0"
+	check "and no folder of a sandbox" until_true 100 no_folder
+
+	echo "== process 3. the agent of the container, with the project in the folder"
+	cp "$T/stand-in" "$BIN/claude"
+	chmod 755 "$BIN/claude"
+	printf 'typed into the program\n' | MARKED_KEY="$SECRET" bx run --dir "$T/project" --env MARKED_KEY claude 3 >"$T/out3" 2>"$T/err3"
+	same "the status of the program is the status of the command" "$?" "3"
+	out="$(cat "$T/out3")"
+	id="$(one_id)"
+	wd="$(workdir)"
+	check "the run kept its sandbox ($id), with a folder ($wd)" both "$id" "$wd"
+	same "the program starts in work in the folder of the sandbox" "$(sed -n 's/^AGENT_PWD=//p' "$T/out3")" "$wd/work"
+	same "its home is the folder" "$(sed -n 's/^AGENT_HOME=//p' "$T/out3")" "$wd"
+	uid="$(sed -n 's/^AGENT_UID=//p' "$T/out3")"
+	check "it runs as the user of the sandbox ($uid), not as root" not_root "$uid"
+	same "the project is there and no link of it" "$(sed -n 's/^AGENT_SEES=//p' "$T/out3")" "main.py,pkg,run.sh,"
+	has "the person is told that the links are left" "$(cat "$T/err3")" "2 entries are not copied"
+	same "the file that a link of the project names is nowhere in the folder" \
+		"$(bx exec "$id" 'grep -rl "did not mean to send" . 2>/dev/null | wc -l' | tr -d ' ')" "0"
+	same "nothing went into the open folder that a link of the project names" "$(ls -A "$OPEN" | wc -l | tr -d ' ')" "0"
+	has "the value of --env reached the program" "$out" "AGENT_KEY=$SECRET"
+	same "and it is in no file of the daemon" "$(grep -rl "$SECRET" "$DATA" 2>/dev/null | wc -l | tr -d ' ')" "0"
+	same "the run said one time that the sandbox shares the kernel" "$(said "$T/err3")" "1"
+	getline="$(sed -n 's/^boxfork:   get the work:  //p' "$T/err3")"
+	killline="$(sed -n 's/^boxfork:   remove it:     //p' "$T/err3")"
+	same "the end prints the command that gets the work from the folder" "$getline" "boxfork cp $id:$wd/work work-$id"
+	(cd "$T" && eval "$getline" >"$T/get.log" 2>&1)
+	same "that command runs as printed" "$?" "0"
+	check "the work came out with the file that the program wrote" [ -f "$T/work-$id/made-by-agent.txt" ]
+	check "and with the files of the project" [ -f "$T/work-$id/pkg/lib.py" ]
+	eval "$killline" >/dev/null 2>&1
+	same "the command that removes the sandbox runs as printed" "$?" "0"
+	same "no sandbox is left after it" "$(boxes)" "0"
+
+	echo "== process 4. a setup line runs as the user of the sandbox, and its snapshot is a copy of the folder"
+	SETUP='id -u >made-by-setup && echo the-setup-ran'
+	MARK="$(printf '%s\n%s' process:local "$SETUP" | sha256sum | cut -c1-24)"
+	bx run --image process:local --setup "$SETUP" --dir "$T/project" --rm -- claude 0 </dev/null >"$T/out4" 2>"$T/err4"
+	same "the first run of the setup ends well" "$?" "0"
+	has "the setup ran" "$(cat "$T/err4")" "the-setup-ran"
+	same "the run kept one cache of this setup" "$(caches "$MARK")" "1"
+	setupuid="$(sed -n 's/^AGENT_SETUP=//p' "$T/out4")"
+	check "the setup ran as the user of the sandbox ($setupuid), not as root" not_root "$setupuid"
+	cache="$(cache_ids "$MARK" | head -n 1)"
+	saved="$DATA/process/images/boxfork-snapshot_3a${cache#snap_}"
+	check "the cache is a folder of the daemon" test -d "$saved"
+	check "it holds what the setup wrote" test -f "$saved/made-by-setup"
+	same "and nothing of the project, because it was taken first" "$(find "$saved" -name main.py | wc -l | tr -d ' ')" "0"
+	bx run --image process:local --setup "$SETUP" --dir "$T/project" -- claude 0 </dev/null >"$T/out5" 2>"$T/err5"
+	same "the second run ends well" "$?" "0"
+	lacks "the second run did no setup" "$(cat "$T/err5")" "the-setup-ran"
+	same "its program has the file of the setup, from the cache" "$(sed -n 's/^AGENT_SETUP=//p' "$T/out5")" "$setupuid"
+	has "its sandbox was made from the cache" "$(bx ls --json)" "\"snapshot\": \"$cache\""
+	same "the second run kept no second cache" "$(caches "$MARK")" "1"
+	bx kill "$(one_id)" >/dev/null
+
+	echo "== process 5. --out brings the work back, and the links of the agent stay in the sandbox"
+	bx run --dir "$T/project" --out "$T/out" --rm claude 0 links </dev/null >/dev/null 2>"$T/err6"
+	same "the run ends well" "$?" "0"
+	check "the file that the program wrote came back" [ -f "$T/out/made-by-agent.txt" ]
+	check "and the files of the project" [ -f "$T/out/pkg/lib.py" ]
+	same "no link came back" "$(find "$T/out" -type l | wc -l | tr -d ' ')" "0"
+	same "nothing of /etc came back" "$(find "$T/out" -name passwd -o -name 'passwd-link' -o -name hostname | wc -l | tr -d ' ')" "0"
+	has "the sandbox is kept, because the links are work that only it holds" "$(cat "$T/err6")" "so the sandbox is kept and --rm did not remove it"
+	bx kill "$(one_id)" >/dev/null
+	bx run --dir "$T/project" --out "$T/out-rm" --rm claude 0 </dev/null >/dev/null 2>"$T/err7"
+	same "a run whose work all came back ends well" "$?" "0"
+	has "--rm then removes the sandbox" "$(cat "$T/err7")" "is removed"
+	same "no sandbox is left" "$(boxes)" "0"
+
+	echo "== process 5b. a file that the agent swaps for a link while --out reads it"
+	leaked=0
+	round=0
+	while [ "$round" -lt 6 ]; do
+		bx run --dir "$T/project" --out "$T/race$round" --rm claude 0 race </dev/null >/dev/null 2>"$T/race$round.err"
+		if grep -rqs "^root:" "$T/race$round"; then leaked=$((leaked + 1)); fi
+		for id in $(ids); do bx kill "$id" >/dev/null 2>&1; done
+		round=$((round + 1))
+	done
+	same "no round brought the content of /etc/passwd into --out" "$leaked" "0"
+	# How often a read meets the link depends on the moment; the test of the
+	# helper, TestAReadWithinTheWorkBringsNothingThroughALinkSwappedIn, holds
+	# that it does in its rounds.
+
+	echo "== process 6. a link in the folder of the sandbox takes the copy of the project nowhere"
+	# A setup that makes work a link to a folder outside the sandbox, which
+	# every user may write: the copy writes as the user of the sandbox and
+	# under its rules, so the folder stays empty.
+	LINKED="ln -s $OPEN work && echo linked"
+	bx run --image process:local --setup "$LINKED" --dir "$T/project" -- claude 0 </dev/null >/dev/null 2>"$T/err8"
+	st=$?
+	check "the run fails ($st)" [ "$st" != 0 ]
+	has "at the copy of the project" "$(cat "$T/err8")" "copying"
+	same "nothing was written in the open folder" "$(ls -A "$OPEN" | wc -l | tr -d ' ')" "0"
+	same "a run that fails before the program starts leaves no sandbox" "$(boxes)" "0"
+
+	echo "== process 7. what the mode refuses, and why"
+	bx run --image python:3.12 --no-copy -- claude </dev/null >/dev/null 2>"$T/err9"
+	same "an image of its own is refused" "$?" "1"
+	has "and the message names the one image of the mode" "$(cat "$T/err9")" "process:local"
+	bx run --cpus 1 --no-copy claude </dev/null >/dev/null 2>"$T/err10"
+	same "a number of CPUs is refused" "$?" "1"
+	has "and the message says why" "$(cat "$T/err10")" "nothing holds a sandbox to a number of CPUs"
+	same "neither left a sandbox" "$(boxes)" "0"
+
+	echo "== process 8. a signal during the session keeps the sandbox"
+	mkfifo "$T/in"
+	"$BOXFORK" run --dir "$T/project" claude 0 <"$T/in" >"$T/out11" 2>"$T/err11" &
+	pid=$!
+	exec 9>"$T/in"
+	check "the program started" until_true 300 grep -q AGENT_PWD "$T/out11"
+	kill -INT "$pid"
+	wait "$pid"
+	exec 9>&-
+	has "the run says that the sandbox is kept" "$(cat "$T/err11")" "the program did not end by itself, so the sandbox is kept"
+	id="$(one_id)"
+	same "and it is there, with the work in its folder" "$(bx exec "$id" -- cat work/made-by-agent.txt 2>&1)" "agent was here"
+	bx kill "$id" >/dev/null
+
+	echo "== process end"
+	for c in $(cache_ids "$MARK") $(cache_ids "$(printf '%s\n%s' process:local "$LINKED" | sha256sum | cut -c1-24)"); do
+		bx rmsnapshot "$c" >/dev/null
+	done
+	same "no snapshot is left" "$(bx snapshots | tail -n +2 | wc -l | tr -d ' ')" "0"
+	same "no sandbox is left" "$(boxes)" "0"
+	check "no folder of a sandbox is left" until_true 600 no_folder
+	check "no user of a sandbox is left" until_true 600 no_user
+	if [ "$FAILS" != 0 ]; then
+		echo "== the last lines of the daemon's own log"
+		tail -n 20 "$T/daemon.log"
+	fi
+	rm -rf "$T"
+	echo "== done, $FAILS failed"
+	[ "$FAILS" = 0 ] || exit 1
+	exit 0
+fi
+
+URL="${URL:-http://127.0.0.1:7070}"
+KEY="${KEY:?give the API key as KEY}"
+IMAGE="${IMAGE:-ubuntu:24.04}"
+export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
+boxes() { docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
+cid() { docker ps -aq --no-trunc --filter "label=boxfork.id=$1"; }
 
 # The stand-in for an agent. It says where it runs and what it sees, writes
 # a file as an agent writes one, reads its input as a program that a person
