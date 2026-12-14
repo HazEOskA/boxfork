@@ -371,7 +371,7 @@ func TestAUserIsNotGivenAgainWhileAProcessOfItMayStillRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		killUser(holding.UID, answerWait, tick)
+		e.killAll(holding.UID, answerWait)
 		os.RemoveAll(holding.Dir)
 		delUser(holding.User)
 	})
@@ -919,6 +919,293 @@ trap '' CHLD
 sh "$0" step &
 while [ ! -e stop ]; do sleep 0.1; done
 `
+
+// collectOften collects the processes given to this process, the
+// subreaper, every millisecond until the test ends, so that the ended
+// steps of a chain do not hold the limit of their sandbox.
+func collectOften(t *testing.T) {
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				reapStrays()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(stop) })
+}
+
+// chainRun is a run of fork chains (chainMain) in a sandbox, and the read
+// end of a pipe whose write end each process of the chains holds: a step
+// gets it from the step before it. The read end says that the file ended
+// only once every one of those processes has ended. A list of the
+// processes cannot say that: a chain's step lives for a moment, and the
+// list may not see the step that runs.
+type chainRun struct {
+	b       *Box
+	witness int
+	alive   string
+}
+
+// ended says whether every process of the chains has ended.
+func (c chainRun) ended() bool {
+	n, err := syscall.Read(c.witness, make([]byte, 1))
+	return n == 0 && err == nil
+}
+
+// grown is the size of alive.log, to which each step adds a line.
+func (c chainRun) grown() int64 {
+	st, err := os.Stat(c.alive)
+	if err != nil {
+		return -1
+	}
+	return st.Size()
+}
+
+// startChains starts n fork chains in a new sandbox of their own, which
+// has a low limit of processes, and waits until they run. mode is "plain"
+// or "stubborn".
+func startChains(t *testing.T, e *Engine, link func(*Box) string, name, mode string, n int) chainRun {
+	t.Helper()
+	id := createSandbox(t, e, name, func(s *engine.CreateSpec) { s.PidsLimit = int64(16 * (n + 1)) })
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	link(b)
+	fifo := filepath.Join(b.Dir, "witness")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(fifo, b.UID, b.GID); err != nil {
+		t.Fatal(err)
+	}
+	witness, err := syscall.Open(fifo, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(witness) })
+	runIn(t, e, id, fmt.Sprintf("i=0; while [ $i -lt %d ]; do GOMAXPROCS=1 %s=%s ./chain </dev/null >witness 2>&1 & i=$((i+1)); done", n, chainEnv, mode))
+	c := chainRun{b: b, witness: witness, alive: filepath.Join(b.Dir, "alive.log")}
+	for deadline := time.Now().Add(answerWait); c.grown() <= 2000; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			var seen []string
+			ps, _ := procsOf(b.UID)
+			for _, p := range ps {
+				name, state := procNameState(p.pid)
+				seen = append(seen, fmt.Sprintf("%d %s %s", p.pid, name, state))
+			}
+			t.Fatalf("%s did not take its first steps: alive.log has %d bytes; the processes of user %d: %v", name, c.grown(), b.UID, seen)
+		}
+	}
+	return c
+}
+
+// endLeftovers ends what a failed round left running, in one step, so that
+// it does not fill the machine for the rounds after it.
+func endLeftovers(t *testing.T, e *Engine, c chainRun) {
+	t.Helper()
+	for range 100 {
+		e.signalAs(c.b.UID, "KILL")
+		if c.ended() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the processes of user %d would not end", c.b.UID)
+}
+
+// When the daemon says that a sandbox is removed, no process of its user
+// runs, whatever its program does. A program that starts a new process at
+// each step and lets the old one end was a step ahead of a list of the
+// processes and a kill to each one: it ran on in the folder of the removed
+// sandbox, or the removal said it was done while it ran.
+func TestARemovalEndsEveryProcessOfTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	link := chainProgram(t)
+	collectOften(t)
+	for vi, v := range []struct {
+		name   string
+		mode   string
+		chains int
+	}{
+		{"a program that forks and ends at each step", "plain", 1},
+		{"the same that ignores each signal it can", "stubborn", 1},
+		{"eight of them at once", "plain", 8},
+	} {
+		left := 0
+		for round := 0; round < 50; round++ {
+			c := startChains(t, e, link, fmt.Sprintf("boxfork-sbx_rm%d-%d", vi, round), v.mode, v.chains)
+			if err := e.Remove(context.Background(), c.b.ID); err != nil || !c.ended() {
+				left++
+				t.Errorf("%s, round %d: the removal answered %v, and a process of user %d ran after it: %v", v.name, round, err, c.b.UID, !c.ended())
+				endLeftovers(t, e, c)
+			}
+		}
+		t.Logf("%s: 50 removals, %d with a process of the user left or a removal that failed", v.name, left)
+	}
+}
+
+// A kill, which is also what a reset does first, ends every process of the
+// sandbox in the same way, and the sandbox stays.
+func TestAKillEndsEveryProcessOfTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	link := chainProgram(t)
+	collectOften(t)
+	left := 0
+	for round := 0; round < 50; round++ {
+		c := startChains(t, e, link, fmt.Sprintf("boxfork-sbx_kill%d", round), "plain", 1)
+		if err := e.Kill(context.Background(), c.b.ID); err != nil || !c.ended() {
+			left++
+			t.Errorf("round %d: the kill answered %v, and a process of user %d ran after it: %v", round, err, c.b.UID, !c.ended())
+			endLeftovers(t, e, c)
+		}
+		if _, err := os.Stat(c.b.Dir); err != nil {
+			t.Fatalf("round %d: the folder of a killed sandbox is not there: %v", round, err)
+		}
+		if err := e.Remove(context.Background(), c.b.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("50 kills, %d with a process of the user left or a kill that failed", left)
+}
+
+// A pause stops every process of the sandbox, a fork chain too: nothing of
+// it runs until it is resumed.
+func TestAPauseStopsEveryProcessOfTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	link := chainProgram(t)
+	collectOften(t)
+	moving := 0
+	for round := 0; round < 20; round++ {
+		c := startChains(t, e, link, fmt.Sprintf("boxfork-sbx_pause%d", round), "plain", 1)
+		if err := e.Pause(context.Background(), c.b.ID); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		before := c.grown()
+		time.Sleep(200 * time.Millisecond)
+		if after := c.grown(); after != before {
+			moving++
+			t.Errorf("round %d: after the pause the program wrote %d bytes more", round, after-before)
+		}
+		if err := e.Remove(context.Background(), c.b.ID); err != nil {
+			t.Fatal(err)
+		}
+		if !c.ended() {
+			endLeftovers(t, e, c)
+		}
+	}
+	t.Logf("20 pauses, %d with a process that still ran", moving)
+}
+
+// A daemon that starts and finds a sandbox whose first process is gone
+// ends what that sandbox left running: a sandbox that does not run has no
+// process, as a container that does not run has none. Before, the rest of
+// a fork chain ran on until the sandbox was removed, and a removal could
+// not end it.
+func TestADaemonStartEndsWhatASandboxThatDoesNotRunLeft(t *testing.T) {
+	needsThisKernel(t)
+	dir := t.TempDir()
+	first := engineAt(t, dir)
+	link := chainProgram(t)
+	collectOften(t)
+	c := startChains(t, first, link, "boxfork-sbx_leftover", "plain", 1)
+	first.Close()
+	// Its first process ends, and the chain runs on without it.
+	if err := syscall.Kill(c.b.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first process of the sandbox to end", func() bool { return !c.b.alive() })
+	if c.ended() {
+		t.Fatal("the chain ended with the first process of its sandbox, so the test shows nothing")
+	}
+	second := engineAt(t, dir)
+	if !c.ended() {
+		t.Errorf("a process of user %d still runs after the daemon started again", c.b.UID)
+		endLeftovers(t, second, c)
+	}
+	if running, err := second.Inspect(context.Background(), c.b.ID); err != nil || running.Running {
+		t.Fatalf("the daemon says the sandbox runs (%v), or does not know it: %v", running.Running, err)
+	}
+}
+
+// The System V IPC objects of a sandbox go with it. They are not a
+// process's, so they stayed after its removal, and the next sandbox of
+// the same user owned them and could read what was in them.
+func TestARemovalLeavesNoIPCObjectOfTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	link := chainProgram(t)
+	id := createSandbox(t, e, "boxfork-sbx_ipc")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	link(b)
+	said := execLine(t, e, id, "/bin/sh", "-c", chainEnv+"=ipc ./chain")
+	t.Logf("the sandbox made: %s", strings.ReplaceAll(strings.TrimSpace(said), "\n", "; "))
+	made, err := guest.IPCOf(b.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(made) < 3 {
+		t.Fatalf("the sandbox made %d System V IPC objects, not 3, so the test shows nothing: %q", len(made), said)
+	}
+	if err := e.Remove(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := guest.IPCOf(b.UID); err != nil || len(left) > 0 {
+		t.Fatalf("after the removal, user %d still has these System V IPC objects: %v (%v)", b.UID, left, err)
+	}
+}
+
+// A user whose last sandbox left an object that cannot be removed yet is
+// not given to the next sandbox: a shared memory segment that a process of
+// another user holds stays until that process lets it go.
+func TestAUserIsNotGivenOutWhileAnObjectOfItsLastSandboxStays(t *testing.T) {
+	e := newEngine(t)
+	link := chainProgram(t)
+	id := createSandbox(t, e, "boxfork-sbx_ipc1")
+	startSandbox(t, e, id)
+	first := boxOf(t, e, id)
+	link(first)
+	// Made so that another user may attach it.
+	execLine(t, e, id, "/bin/sh", "-c", chainEnv+"=ipc-shared ./chain")
+	var shm int
+	objs, err := guest.IPCOf(first.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objs {
+		if o.Kind == "shm" {
+			shm = o.ID
+		}
+	}
+	if shm == 0 {
+		t.Fatalf("the sandbox made no shared memory segment: %v", objs)
+	}
+	// Another user holds it: this test, as root.
+	at, _, errno := syscall.Syscall(syscall.SYS_SHMAT, uintptr(shm), 0, 0)
+	if errno != 0 {
+		t.Fatal(errno)
+	}
+	held := true
+	t.Cleanup(func() {
+		if held {
+			syscall.Syscall(syscall.SYS_SHMDT, at, 0, 0)
+		}
+	})
+	if err := e.Remove(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	next := boxOf(t, e, createSandbox(t, e, "boxfork-sbx_ipc2"))
+	if next.UID == first.UID {
+		t.Fatalf("user %d went to the next sandbox while its last sandbox's segment %d was still there", first.UID, shm)
+	}
+	syscall.Syscall(syscall.SYS_SHMDT, at, 0, 0)
+	held = false
+	if busy, err := userBusy(first.UID); err != nil || busy {
+		t.Fatalf("user %d is still taken (%v) after the segment was let go", first.UID, err)
+	}
+}
 
 // runIn starts a line of shell in a sandbox and leaves it running.
 func runIn(t *testing.T, e *Engine, id, line string) {

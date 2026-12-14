@@ -53,6 +53,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 43 | The name of a container holds no ID of a sandbox, and a start removes only the containers with the mark of its daemon | Accepted on 14 December 2026 |
 | 44 | No client stops the wait for a command, and the stream of a silent command gets an empty line each 15 seconds | Accepted on 14 December 2026 |
 | 46 | A daemon does not delete a volume that another daemon made, and the ownership of volumes waits | Accepted on 14 December 2026 |
+| 47 | A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails | Accepted on 14 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -2377,3 +2378,47 @@ Its parts are the old volumes after an upgrade, a lost state file, a copy of a d
 - The answer `409 foreign` gives the mark of the other daemon to a client. The mark is not a secret (decision 43).
 
 Source: `DeleteVolume`, `createVolume` and `ForeignError` in [internal/sandbox/volume.go](../internal/sandbox/volume.go). `warnSecondDaemon` in [internal/sandbox/manager.go](../internal/sandbox/manager.go). `LockFolder` and `save` in [internal/sandbox/state.go](../internal/sandbox/state.go), and `Lock` in [internal/sandbox/lock_unix.go](../internal/sandbox/lock_unix.go). The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh).
+
+## 47. A sandbox of the process isolation mode ends with one kill as its own user, and a removal that leaves a process fails
+
+**Context.** A review ran a fork chain in the setup of `boxfork run` on a daemon of the process isolation mode.
+The daemon said that the sandbox of the setup was removed, and the chain still ran a minute later, with the network of the setup.
+The daemon read the list of processes of the user in `/proc` and killed each process in it.
+A program that starts a new process at each step and lets the old one end is always one step ahead of such a list.
+A pass that saw only ended processes said that the user had none left.
+
+Releases 0.4.0 and 0.4.1 have this defect. A pause had the same defect.
+The System V IPC objects of a sandbox also stayed after its removal, and the next sandbox with the same user owned them.
+
+**Decision.**
+
+- Each place that ends the processes of a sandbox does it in one way: `killAll` in [internal/engine/process/engine_linux.go](../internal/engine/process/engine_linux.go).
+  These places are a kill, a removal, a reset, a timeout, the removal of a sandbox of a pool, and a create that fails.
+  A start of the daemon that finds a sandbox whose first process is gone is one more.
+- The kill is `kill(-1, SIGKILL)` from a process of the user of the sandbox: the helper command `guest signal KILL`, started through the launcher.
+  The daemon repeats it and reads `/proc` until no process of the user runs, for a maximum of 30 seconds.
+  A pass that finds no process counts only after a kill in one step that worked.
+- When a process still runs after that time, the removal fails with an error that says so.
+  The record stays, so the user and the folder go to no other sandbox.
+- After the kill, the helper command `guest ipcrm` removes the System V IPC objects that the user owns or made, as that user.
+  A user that still has such an object goes to no other sandbox.
+- A pause sends `SIGSTOP` in the same way, with `guest signal STOP`.
+
+**Reason.**
+
+- **One kill as the user.** The kernel gives a kill to -1 to each process of the caller's user in one pass.
+  A fork that is under way does not complete.
+  A list in `/proc` cannot do that. Decision 40 stops a sandbox for a copy in the same way.
+- **As the user, and not as root.** A kill to -1 from root reaches each process of the container, the daemon too. The launcher refuses root.
+- **A failure and not a success.** A removal that says done while a program runs on is the defect itself.
+  An error keeps the sandbox in the list, and a later removal tries again.
+- **The IPC objects as the user.** Root needs `CAP_SYS_ADMIN` to remove the object of another user. A container with the default rights of Docker does not have it.
+  The owner and the maker of an object can remove it without a right.
+- **No limit of IPC objects.** A seccomp rule that refuses System V IPC also refuses the programs that use it. The removal gives the same result as a container, whose IPC namespace goes with it.
+
+**Cost.**
+
+- Each kill, removal and pause starts one more process, the helper as the user of the sandbox. That takes a few milliseconds.
+- A process in an uninterruptible wait of the kernel for more than 30 seconds makes the removal fail. The sandbox then stays until a later removal works.
+- While a sandbox runs, its System V IPC objects are a channel to another sandbox. Their limits are for all sandboxes together.
+  [docs/security.md](security.md#what-this-mode-does-not-protect) lists this.

@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-// runSignal implements `guest signal STOP|CONT`: kill(-1) with that signal.
+// runSignal implements `guest signal STOP|CONT|KILL`: kill(-1) with that signal.
 //
 // The process isolation mode runs this as the user of a sandbox, through
 // the launcher, to stop or to continue every process of that sandbox in
@@ -26,8 +26,10 @@ func runSignal(args []string, errOut io.Writer) int {
 		sig = syscall.SIGSTOP
 	case len(args) == 1 && args[0] == "CONT":
 		sig = syscall.SIGCONT
+	case len(args) == 1 && args[0] == "KILL":
+		sig = syscall.SIGKILL
 	default:
-		fmt.Fprintln(errOut, "usage: guest signal STOP|CONT")
+		fmt.Fprintln(errOut, "usage: guest signal STOP|CONT|KILL")
 		return 2
 	}
 	if err := mayStopAll(os.Geteuid()); err != nil {

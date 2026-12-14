@@ -365,7 +365,7 @@ The engine starts a process in a sandbox in no other way.
 
 | Layer | What it does |
 |---|---|
-| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. The environment of a process is in `/proc/<pid>/environ`, and only the user of the process reads that file. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. No sandbox gets the user or the group of an account of the machine. See [The users of sandboxes](#the-users-of-sandboxes). |
+| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. The environment of a process is in `/proc/<pid>/environ`, and only the user of the process reads that file. No two sandboxes have the same user. A user goes to a later sandbox only after each process and each System V IPC object of the earlier one is gone. No sandbox gets the user or the group of an account of the machine. See [The users of sandboxes](#the-users-of-sandboxes). |
 | Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. Where the kernel governs ports, a sandbox listens only on the TCP ports of its own range, and a sandbox without a network connects to no TCP port. |
 | A seccomp filter | The filter refuses the system calls that a sandbox does not need. It also reads the arguments of `socket`, `socketpair` and `clone`, so a sandbox makes only the sockets that Landlock governs and no namespace. [The seccomp filter](#the-seccomp-filter) gives each rule. |
 | No new privileges | A program with the set-user-id bit gives no more rights. |
@@ -650,6 +650,61 @@ A sandbox that wants a file that the others can change makes that file writable 
 There each sandbox runs as the user of its image, which is the root user in most images.
 Two such sandboxes write over the files of each other in a shared volume.
 
+### When a sandbox of this mode ends
+
+A kill, a removal, a reset and a timeout end each process of the sandbox in the same way.
+A create that fails ends them in the same way.
+So do the removal of a sandbox of a pool and a start of the daemon that finds a sandbox whose first process is gone.
+
+1. The daemon starts the helper command `guest signal KILL` as the user of the sandbox, through the launcher.
+   That process calls `kill(-1, SIGKILL)`. The kernel gives the signal to each process of the user in one pass.
+   A fork that is under way at that moment does not complete. The launcher refuses root, so the kill never gets to a process of the daemon.
+2. The daemon reads `/proc` until no process of the user runs, for a maximum of 30 seconds.
+   A pass that finds no process counts only after a kill in one step that worked.
+3. The daemon starts the helper command `guest ipcrm` as the same user. It removes the System V IPC objects of the user.
+   Root cannot remove the object of another user without `CAP_SYS_ADMIN`.
+   A container with the default rights of Docker does not have that right.
+
+If a process of the user still runs after 30 seconds, the removal fails with an error that says so.
+The sandbox then stays in the list, and its user and its folder go to no other sandbox.
+The next removal tries again.
+
+**Releases 0.4.0 and 0.4.1 have a defect here.** Their daemon read the list of processes in `/proc` and killed each process in it.
+A program that starts a new process at each step and lets the old one end is always one step ahead of such a list.
+Such a program ran on after the daemon said that the sandbox was removed. It kept the network of that sandbox.
+Those releases also left the System V IPC objects of a sandbox, and the next sandbox with the same user owned them.
+
+`TestARemovalEndsEveryProcessOfTheSandbox` in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) does 150 removals of sandboxes that run such programs.
+With the way of 0.4.1, 59 of the 150 removals left a process that ran on. Now no removal does.
+Section 8b of [scripts/proof/process.sh](../scripts/proof/process.sh) does the same against a daemon, with a kill, a reset, a pause and a timeout.
+
+A pause sends `SIGSTOP` in the same way, with `guest signal STOP`. In 0.4.1, a pause of such a program did not stop it.
+
+A removal removes these:
+
+- Each process of the user of the sandbox.
+- The folder of the sandbox, with its directory for temporary files.
+- The shared memory segments, the sets of semaphores and the message queues of System V that the user owns or made.
+- The line of the user in `/etc/passwd` and in `/etc/group`.
+
+A removal leaves these:
+
+- The files that the sandbox wrote in a volume. They belong to the number of its user, and a later sandbox with the same user owns them.
+  With a container, each sandbox has the same user of its image, so each sandbox that mounts the volume owns them.
+- A shared memory segment that a process of another user holds. It stays until that process lets it go.
+  Until then, the user of the removed sandbox goes to no other sandbox.
+- A file, a pipe or a socket that a process of another sandbox got from the removed sandbox, for example over an abstract Unix socket.
+  The kernel keeps it while a process holds it, also after the daemon deleted the folder.
+
+These are not there to remove:
+
+- A POSIX message queue. Landlock refuses one to a sandbox. `TestARemovalLeavesNoIPCObjectOfTheSandbox` measures that refusal.
+- A file in `/tmp` or `/dev/shm` of the machine. No sandbox writes there.
+- An abstract Unix socket. It has no file, and it goes with the last process that holds it.
+- A key of the kernel. The seccomp filter refuses `add_key`, `keyctl` and `request_key`.
+
+The stop of the daemon ends no sandbox. Its processes continue, and the next start of the daemon finds them again.
+
 ### What the daemon needs for this mode
 
 The daemon refuses the mode at its start, and says what is missing, in each of these cases:
@@ -688,6 +743,9 @@ Each item here is a gap of this mode. Read each one before you select the mode.
   [What another sandbox reads of a process](#what-another-sandbox-reads-of-a-process) gives what is not on a command line.
 - **Reads between sandboxes have two walls, and the second has a cost.** [Two walls for reads](#two-walls-for-reads) gives both.
 - **The list of users.** A sandbox reads the list of users of the machine, so it sees that the other sandboxes exist.
+- **System V IPC.** A sandbox makes shared memory segments, sets of semaphores and message queues of System V.
+  The kernel has one set of these for the whole container. An object that its owner opens to each user is a channel from one sandbox to another.
+  The limits of the kernel on these objects are for all sandboxes together, so one sandbox can use them up for the others.
 - **Abstract Unix sockets.** The mode does not scope them, so such a socket is a channel from one sandbox to another.
   Landlock ABI 6 can scope them. The daemon does not ask for that scope, because the daemon then cannot end what a terminal session left running.
 - **Shared memory of the machine.** `/dev/shm` is one directory for the whole machine, and no sandbox writes there.
@@ -1563,6 +1621,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.
 - Nobody ran a real coding agent with a real key in a sandbox.
   The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
+- In the process isolation mode, no test kept a process of a sandbox in an uninterruptible wait for 30 seconds.
+  The failure of a removal in that case comes from the code. The test of a fork chain does not reach it.
 - `boxfork run` in the process isolation mode ran with a stand-in for the agent only.
   It ran on arm64 and kernel 7.1.8, in a container with the default rights of Docker.
   Claude Code and Codex did not run in that mode. A run with `--gpu` did not run in that mode, and no run of that mode ran in a container that a cloud rents.
