@@ -161,6 +161,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- The async Python client read an end of a bridge with a reset right after it as an ordinary end. That end is a FIN, or over HTTPS an end without the goodbye of TLS.
+  It now asks for the state of the connection at the end, as the sync client does, in `recv` and in `forward`.
 - A signal sometimes made `boxfork shell` print `boxfork: context canceled`, when it came before the answer of the daemon.
   `boxfork exec` and `boxfork run` printed the same after a signal.
   Now each client command prints `boxfork <command> was asked to stop`, and what happens to its work where it knows it, with status 1.

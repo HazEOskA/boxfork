@@ -8,6 +8,7 @@ The classes listed in CONTRACT run two times: against the sync client, and
 against the async client as the bridge in clients.py drives it.
 """
 
+import contextlib
 import gc
 import http.server
 import inspect
@@ -34,7 +35,7 @@ import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound,  # noqa: E402
                       BridgeCut, CloseNotConfirmed, Mount, Pool, Sandbox, SandboxInfo, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
-from relay import Relay, certificate
+from relay import EndingRelay, Relay, certificate
 
 SERVER = None
 DIR = ""
@@ -2546,6 +2547,17 @@ def _floods_and_reads_nothing(conn):
     return None
 
 
+def _reads_nothing(conn):
+    """A program that sends nothing and reads nothing, so that a client's
+    send to it waits once the buffers on the way are full, while the
+    client's read waits for the end. It holds its connection for 30
+    seconds at most, until a reset or an end reaches it."""
+    for _ in range(300):
+        if conn.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+            return
+        time.sleep(0.1)
+
+
 def _a_part_then_a_reset(release):
     """A program that sends a part of an answer and then resets its
     connection, as a program that crashes with its input unread does.
@@ -3159,6 +3171,117 @@ class TestPorts(Base):
                     # The sender of this local client can take the reset of
                     # the forward in the same way: the state of its
                     # connection says it.
+                    if end != "a reset" and boxfork._api.reset_seen(local):
+                        end = "a reset"
+                    self.assertEqual(end, "a reset", relay.url)
+                sbx.kill()
+
+    def test_an_end_with_a_reset_under_it_is_a_cut(self):
+        """A device on the way ends the bridge, with no goodbye of TLS,
+        and resets it at once, while the client's send waits and its read
+        waits for the end.
+
+        Both arrive while the loop of the async client is busy, as on a
+        runner of CI, so it takes them in one turn. The waiting read gets
+        the end first, and the send takes the reset after it: so the async
+        client read an ordinary end of a stream that was cut. asyncio gives
+        a reset to a reader as an error, also where a send takes it, but
+        not to a read that already returned the end. The client must read
+        the state of the connection at the end, as the sync client does.
+        Each round must raise BridgeCut.
+
+        A read of the sync client that waits gets the end the moment it
+        arrives, before the reset exists, and no client can tell that from
+        an ordinary end. So the sync client reads once both arrived.
+        """
+        import ssl
+        port = InTheSandbox(self, _reads_nothing).port
+        self.over_https()
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(TLS_CERT, TLS_KEY)
+        for relay in (EndingRelay(self), EndingRelay(self, tls)):
+            for _ in range(5):
+                sbx = self.Sandbox.create()
+                stream = self.Sandbox.connect(sbx.id, url=relay.url).open_port(port)
+                if self.client == "sync":
+                    stream.raw.settimeout(30)
+                ends = []
+
+                def read(stream=stream):
+                    try:
+                        while stream.recv():
+                            pass
+                        ends.append("an ordinary end")
+                    except BridgeCut:
+                        ends.append("BridgeCut")
+                    except (OSError, BoxforkError) as e:
+                        ends.append(repr(e))
+
+                def send(stream=stream):
+                    with contextlib.suppress(OSError, BoxforkError):
+                        while True:
+                            stream.sendall(b"u" * 65536)
+                reader = threading.Thread(target=read, daemon=True)
+                sender = threading.Thread(target=send, daemon=True)
+                if self.client == "async":
+                    reader.start()
+                sender.start()
+                # The program reads nothing, so the send waits, and it sends
+                # nothing, so the read waits for the end.
+                time.sleep(0.3)
+                with clients.held():
+                    relay.end_then_reset_clients()
+                    # Time for the system to take both.
+                    time.sleep(0.05)
+                sender.join(30)
+                if self.client == "sync":
+                    reader.start()
+                reader.join(30)
+                self.assertEqual(ends, ["BridgeCut"], relay.url)
+                with contextlib.suppress(BridgeCut, CloseNotConfirmed):
+                    stream.close()
+                sbx.kill()
+
+    def test_a_forward_resets_its_client_for_an_end_with_a_reset_under_it(self):
+        """The same on the bridge of a forward: its read gets the end of
+        the stream, and the reset that came under it must reach the local
+        client as a reset.
+
+        The program floods and reads nothing, and the local client sends
+        and reads nothing, so the forward waits in a send to the local
+        client and reads nothing of the bridge while the end and the reset
+        arrive. A forward that read the bridge at that time would get the
+        end before the reset came, and an end is all it could pass on.
+        """
+        import ssl
+        port = InTheSandbox(self, _floods_and_reads_nothing).port
+        self.over_https()
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(TLS_CERT, TLS_KEY)
+        for relay in (EndingRelay(self), EndingRelay(self, tls)):
+            for _ in range(5):
+                sbx = self.Sandbox.create()
+                with self.Sandbox.connect(sbx.id, url=relay.url).forward(port) as ports:
+                    local = socket.create_connection(ports.address)
+                    self.addCleanup(local.close)
+
+                    def send_local(sock=local):
+                        with contextlib.suppress(OSError):
+                            while True:
+                                sock.sendall(b"u" * 65536)
+                    threading.Thread(target=send_local, daemon=True).start()
+                    time.sleep(0.5)
+                    relay.end_then_reset_clients()
+                    time.sleep(0.3)
+                    local.settimeout(30)
+                    end = "an ordinary end"
+                    try:
+                        while local.recv(65536):
+                            pass
+                    except ConnectionResetError:
+                        end = "a reset"
+                    # The sender of this local client can take the reset of
+                    # the forward: the state of its connection says it.
                     if end != "a reset" and boxfork._api.reset_seen(local):
                         end = "a reset"
                     self.assertEqual(end, "a reset", relay.url)

@@ -139,6 +139,78 @@ class Relay:
         self._loop.close()
 
 
+class EndingRelay:
+    """A TCP relay to the test server on plain threads, which can end each
+    client's connection and reset it in the same breath.
+
+    end_then_reset_clients writes the FIN and then the reset, with nothing
+    between them, as a device on the way that gives up on a connection can.
+    Where the relay serves TLS, the end comes with no goodbye of TLS. The
+    relay of asyncio above closes a connection only at the next turn of its
+    loop, so its reset can come long after the end.
+    """
+
+    def __init__(self, test, tls=None, target=None):
+        parts = urllib.parse.urlsplit(target or os.environ["BOXFORK_URL"])
+        self._to = (parts.hostname, parts.port)
+        self._tls = tls
+        self._ln = socket.create_server(("127.0.0.1", 0))
+        self.port = self._ln.getsockname()[1]
+        self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.port)
+        self._lock = threading.Lock()
+        self._clients = []
+        threading.Thread(target=self._accept, name="ending-relay", daemon=True).start()
+        test.addCleanup(self.close)
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._ln.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        try:
+            if self._tls is not None:
+                conn = self._tls.wrap_socket(conn, server_side=True)
+            up = socket.create_connection(self._to)
+        except OSError:
+            conn.close()
+            return
+        with self._lock:
+            self._clients.append(conn)
+        threading.Thread(target=_pipe, args=(conn, up), daemon=True).start()
+        _pipe(up, conn)
+        up.close()
+
+    def end_then_reset_clients(self):
+        """End the connection of each client, and reset it at once."""
+        with self._lock:
+            clients, self._clients = self._clients, []
+        for conn in clients:
+            # The shutdown of an SSLSocket drops its TLS with no goodbye.
+            with contextlib.suppress(OSError):
+                conn.shutdown(socket.SHUT_WR)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            conn.close()
+
+    def close(self):
+        self._ln.close()
+        self.end_then_reset_clients()
+
+
+def _pipe(src, dst):
+    with contextlib.suppress(OSError, ValueError):
+        while True:
+            data = src.recv(1 << 16)
+            if not data:
+                break
+            dst.sendall(data)
+    with contextlib.suppress(OSError, ValueError):
+        dst.shutdown(socket.SHUT_WR)
+
+
 def certificate(folder):
     """A certificate for localhost and 127.0.0.1 and its key, made with openssl: (cert, key)."""
     cert, key = os.path.join(folder, "relay-cert.pem"), os.path.join(folder, "relay-key.pem")

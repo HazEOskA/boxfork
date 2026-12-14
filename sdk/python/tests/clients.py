@@ -12,6 +12,7 @@ the same time on the one loop.
 """
 
 import asyncio
+import contextlib
 import inspect
 import threading
 import types
@@ -47,6 +48,26 @@ def _run(awaitable):
     if _loop is None:
         _loop = _Loop()
     return _loop.run(awaitable)
+
+
+@contextlib.contextmanager
+def held():
+    """Stop the bridge's loop while the block runs, as a busy machine does:
+    what reaches its connections in the block, it then takes in one turn."""
+    if _loop is None:
+        yield
+        return
+    stopped, go = threading.Event(), threading.Event()
+
+    def stop():
+        stopped.set()
+        go.wait(30)
+    _loop.loop.call_soon_threadsafe(stop)
+    stopped.wait(10)
+    try:
+        yield
+    finally:
+        go.set()
 
 
 def close():
