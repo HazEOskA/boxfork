@@ -11,6 +11,7 @@ Source:
 
 - [sdk/python/src/boxfork/sandbox.py](../../sdk/python/src/boxfork/sandbox.py) has the sandboxes, the files, the snapshots, the volumes and the pools.
 - [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py) has the tool kit for a model.
+- [sdk/python/src/boxfork/env.py](../../sdk/python/src/boxfork/env.py) has the environments with `reset()` and `step()`, for both clients.
 - [sdk/python/src/boxfork/errors.py](../../sdk/python/src/boxfork/errors.py) has the exceptions.
 - [sdk/python/src/boxfork/_http.py](../../sdk/python/src/boxfork/_http.py) has the connection to the daemon.
 - [sdk/python/src/boxfork/aio.py](../../sdk/python/src/boxfork/aio.py) has the async client, and [sdk/python/src/boxfork/_ahttp.py](../../sdk/python/src/boxfork/_ahttp.py) has its connection to the daemon.
@@ -58,10 +59,12 @@ with Sandbox.create("python:3.12") as sbx:
 | `host_info` | function | Describe the daemon. |
 | `run_steps` | function | Run a long task in steps. See [`run_steps`](#the-helper-for-a-long-task). |
 | `StepsResult` | data class | What a `run_steps` task did. |
+| `Env`, `VecEnv` | classes | One environment, and N environments at the same time, with `reset()` and `step()`. See [Environments](#environments-for-reinforcement-learning-and-evaluation). |
+| `Step` | named tuple | The result of a step of an environment. |
 | `Toolkit` | class | Give the sandbox tools to a model. |
 | `ToolResult` | data class | The result of a tool call. |
-| `BoxforkError` and eleven more | exceptions | See [Exceptions](#exceptions). |
-| `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool` | classes | The async client. See [The async client](#the-async-client). |
+| `BoxforkError` and fourteen more | exceptions | See [Exceptions](#exceptions). |
+| `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`, `AsyncEnv`, `AsyncVecEnv` | classes | The async client. See [The async client](#the-async-client). |
 
 All data classes are frozen: you cannot change their fields.
 
@@ -1110,6 +1113,255 @@ The value of the mark of your own task reaches you only with a `LeftBehind`.
 After a cleanup that gave no error you do not have it.
 So on a host that other people use, read `created_at` and `sandbox_id` of each snapshot before you delete it.
 
+## Environments for reinforcement learning and evaluation
+
+`Env` gives one sandbox the interface that trainers and evaluations expect: `reset()` and `step(action)`.
+`VecEnv` runs N of them at the same time. `AsyncEnv` and `AsyncVecEnv` are the same for `asyncio`.
+Source: [sdk/python/src/boxfork/env.py](../../sdk/python/src/boxfork/env.py).
+
+The classes use only the SDK and the standard library. An adapter for Gymnasium is an example in [sdk/python/examples/gymnasium_env.py](../../sdk/python/examples/gymnasium_env.py).
+
+You give two functions:
+
+- `start(sandbox)` brings a fresh sandbox to the start state and returns the first observation.
+- `act(sandbox, action)` runs one action in the sandbox and returns a `Step`.
+
+```python
+from boxfork import Env, Step
+
+def start(sbx):
+    sbx.files.write("/work/answer.txt", "")
+    return "Write the result of 2 + 3 to /work/answer.txt."
+
+def act(sbx, action):
+    sbx.files.write("/work/answer.txt", action)
+    right = sbx.run('test "$(cat /work/answer.txt)" = 5').exit_code == 0
+    return Step("right" if right else "wrong", 1.0 if right else 0.0, terminated=right)
+
+with Env(start, act, image="python:3.12-slim", timeout=600) as env:
+    print(env.reset())
+    for guess in ["6", "5"]:
+        observation, reward, terminated, truncated, info = env.step(guess)
+        print(guess, observation, reward)
+        if terminated or truncated:
+            break
+```
+
+### Which tool to use
+
+| Your work | Use |
+|---|---|
+| Episodes of steps that your trainer or your evaluation drives, with your own Python code for the start and for each step | `Env`, `VecEnv`, `AsyncEnv` or `AsyncVecEnv` |
+| An environment of OpenEnv: an image whose server answers on port 8000, for TRL, SkyRL or another client of OpenEnv | The provider `boxfork-openenv`. See [Train with OpenEnv](../guide.md#train-with-openenv). |
+| One long task in steps that must continue in a new sandbox when its sandbox ends | [`run_steps`](#the-helper-for-a-long-task) |
+
+The difference to `run_steps`: `run_steps` saves the files after each step, and it continues the task from them after an end of the sandbox.
+An environment does not continue an episode after an end. It ends the episode, and a reset starts a new one.
+An episode of reinforcement learning is short, and a new start costs less than a snapshot after each step.
+
+### `Env`
+
+```python
+boxfork.Env(start, act, *, reuse=False, **options)
+```
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `start` | `Callable[[Sandbox], Any]` | necessary | Brings a fresh sandbox to the start state and returns the first observation. |
+| `act` | `Callable[[Sandbox, Any], Step]` | necessary | Runs one action and returns a `Step`, or a tuple of 3 to 5 items in the order of `Step`. |
+| `reuse` | `bool` | `False` | How a reset gets a fresh sandbox. See [How a reset gets a fresh sandbox](#how-a-reset-gets-a-fresh-sandbox). |
+| `**options` | | | The keyword arguments of `Sandbox.create`, for each sandbox of the environment. |
+
+| Name | What it does |
+|---|---|
+| `reset()` | Starts an episode in a fresh sandbox, calls `start`, and returns the first observation. A reset in the middle of an episode ends that episode. |
+| `step(action)` | Calls `act` and returns its `Step`. A `Step` with `terminated` or `truncated` ends the episode. A step without an episode raises `RuntimeError`. |
+| `close()` | Kills the sandbox. The end of a `with` block calls it, also after an exception. See [What `close()` does](#what-close-does). |
+| `running` | `True` while an episode runs: a reset started it, and no step ended it. |
+| `sandbox` | The `Sandbox` of the episode now. It is `None` before the first reset and after `close()`. |
+
+Each sandbox gets the options, and the metadata `boxfork.env` with the identifier of the environment.
+`close()` uses that mark to find each sandbox of the environment.
+
+### `Step`
+
+`Step` is a named tuple in the order of the `step` function of Gymnasium. Thus `observation, reward, terminated, truncated, info = env.step(action)` works.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `observation` | any | necessary | What the agent sees after the action. |
+| `reward` | `float` | necessary | The reward of the action. |
+| `terminated` | `bool` | necessary | The episode reached an end of the task, for example a test that passed. |
+| `truncated` | `bool` | `False` | Something outside the task cut the episode short, for example a limit of steps or a failure. |
+| `info` | `dict` | `None` | Other data. `step` always gives a `dict`. |
+
+`step` changes `reward` to a `float`, `terminated` and `truncated` to a `bool`, and `info` to a `dict`.
+A result of `act` that is not a tuple of 3 to 5 items raises `TypeError`.
+
+We chose the order of Gymnasium because most trainers of today read that order. An adapter for Gymnasium thus returns the `Step` as it is, and needs no package of Gymnasium in the SDK.
+A trainer with the older order of four items (observation, reward, done, info) uses `terminated or truncated` as `done`.
+
+### How a reset gets a fresh sandbox
+
+| `reuse` | What a reset does | Needs |
+|---|---|---|
+| `False`, the default | It kills the sandbox and creates a new one with the options. | An image or a snapshot in the options. A [pool](#pool) of the same kind makes each create take a waiting sandbox. |
+| `True` | It keeps the sandbox and resets it to the snapshot with the daemon. The sandbox keeps its identifier and its GPUs. See [`reset`](#methods). | A `snapshot` in the options. Without one, `Env` raises `ValueError`. |
+
+In both modes, a sandbox that is gone gets a new sandbox from the options, for example after a kill or after its timeout.
+The first reset always creates a sandbox.
+
+The two modes took the same time on the test machine, with gVisor. One environment did 20 resets in sequence:
+
+| Mode | No pool, median | With a pool, median |
+|---|---|---|
+| A new sandbox (`reuse=False`) | 222.5 ms | 125.6 ms |
+| The reset of the daemon (`reuse=True`) | 225.3 ms | 123.9 ms |
+
+With a pool, most of a reset is the kill of the old container. Its median was 82.6 ms, and the reset took 125.6 ms. [performance.md](../performance.md#environments-of-the-python-sdk) gives the method.
+
+A new sandbox is the default for these reasons:
+
+- It needs no snapshot. An image is sufficient.
+- Each episode gets the full timeout of a new sandbox. A reset of the daemon keeps the timeout of the sandbox, so a long run reaches it.
+- The API service of a Kubernetes cluster refuses the reset of the daemon. A new sandbox works on a daemon and on a cluster.
+
+Use `reuse=True` for a sandbox with a GPU. A pool does not serve a sandbox with a GPU, and the reset keeps the GPU. A new sandbox can lose the GPU to another client between the kill and the create.
+
+### `VecEnv`
+
+```python
+boxfork.VecEnv(n, start, act, *, max_parallel=None, reuse=False, **options)
+```
+
+`VecEnv` holds N `Env` in its list `envs`, and resets and steps them at the same time.
+`max_parallel` is the maximum number of calls of `start` and `act` that run at the same time, each in a thread of its own. Left out, it is N.
+
+| Name | What it does |
+|---|---|
+| `reset(indices=None)` | Resets the environments of `indices`, or all of them, at the same time. It returns a list of N: the first observation of each environment that reset, and `None` for each other one. |
+| `step(actions)` | Takes a list of N actions. It steps each environment whose episode runs, at the same time. It returns a list of N: the `Step` of each environment that stepped, and `None` for each other one. It does not use the action of an environment that did not step. |
+| `close()` | Kills all sandboxes and stops the threads. See [What `close()` does](#what-close-does). |
+| `envs` | The `Env` objects. Read their `running` and `sandbox`. Do not call their methods while a call of the vector runs. |
+
+```python
+from boxfork import Step, VecEnv
+
+def start(sbx):
+    return sbx.run("echo start").stdout
+
+def act(sbx, action):
+    r = sbx.run(action)
+    return Step(r.stdout, float(r.exit_code == 0), terminated="done" in r.stdout)
+
+with VecEnv(4, start, act, image="python:3.12-slim", timeout=600) as vec:
+    observations = vec.reset()
+    steps = vec.step(["echo a", "echo done", "exit 3", "echo b"])
+    print([s.reward for s in steps])        # [1.0, 1.0, 0.0, 1.0]
+    steps = vec.step(["echo c"] * 4)
+    print([s is None for s in steps])        # [False, True, False, False]: episode 1 ended
+    print(vec.reset([1]))                    # [None, 'start\n', None, None]
+```
+
+Call one method of a vector at a time. The calls of one `reset` or `step` overlap, and a call waits until all of them end.
+Thus the slowest environment sets the time of each `step`.
+
+### What happens when an environment fails
+
+| Cause | `Env` | `VecEnv` and `AsyncVecEnv` |
+|---|---|---|
+| The sandbox was killed, or it reached its timeout | `step` raises `NotFound`. | The `Step` of that environment truncates its episode. The other environments go on. |
+| The daemon restarted, or the connection broke | `step` raises `DaemonUnreachable` or `BoxforkError`. | The same as above, for each environment that had a call in progress. |
+| `act` raised | `step` raises its error. | The same as above. |
+| `start` raised, or the create failed | `reset` raises its error. | `reset` raises `ResetFailed` after all other environments reset. |
+
+The `Step` that truncates an episode has these fields:
+
+- `observation` is the last observation of the environment.
+- `reward` is `0.0`, `terminated` is `False` and `truncated` is `True`.
+- `info["error"]` is the exception.
+
+A trainer that resets each environment whose episode ended thus brings a failed environment back too.
+The episode ends at each of these failures. `step` without a reset raises `RuntimeError`, and the vector does not step that environment.
+In the default mode, the reset kills the old sandbox and creates a new one. After a restart of the daemon, the old sandbox still exists, and the reset kills it.
+
+`ResetFailed` has two attributes:
+
+- `errors` is a `dict` from the index of each environment that did not reset to its exception.
+- `observations` is the list of N: the first observation of each environment that reset, and `None` for each other one.
+
+The environments that reset run their episodes. Reset the others again with `vec.reset(list(error.errors))`.
+
+The vector does not raise for one environment because a trainer cannot use a list of results that an exception replaced.
+A truncated episode is what a trainer already handles: it is the same as a limit of steps.
+
+### What `close()` does
+
+`close()` and the end of a `with` block kill the sandbox of each environment.
+Then they list the sandboxes of the daemon, and kill each sandbox with the mark of the environments. That finds a sandbox whose create answer never arrived, for example after Ctrl-C during a reset.
+A second `close()` tries again. `reset` and `step` after `close()` raise `RuntimeError`.
+
+If the daemon refuses a kill or does not answer, `close()` raises `LeftBehind` with the identifiers. `mark` holds the metadata of the environments.
+At the end of a `with` block that failed, the error of the block reaches the caller, and `LeftBehind` is its context.
+
+`VecEnv.close()` does three things in this order:
+
+1. It kills the sandboxes. Thus each call of `start` or `act` in progress gets an error from the daemon and ends.
+2. It waits for the threads of the calls. A sandbox that a call created in that time stays in its environment.
+3. It kills the sandboxes again, and each sandbox with the mark.
+
+On the test machine, Ctrl-C during a `step` of 8 environments, each with `sleep 120`, ended the program in 0.3 s. No sandbox stayed.
+`AsyncVecEnv` starts no task of its own. A cancel of a call cancels the work of that call, and `close()` kills the sandboxes.
+
+Python runs no `finally` and no end of a `with` block when the program gets SIGTERM or SIGKILL. Then the sandboxes stay until their timeout.
+To get the same cleanup for SIGTERM as for Ctrl-C, put this line at the start of the program:
+
+```python
+import signal
+
+signal.signal(signal.SIGTERM, signal.default_int_handler)
+```
+
+### The async forms
+
+`AsyncEnv` and `AsyncVecEnv` have the arguments, the methods and the rules of `Env` and `VecEnv`, with these differences:
+
+- `start` and `act` are async functions. They get an `AsyncSandbox`.
+- Each method is a coroutine. Use `await`, and `async with` in place of `with`.
+- `max_parallel` limits the calls with a semaphore. All calls run on one event loop and one thread.
+
+```python
+import asyncio
+from boxfork import AsyncVecEnv, Step
+
+async def start(sbx):
+    return (await sbx.run("echo start")).stdout
+
+async def act(sbx, action):
+    r = await sbx.run(action)
+    return Step(r.stdout, float(r.exit_code == 0), terminated="done" in r.stdout)
+
+async def main():
+    async with AsyncVecEnv(32, start, act, image="python:3.12-slim", timeout=600) as vec:
+        await vec.reset()
+        steps = await vec.step(["echo done"] * 32)
+        print(sum(s.terminated for s in steps))   # 32
+
+asyncio.run(main())
+```
+
+With 32 environments, the async form and the sync form did the same steps a second. The async client used 0.15 s of CPU, and the 32 threads of the sync form used about 8 s.
+[performance.md](../performance.md#environments-of-the-python-sdk) gives the numbers.
+
+### Limits of the environments
+
+- A vector has no automatic reset. An environment whose episode ended stays idle until a reset.
+- `close()` waits for each call of `start` and `act` in progress. A call that waits for something other than its sandbox delays `close()` until that call ends.
+- A create whose answer never arrived can make its sandbox after `close()` read the list. That sandbox stays until its timeout.
+- The vector has one `start` function for all environments. To give each environment a different task, take the tasks from a shared queue in `start`, as [sdk/python/examples/env_eval.py](../../sdk/python/examples/env_eval.py) does.
+- A reset of the daemon (`reuse=True`) is not available on Kubernetes. The API service refuses it.
+- The TypeScript SDK does not have the environments.
+
 ## Exceptions
 
 ```
@@ -1125,7 +1377,8 @@ BoxforkError
 ├── CommandError
 │   └── StepFailed
 ├── TooManyRestarts
-└── LeftBehind
+├── LeftBehind
+└── ResetFailed
 ```
 
 | Exception | Cause | Attributes |
@@ -1142,7 +1395,8 @@ BoxforkError
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
 | `StepFailed` | A step of [`run_steps`](#the-helper-for-a-long-task) failed for a reason of its own. | `step` (`int`), `command`, `completed`, and the fields of `CommandError` |
 | `TooManyRestarts` | The sandbox of a [`run_steps`](#the-helper-for-a-long-task) task ended again after `max_restarts` new sandboxes. | `step` (`int`), `command`, `restarts` (`int`), `reason` (`BoxforkError`), `completed` |
-| `LeftBehind` | A [`run_steps`](#the-helper-for-a-long-task) task could not remove everything that it made. | `sandboxes`, `snapshots`, `reason` (`BoxforkError`), `mark`, `result` |
+| `LeftBehind` | A [`run_steps`](#the-helper-for-a-long-task) task, or `close()` of an [environment](#what-close-does), could not remove everything that it made. | `sandboxes`, `snapshots`, `reason` (`BoxforkError`), `mark`, `result` |
+| `ResetFailed` | A reset of one or more environments of a [vector](#what-happens-when-an-environment-fails) failed. | `errors` (`dict`), `observations` (`list`) |
 
 `code` is the error code of the HTTP API. [http-api.md](http-api.md) lists the codes.
 If an error answer does not have the error format of the API, `code` is `http_error`.
@@ -1151,8 +1405,9 @@ The SDK also raises these built-in exceptions:
 
 | Exception | Raised by |
 |---|---|
-| `ValueError` | `Mount.parse`, `Sandbox.create` for a wrong string in `volumes`, and `run_steps` for wrong steps. |
-| `TypeError` | `Sandbox.create` for an item of `volumes` that is not a `Mount` or a string. |
+| `ValueError` | `Mount.parse`, `Sandbox.create` for a wrong string in `volumes`, `run_steps` for wrong steps, `Env` for `reuse=True` without a snapshot, and a vector for a wrong count of actions or a wrong index. |
+| `TypeError` | `Sandbox.create` for an item of `volumes` that is not a `Mount` or a string, and `Env.step` for a result of `act` that is not a tuple of 3 to 5 items. |
+| `RuntimeError` | `step` of an environment without an episode, and each method of an environment after `close()`. |
 | `TimeoutError` | `Pool.wait`. |
 | `UnicodeDecodeError` | `files.read` for a file that is not valid UTF-8. |
 | `OSError` | `files.upload` and `files.download` for an error with the local file. |
@@ -1189,6 +1444,7 @@ The async client has the calls of the sync client for `asyncio`. Use it to contr
 | `PortForward`, `PortStream` | `AsyncPortForward`, `AsyncPortStream` |
 | `boxfork.gpus`, `boxfork.host_info` | `boxfork.aio.gpus`, `boxfork.aio.host_info` |
 | `boxfork.run_steps` | `boxfork.aio.run_steps` |
+| `Env`, `VecEnv` | `AsyncEnv`, `AsyncVecEnv`. See [The async forms](#the-async-forms). |
 | `sbx.commands`, `sbx.files` | `sbx.commands`, `sbx.files`, with the same methods |
 
 ```python
@@ -1461,3 +1717,6 @@ with Toolkit() as kit:
   No test crashed the machine of a daemon under a bridge.
 - No test cancels a `download` in the middle. A test makes a download fail in the middle, and the client removes its temporary file. A cancel goes through the same code.
 - The tests of the async client through a proxy check the `CONNECT` request and that the key does not go to the proxy. No test sends a request through a real proxy to a daemon with TLS.
+- The environments ran on one machine with gVisor, with a maximum of 32 environments, and only with the image `python:3.12-slim`. Nobody ran them with a GPU, on Kubernetes, or through a control service.
+- The test server runs no sweep, so the timeout of a sandbox under an environment ran only on a real daemon, in [scripts/proof/env_e2e.py](../../scripts/proof/env_e2e.py).
+- A restart of the daemon under an environment ran on a real daemon only. The tests cut the connections with a relay in place of a restart.

@@ -110,6 +110,30 @@ A cancelled call closes its connection, and the daemon stops its command.
 [examples/async_many.py](https://github.com/mvplab-ai/boxfork/blob/main/sdk/python/examples/async_many.py) runs 100 sandboxes and prints the times.
 The tool kit is sync only. In an async program, use `asyncio.to_thread(kit.run_tool_call, call)`.
 
+## Environments with `reset()` and `step()`
+
+`Env` gives a sandbox the interface of a trainer or an evaluation, and `VecEnv` runs N of them at the same time.
+You give a function for the start state and a function for one action. A `Step` has the order of Gymnasium:
+
+```python
+from boxfork import Step, VecEnv
+
+def start(sbx):
+    return sbx.run("echo start").stdout
+
+def act(sbx, action):
+    r = sbx.run(action)
+    return Step(r.stdout, float(r.exit_code == 0), terminated="done" in r.stdout)
+
+with VecEnv(8, start, act, image="python:3.12-slim", timeout=600) as vec:
+    observations = vec.reset()
+    print(vec.step(["echo done"] * 8))
+```
+
+Each reset gives an environment a new sandbox. A failed environment truncates its episode, and the others go on.
+`AsyncEnv` and `AsyncVecEnv` are the same for `asyncio`. [The reference](https://github.com/mvplab-ai/boxfork/blob/main/docs/reference/python-sdk.md#environments-for-reinforcement-learning-and-evaluation) gives each rule.
+[examples/env_eval.py](https://github.com/mvplab-ai/boxfork/blob/main/sdk/python/examples/env_eval.py) evaluates with 32 environments, and [examples/gymnasium_env.py](https://github.com/mvplab-ai/boxfork/blob/main/sdk/python/examples/gymnasium_env.py) is an adapter for Gymnasium.
+
 ## Tools for a model
 
 ```python

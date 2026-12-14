@@ -27,6 +27,7 @@ This page tells you how the features work together and what to expect from them.
 - [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
 - [Reach a port in a sandbox](#reach-a-port-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
+- [Environments with `reset()` and `step()`](#environments-with-reset-and-step)
 - [Train with OpenEnv](#train-with-openenv)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
@@ -384,6 +385,51 @@ What to expect:
 - A sandbox with gVisor uses about 30 processes and threads of the host. If the daemon runs in a container, the limit of processes of that container applies to all sandboxes.
 
 `sbx.reset(snapshot)` starts the next episode in the same sandbox. The [Python SDK reference](reference/python-sdk.md#the-async-client) gives the differences of the async client.
+
+## Environments with `reset()` and `step()`
+
+A trainer for reinforcement learning or an evaluation drives an environment with `reset()` and `step(action)`.
+The Python SDK gives that interface on a sandbox: `Env` for one environment, and `VecEnv` for N environments at the same time.
+You write two functions: one that brings a fresh sandbox to the start state, and one that runs an action.
+
+```python
+from boxfork import Step, VecEnv
+
+def start(sbx):
+    sbx.files.write("/work/calc.py", "def calc(a, b):\n    return a - b\n")
+    return sbx.files.read("/work/calc.py")
+
+def act(sbx, op):
+    sbx.files.write("/work/calc.py", "def calc(a, b):\n    return a %s b\n" % op)
+    r = sbx.run("python3 -B -c 'from calc import calc; assert calc(7, 2) == 9'", cwd="/work")
+    passed = r.exit_code == 0
+    return Step(r.stderr, 1.0 if passed else 0.0, terminated=passed)
+
+with VecEnv(32, start, act, image="python:3.12-slim", timeout=600) as vec:
+    observations = vec.reset()
+    steps = vec.step(["+"] * 32)
+    print(sum(s.terminated for s in steps), "of 32 passed")   # 32 of 32 passed
+```
+
+Which of the three tools to use:
+
+| Your environment | Use |
+|---|---|
+| Your own Python code drives a sandbox from the outside, step by step | `Env` and `VecEnv`, or `AsyncEnv` and `AsyncVecEnv` in an `asyncio` program |
+| An image of OpenEnv, whose server answers on port 8000 | The provider of OpenEnv. See [Train with OpenEnv](#train-with-openenv). |
+| One long task that must continue after its sandbox ended | `run_steps`. See [Long tasks](#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one). |
+
+What to expect:
+
+- Each reset gives the environment a new sandbox. A [pool](#sandboxes-kept-ready) of the same kind makes each create take a waiting sandbox.
+  `reuse=True` resets the same sandbox to a snapshot with the daemon, for example for a sandbox with a GPU.
+- `Step` has the order of Gymnasium: observation, reward, terminated, truncated, info. [sdk/python/examples/gymnasium_env.py](../sdk/python/examples/gymnasium_env.py) is an adapter for Gymnasium, and the checker of Gymnasium passed on it.
+- One failed environment does not stop the others. Its `Step` truncates its episode and holds the error in `info["error"]`. A reset brings it back.
+- `close()`, the end of a `with` block and Ctrl-C kill each sandbox of the environments.
+- On a machine with 9 CPUs and gVisor, 32 environments did about 42 steps a second. A reset of all 32 took 3.2 to 3.4 s. The CPUs were the limit. See [performance.md](performance.md#environments-of-the-python-sdk).
+
+[sdk/python/examples/env_eval.py](../sdk/python/examples/env_eval.py) is a full evaluation with 32 environments.
+The [Python SDK reference](reference/python-sdk.md#environments-for-reinforcement-learning-and-evaluation) gives each argument and each rule.
 
 ## Train with OpenEnv
 
