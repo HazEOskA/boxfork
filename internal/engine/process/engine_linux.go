@@ -881,7 +881,7 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		for _, p := range launched {
 			p.Signal(syscall.SIGSTOP)
 		}
-		if _, err := signalUser(b.UID, syscall.SIGSTOP); err != nil {
+		if err := stopUser(b.UID); err != nil {
 			for _, p := range launched {
 				p.Signal(syscall.SIGCONT)
 			}

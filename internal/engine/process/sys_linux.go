@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"boxfork/internal/guest"
 )
@@ -222,6 +223,61 @@ func signalUser(uid int, sig syscall.Signal) (int, error) {
 	return n, nil
 }
 
+// stopUser stops every process of a user, and stops them again until a pass
+// finds none that still runs. One pass lists the processes and then signals
+// them, and a process that one of them started in that moment is not in the
+// list; the next pass catches it. A signal arrives a moment after it is
+// sent, so a pass waits that moment before it looks.
+//
+// It gives up after stopPasses passes, and the copy of a snapshot then goes
+// on: a process that the kernel does not stop at once, such as one that
+// waits for a disk, can only change its own files, and the copy reads
+// nothing through a link (copyTree).
+func stopUser(uid int) error {
+	for i := 0; i < stopPasses; i++ {
+		if _, err := signalUser(uid, syscall.SIGSTOP); err != nil {
+			return err
+		}
+		<-time.After(stopWait)
+		ps, err := procsOf(uid)
+		if err != nil {
+			return err
+		}
+		running := false
+		for _, p := range ps {
+			if !p.zombie && !stopped(p.pid) {
+				running = true
+				break
+			}
+		}
+		if !running {
+			return nil
+		}
+	}
+	return nil
+}
+
+// The bound of stopUser: at most 50 passes of 2 ms, a tenth of a second.
+const (
+	stopPasses = 50
+	stopWait   = 2 * time.Millisecond
+)
+
+// stopped reports whether a process is stopped, or gone: the state in
+// /proc is T, or t where a tracer stopped it.
+func stopped(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	end := strings.LastIndex(string(stat), ")")
+	if end < 0 {
+		return false
+	}
+	f := strings.Fields(string(stat[end+1:]))
+	return len(f) > 0 && (f[0] == "T" || f[0] == "t" || f[0] == "Z" || f[0] == "X")
+}
+
 // killUser ends every process of a user and waits until none of them can
 // run. The folder of a sandbox is only deleted once this has answered: a
 // process that ran on would write into the next sandbox's folder.
@@ -338,63 +394,157 @@ func appendLine(path, prefix, line string) error {
 // copyTree copies a directory and everything under it, and gives what it
 // writes to a user. It is how a snapshot of a sandbox is taken and how a
 // sandbox is made from one: in this mode a snapshot is a copy of a folder.
+// A fork, a reset, a suspension and the copy that Tag makes are snapshots
+// too, so each copy of a tree that this engine makes is this one.
 //
 // A socket or a device file is left out: neither holds anything to copy,
 // and a sandbox may make neither.
+//
+// The source can be the folder of a sandbox, whose programs change it while
+// the copy runs. The stop before a snapshot holds each process of the
+// sandbox, and a process can still slip past it. So the copy reads no path
+// of the source twice: it opens the top directory one time, and each name
+// below through the descriptor of its own directory, with O_NOFOLLOW. A
+// directory or a file that a program swapped for a link is a link when the
+// copy opens it, and the copy follows no link: it copies the link as a link.
+// So the copy reads nothing outside the tree, whatever the source does, and
+// a file of the daemon, such as its API key, cannot get into a snapshot.
 func copyTree(from, to string, uid, gid int) error {
-	return filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(to, rel)
-		info, err := d.Info()
-		if err != nil {
-			if os.IsNotExist(err) {
-				// It went while the copy was being made. A sandbox's own
-				// files change under a copy of them; what is gone is gone.
-				return nil
-			}
-			return err
-		}
-		switch {
-		case d.IsDir():
-			if err := os.MkdirAll(target, info.Mode().Perm()); err != nil {
-				return err
-			}
-		case info.Mode()&fs.ModeSymlink != 0:
-			dest, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			os.Remove(target)
-			if err := os.Symlink(dest, target); err != nil {
-				return err
-			}
-			return os.Lchown(target, uid, gid)
-		case info.Mode().IsRegular():
-			if err := copyFile(path, target, info.Mode().Perm()); err != nil {
-				if os.IsNotExist(err) {
-					return nil
-				}
-				return err
-			}
-		default:
-			return nil
-		}
-		return os.Lchown(target, uid, gid)
-	})
-}
-
-func copyFile(from, to string, mode fs.FileMode) error {
-	in, err := os.Open(from)
+	fd, err := syscall.Open(from, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
+		return &fs.PathError{Op: "open", Path: from, Err: err}
+	}
+	top := os.NewFile(uintptr(fd), from)
+	defer top.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return &fs.PathError{Op: "stat", Path: from, Err: err}
+	}
+	if err := os.MkdirAll(to, fs.FileMode(st.Mode).Perm()); err != nil {
 		return err
 	}
-	defer in.Close()
+	if err := os.Lchown(to, uid, gid); err != nil {
+		return err
+	}
+	return copyDir(top, to, uid, gid)
+}
+
+// copyDir copies what a directory of the source holds, by its descriptor.
+func copyDir(dir *os.File, to string, uid, gid int) error {
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", dir.Name(), err)
+	}
+	for _, name := range names {
+		if err := copyEntry(dir, name, filepath.Join(to, name), uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyEntry copies one name of a directory of the source. A name that is
+// gone, or that is no longer what it was a moment before, is left out: a
+// sandbox's own files change under a copy of them, and what is gone is
+// gone.
+func copyEntry(dir *os.File, name, target string, uid, gid int) error {
+	dfd := int(dir.Fd())
+	at := filepath.Join(dir.Name(), name)
+	// What the name is now, without following it.
+	pfd, err := syscall.Openat(dfd, name, oPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err == syscall.ENOENT {
+		return nil
+	}
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: at, Err: err}
+	}
+	var st syscall.Stat_t
+	err = syscall.Fstat(pfd, &st)
+	syscall.Close(pfd)
+	if err != nil {
+		return &fs.PathError{Op: "stat", Path: at, Err: err}
+	}
+	perm := fs.FileMode(st.Mode).Perm()
+	switch st.Mode & syscall.S_IFMT {
+	case syscall.S_IFDIR:
+		sfd, err := syscall.Openat(dfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if gone(err) {
+			return nil
+		}
+		if err != nil {
+			return &fs.PathError{Op: "open", Path: at, Err: err}
+		}
+		sub := os.NewFile(uintptr(sfd), at)
+		defer sub.Close()
+		if err := os.MkdirAll(target, perm); err != nil {
+			return err
+		}
+		if err := copyDir(sub, target, uid, gid); err != nil {
+			return err
+		}
+	case syscall.S_IFLNK:
+		dest, err := readlinkat(dfd, name)
+		if gone(err) || err == syscall.EINVAL {
+			// Gone, or no longer a link.
+			return nil
+		}
+		if err != nil {
+			return &fs.PathError{Op: "readlink", Path: at, Err: err}
+		}
+		os.Remove(target)
+		if err := os.Symlink(dest, target); err != nil {
+			return err
+		}
+	case syscall.S_IFREG:
+		ffd, err := syscall.Openat(dfd, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+		if gone(err) {
+			return nil
+		}
+		if err != nil {
+			return &fs.PathError{Op: "open", Path: at, Err: err}
+		}
+		in := os.NewFile(uintptr(ffd), at)
+		defer in.Close()
+		// The type of what was opened, which a swap since the look above
+		// can have changed: a pipe here would hold the copy for ever.
+		if info, err := in.Stat(); err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if err := copyFile(in, target, perm); err != nil {
+			return err
+		}
+	default:
+		return nil
+	}
+	return os.Lchown(target, uid, gid)
+}
+
+// gone reports whether an open failed because the name is gone or is no
+// longer what it was: a link where a directory or a file was, or a file
+// where a directory was.
+func gone(err error) bool {
+	return err == syscall.ENOENT || err == syscall.ELOOP || err == syscall.ENOTDIR
+}
+
+// readlinkat reads a link by the descriptor of its directory.
+func readlinkat(dirfd int, name string) (string, error) {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]byte, 4096)
+	n, _, errno := syscall.Syscall6(syscall.SYS_READLINKAT, uintptr(dirfd), uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0, 0)
+	if errno != 0 {
+		return "", errno
+	}
+	return string(buf[:n]), nil
+}
+
+// oPath is O_PATH: a descriptor that names a file without opening it, so
+// that the copy can ask what a name is without following it.
+const oPath = 0x200000
+
+func copyFile(in *os.File, to string, mode fs.FileMode) error {
 	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err

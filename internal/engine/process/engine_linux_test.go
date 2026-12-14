@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1336,6 +1337,95 @@ func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
 	out, code = run(a, boxOf(t, e, b).Dir, nil, "sh", "-c", "echo started")
 	if code == 0 || strings.Contains(out, "started") || !strings.Contains(out, "permission denied") {
 		t.Errorf("a session in a folder that its mode opens and Landlock does not ended with %d and said %q, want no start", code, out)
+	}
+}
+
+// A program of a sandbox can swap a directory or a file of its folder for a
+// link while a snapshot copies the folder, and a program that slipped past
+// the stop does it in the middle of the copy. The copy follows no link, so
+// nothing from outside the folder gets into it, however many times the
+// program tries. It needs no root: the copy runs as this user here.
+func TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	src := filepath.Join(base, "folder")
+	for _, d := range []string{filepath.Join(outside, "dir"), filepath.Join(src, "swap")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const secret = "a file of the daemon, outside the folder\n"
+	for path, body := range map[string]string{
+		filepath.Join(outside, "key"):        secret,
+		filepath.Join(outside, "dir", "key"): secret,
+		filepath.Join(src, "swap", "key"):    "of the sandbox\n",
+		filepath.Join(src, "key"):            "of the sandbox\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The program: a directory and a file of the folder, each swapped for
+	// a link to the same name outside it, and back, without end.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dir, file := filepath.Join(src, "swap"), filepath.Join(src, "key")
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			os.Rename(dir, dir+".away")
+			os.Symlink(filepath.Join(outside, "dir"), dir)
+			os.Rename(file, file+".away")
+			os.Symlink(filepath.Join(outside, "key"), file)
+			for i := 0; i < 50; i++ {
+				runtime.Gosched()
+			}
+			os.Remove(dir)
+			os.Rename(dir+".away", dir)
+			os.Remove(file)
+			os.Rename(file+".away", file)
+		}
+	}()
+	defer func() { close(stop); <-done }()
+
+	uid, gid := os.Getuid(), os.Getgid()
+	links := 0
+	for round := 0; round < 3000; round++ {
+		to := filepath.Join(base, "copy", strconv.Itoa(round))
+		if err := copyTree(src, to, uid, gid); err != nil {
+			t.Fatalf("round %d: the copy failed: %v", round, err)
+		}
+		err := filepath.WalkDir(to, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				links++
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if string(body) == secret {
+				return fmt.Errorf("%s of the copy holds the file from outside the folder", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+	}
+	if links == 0 {
+		t.Fatal("no copy caught a link, so the program never swapped in the middle of one and this test proves nothing")
 	}
 }
 
