@@ -31,8 +31,9 @@ import urllib.request
 import weakref
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, not_the_daemon, parse_head,
-                   port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message, upgrade_head)
+from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, lost_message, not_the_daemon,
+                   parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message,
+                   upgrade_head)
 from ._http import is_local, settings, tls_context
 from .errors import BoxforkError, DaemonUnreachable
 
@@ -382,6 +383,7 @@ class _Exchange:
             lines.append(f"Content-Length: {len(body)}")
         elif body is not None:
             lines.append(f"Content-Length: {self._length}")
+        sent = False
         try:
             w.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
             if isinstance(body, (bytes, bytearray, memoryview)):
@@ -392,6 +394,7 @@ class _Exchange:
                     w.write(piece)
                     await w.drain()
             await w.drain()
+            sent = True
             while True:  # past any 1xx answer
                 status_line = await r.readuntil(b"\n")
                 parts = status_line.decode("latin-1").rstrip("\r\n").split(None, 2)
@@ -408,6 +411,8 @@ class _Exchange:
                     return Response(r, status, parts[2] if len(parts) > 2 else "", parts[0], headers, self._method,
                                     content_length(self._conn.url, headers.get("Content-Length")))
         except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
+            if sent:
+                raise DaemonUnreachable(lost_message(self._conn.url, self._method, e)) from None
             raise DaemonUnreachable(unreachable_message(self._conn.url, e)) from None
 
 

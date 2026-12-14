@@ -51,7 +51,14 @@ class Commands:
             return _api.checked(_api.command_result(self._sb._conn.send(req)), check)
         events = _api.ExecStream(on_stdout, on_stderr)
         with self._sb._conn.open(req.method, req.path, json_body=req.json_body) as res:
-            for line in res:
+            lines = iter(res)
+            while True:
+                try:
+                    line = next(lines, b"")
+                except (http.client.HTTPException, OSError):
+                    break
+                if not line:
+                    break
                 got = events.feed(line)
                 if isinstance(got, CommandResult):
                     return _api.checked(got, check)

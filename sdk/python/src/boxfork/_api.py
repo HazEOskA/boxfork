@@ -78,7 +78,27 @@ def api_error(status: int, reason: str, raw: bytes) -> APIError:
     except (ValueError, KeyError, TypeError):
         # Not an answer of the daemon: its status is all there is to say.
         code, message = "http_error", f"the daemon answered {status} {reason}"
+        if status in GATEWAY:
+            message = (f"the answer {status} {reason} did not come from the boxfork daemon, which gives each error with a code: "
+                       "something between this program and the daemon, such as a proxy, gave it, for example because it "
+                       "waits a shorter time for an answer than the request took")
     return from_response(status, code, message)
+
+
+#: The statuses of a proxy that could not get the answer of the server behind it.
+GATEWAY = (502, 503, 504)
+
+#: What a connection that ended before its answer says about the cause.
+NO_LIMIT = ("The SDK sets no time limit: the daemon, or something between the two such as a proxy that ends a "
+            "connection with no traffic, ended it.")
+
+
+def lost_message(url: str, method: str, reason: Any) -> str:
+    """A request went out, and its connection ended before the answer came."""
+    message = f"the connection to the boxfork daemon at {url} was lost before the answer came ({reason}). {NO_LIMIT}"
+    if method not in ("GET", "HEAD"):
+        message += " The daemon can have done the request. The SDK did not send it again: look at the state before you send it again."
+    return message
 
 
 #: The statuses of a redirect. The daemon never sends one, and no client follows one.
@@ -583,7 +603,8 @@ def checked(result: CommandResult, check: bool) -> CommandResult:
     return result
 
 
-STREAM_CUT = "the connection ended before the command did; whether it finished is not known"
+STREAM_CUT = ("the connection ended before the command did; whether it finished is not known. " + NO_LIMIT +
+              " The daemon stops a command whose connection ends.")
 
 
 class ExecStream:
