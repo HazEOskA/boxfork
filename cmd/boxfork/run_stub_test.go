@@ -101,9 +101,11 @@ type stub struct {
 	// sandbox reports that isolation and a folder of its own as its workdir.
 	process bool
 	// lookups are the programs that a run looked for in a sandbox, and
-	// missing are the ones that the sandbox does not have.
+	// missing are the ones that the sandbox does not have. own are the
+	// commands of the shell itself, which command -v answers with the name.
 	lookups []string
 	missing map[string]bool
+	own     map[string]bool
 
 	url string
 }
@@ -331,6 +333,10 @@ func (s *stub) lookUp(w http.ResponseWriter, raw string) {
 	s.mu.Unlock()
 	if s.missing[name] {
 		stubJSON(w, sandbox.Result{ExitCode: 1})
+		return
+	}
+	if s.own[name] {
+		stubJSON(w, sandbox.Result{Stdout: name + "\n"})
 		return
 	}
 	stubJSON(w, sandbox.Result{Stdout: "/usr/local/bin/" + name + "\n"})

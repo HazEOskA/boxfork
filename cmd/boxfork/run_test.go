@@ -226,9 +226,15 @@ func TestRunInTheProcessModeSaysWhichProgramIsMissing(t *testing.T) {
 	}{
 		{"a recipe", []string{"claude"}, []string{`"claude" is not on the PATH of the sandbox`, "install Claude Code in the container that the daemon runs in", "npm install -g @anthropic-ai/claude-code@latest"}},
 		{"a program of its own", []string{"--image", sandbox.ProcessImage, "--", "the-tool", "--flag"}, []string{`"the-tool" is not on the PATH of the sandbox`, "install it in the container that the daemon runs in"}},
+		// A shell finds its own command cd, and answers with the name and
+		// not with a path; the session finds no program of that name.
+		{"a command of the shell", []string{"--image", sandbox.ProcessImage, "--", "cd", "/"}, []string{`"cd" is not on the PATH of the sandbox`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, s := processStub(t, func(s *stub) { s.missing = map[string]bool{"claude": true, "the-tool": true} })
+			c, s := processStub(t, func(s *stub) {
+				s.missing = map[string]bool{"claude": true, "the-tool": true}
+				s.own = map[string]bool{"cd": true}
+			})
 			o := c.run(append([]string{"run", "--dir", project(t)}, tc.args...)...)
 			if o.status != 1 {
 				t.Fatalf("status %d, want 1\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)

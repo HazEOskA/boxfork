@@ -332,7 +332,11 @@ func findProgram(ctx context.Context, c *client.Client, id string, sp spec) erro
 	case res.Error != "":
 		// The shell itself did not start, which says nothing of the program.
 		return fmt.Errorf("looking for %s in the sandbox: %s", shown(name), shown(res.Error))
-	case res.ExitCode == 0 && res.Signal == "" && !res.TimedOut:
+	case res.ExitCode == 0 && res.Signal == "" && !res.TimedOut && path.IsAbs(strings.TrimSpace(res.Stdout)):
+		// A path, which is what the session finds. A shell answers with the
+		// name alone for one of its own commands, such as cd, and with a
+		// path that does not start at / for a directory of the PATH that
+		// does not; the session runs neither.
 		return nil
 	}
 	install := "install it in the container that the daemon runs in, in a directory on the PATH of the daemon, or give its full path"
