@@ -136,55 +136,80 @@ func (s *Server) routes(auth func(http.HandlerFunc) http.Handler) http.Handler {
 		s.MaxUpload = 4 << 30
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	route := func(pattern string, h func(http.ResponseWriter, *http.Request) error) {
-		mux.Handle(pattern, auth(func(w http.ResponseWriter, r *http.Request) {
+	for _, e := range s.endpoints() {
+		h := e.handle
+		run := func(w http.ResponseWriter, r *http.Request) {
 			if err := h(w, r); err != nil {
 				s.writeErr(w, r, err)
 			}
-		}))
+		}
+		if e.open {
+			mux.HandleFunc(e.pattern, run)
+		} else {
+			mux.Handle(e.pattern, auth(run))
+		}
 	}
-	route("GET /v1/info", s.info)
-	route("GET /v1/gpus", s.gpus)
-	route("POST /v1/sandboxes", s.create)
-	route("GET /v1/sandboxes", s.list)
-	route("GET /v1/sandboxes/{id}", s.get)
-	route("DELETE /v1/sandboxes/{id}", s.kill)
-	route("POST /v1/sandboxes/{id}/pause", s.pause)
-	route("POST /v1/sandboxes/{id}/resume", s.resume)
-	route("POST /v1/sandboxes/{id}/timeout", s.setTimeout)
-	route("POST /v1/sandboxes/{id}/exec", s.exec)
-	route("POST /v1/sandboxes/{id}/shell", s.shell)
-	route("POST /v1/sandboxes/{id}/ports/{port}", s.port)
-	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
-	route("POST /v1/sandboxes/{id}/fork", s.fork)
-	route("POST /v1/sandboxes/{id}/reset", s.reset)
-	route("GET /v1/snapshots", s.listSnapshots)
-	route("GET /v1/snapshots/{id}", s.getSnapshot)
-	route("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
-	route("POST /v1/volumes", s.createVolume)
-	route("GET /v1/volumes", s.listVolumes)
-	route("DELETE /v1/volumes/{name}", s.deleteVolume)
-	route("POST /v1/pools", s.setPool)
-	route("GET /v1/pools", s.listPools)
-	route("GET /v1/pools/{id}", s.getPool)
-	route("PATCH /v1/pools/{id}", s.resizePool)
-	route("DELETE /v1/pools/{id}", s.deletePool)
-	route("GET /v1/sandboxes/{id}/files", s.readFile)
-	route("PUT /v1/sandboxes/{id}/files", s.writeFile)
-	route("DELETE /v1/sandboxes/{id}/files", s.removeFile)
-	route("GET /v1/sandboxes/{id}/files/stat", s.stat)
-	route("GET /v1/sandboxes/{id}/files/list", s.listDir)
-	route("POST /v1/sandboxes/{id}/files/mkdir", s.mkdir)
-	route("POST /v1/sandboxes/{id}/files/rename", s.rename)
-	route("GET /v1/tools", s.listTools)
-	route("POST /v1/tools/{name}", s.callTool)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusNotFound, "not_found", "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
 	return mux
+}
+
+// endpoint is one route of the API. The OpenAPI file of the API,
+// docs/reference/openapi.json, is made from this list, and its test fails
+// when the two differ.
+type endpoint struct {
+	// pattern is the method and the path, as http.ServeMux takes them.
+	pattern string
+	handle  func(http.ResponseWriter, *http.Request) error
+	// open is a route that needs no API key.
+	open bool
+}
+
+func (s *Server) endpoints() []endpoint {
+	return []endpoint{
+		{pattern: "GET /v1/health", handle: s.health, open: true},
+		{pattern: "GET /v1/info", handle: s.info},
+		{pattern: "GET /v1/gpus", handle: s.gpus},
+		{pattern: "POST /v1/sandboxes", handle: s.create},
+		{pattern: "GET /v1/sandboxes", handle: s.list},
+		{pattern: "GET /v1/sandboxes/{id}", handle: s.get},
+		{pattern: "DELETE /v1/sandboxes/{id}", handle: s.kill},
+		{pattern: "POST /v1/sandboxes/{id}/pause", handle: s.pause},
+		{pattern: "POST /v1/sandboxes/{id}/resume", handle: s.resume},
+		{pattern: "POST /v1/sandboxes/{id}/timeout", handle: s.setTimeout},
+		{pattern: "POST /v1/sandboxes/{id}/exec", handle: s.exec},
+		{pattern: "POST /v1/sandboxes/{id}/shell", handle: s.shell},
+		{pattern: "POST /v1/sandboxes/{id}/ports/{port}", handle: s.port},
+		{pattern: "POST /v1/sandboxes/{id}/snapshot", handle: s.snapshot},
+		{pattern: "POST /v1/sandboxes/{id}/fork", handle: s.fork},
+		{pattern: "POST /v1/sandboxes/{id}/reset", handle: s.reset},
+		{pattern: "GET /v1/snapshots", handle: s.listSnapshots},
+		{pattern: "GET /v1/snapshots/{id}", handle: s.getSnapshot},
+		{pattern: "DELETE /v1/snapshots/{id}", handle: s.deleteSnapshot},
+		{pattern: "POST /v1/volumes", handle: s.createVolume},
+		{pattern: "GET /v1/volumes", handle: s.listVolumes},
+		{pattern: "DELETE /v1/volumes/{name}", handle: s.deleteVolume},
+		{pattern: "POST /v1/pools", handle: s.setPool},
+		{pattern: "GET /v1/pools", handle: s.listPools},
+		{pattern: "GET /v1/pools/{id}", handle: s.getPool},
+		{pattern: "PATCH /v1/pools/{id}", handle: s.resizePool},
+		{pattern: "DELETE /v1/pools/{id}", handle: s.deletePool},
+		{pattern: "GET /v1/sandboxes/{id}/files", handle: s.readFile},
+		{pattern: "PUT /v1/sandboxes/{id}/files", handle: s.writeFile},
+		{pattern: "DELETE /v1/sandboxes/{id}/files", handle: s.removeFile},
+		{pattern: "GET /v1/sandboxes/{id}/files/stat", handle: s.stat},
+		{pattern: "GET /v1/sandboxes/{id}/files/list", handle: s.listDir},
+		{pattern: "POST /v1/sandboxes/{id}/files/mkdir", handle: s.mkdir},
+		{pattern: "POST /v1/sandboxes/{id}/files/rename", handle: s.rename},
+		{pattern: "GET /v1/tools", handle: s.listTools},
+		{pattern: "POST /v1/tools/{name}", handle: s.callTool},
+	}
+}
+
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) error {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
 }
 
 type errorBody struct {
@@ -543,10 +568,12 @@ func (s *Server) resume(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type timeoutBody struct {
+	TimeoutSeconds *float64 `json:"timeout_seconds"`
+}
+
 func (s *Server) setTimeout(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		TimeoutSeconds *float64 `json:"timeout_seconds"`
-	}
+	var body timeoutBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -561,10 +588,12 @@ func (s *Server) setTimeout(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type snapshotBody struct {
+	Metadata map[string]string `json:"metadata"`
+}
+
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Metadata map[string]string `json:"metadata"`
-	}
+	var body snapshotBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -576,17 +605,19 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type forkBody struct {
+	Count          int      `json:"count"`
+	TimeoutSeconds *float64 `json:"timeout_seconds"`
+	// GPU left out gives each copy as many GPUs as the original has;
+	// 0 or false gives copies without one.
+	GPU      *gpuField         `json:"gpu"`
+	Metadata map[string]string `json:"metadata"`
+	// Isolation left out gives each copy the level of the original.
+	Isolation string `json:"isolation"`
+}
+
 func (s *Server) fork(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Count          int      `json:"count"`
-		TimeoutSeconds *float64 `json:"timeout_seconds"`
-		// GPU left out gives each copy as many GPUs as the original has;
-		// 0 or false gives copies without one.
-		GPU      *gpuField         `json:"gpu"`
-		Metadata map[string]string `json:"metadata"`
-		// Isolation left out gives each copy the level of the original.
-		Isolation string `json:"isolation"`
-	}
+	var body forkBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -616,12 +647,14 @@ func (s *Server) fork(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type resetBody struct {
+	Snapshot string            `json:"snapshot"`
+	Env      map[string]string `json:"env"`
+}
+
 // reset gives a sandbox the files of a snapshot under the same id.
 func (s *Server) reset(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Snapshot string            `json:"snapshot"`
-		Env      map[string]string `json:"env"`
-	}
+	var body resetBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -657,20 +690,22 @@ func (s *Server) deleteSnapshot(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type poolBody struct {
+	Image     string  `json:"image"`
+	Snapshot  string  `json:"snapshot"`
+	Isolation string  `json:"isolation"`
+	Size      int     `json:"size"`
+	CPUs      float64 `json:"cpus"`
+	MemoryMB  int     `json:"memory_mb"`
+	Network   *bool   `json:"network"`
+	// Placement is for a control service; see createBody.
+	Placement map[string]string `json:"placement"`
+}
+
 // setPool makes a pool of sandboxes kept ready, or changes the size of the
 // one that exists for the same start and shape.
 func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Image     string  `json:"image"`
-		Snapshot  string  `json:"snapshot"`
-		Isolation string  `json:"isolation"`
-		Size      int     `json:"size"`
-		CPUs      float64 `json:"cpus"`
-		MemoryMB  int     `json:"memory_mb"`
-		Network   *bool   `json:"network"`
-		// Placement is for a control service; see createBody.
-		Placement map[string]string `json:"placement"`
-	}
+	var body poolBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -702,10 +737,12 @@ func (s *Server) getPool(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type resizeBody struct {
+	Size int `json:"size"`
+}
+
 func (s *Server) resizePool(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Size int `json:"size"`
-	}
+	var body resizeBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -728,12 +765,14 @@ func (s *Server) deletePool(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type volumeBody struct {
+	Name string `json:"name"`
+	// Placement is for a control service; see createBody.
+	Placement map[string]string `json:"placement"`
+}
+
 func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Name string `json:"name"`
-		// Placement is for a control service; see createBody.
-		Placement map[string]string `json:"placement"`
-	}
+	var body volumeBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -1013,10 +1052,12 @@ func (s *Server) listDir(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type mkdirBody struct {
+	Path string `json:"path"`
+}
+
 func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		Path string `json:"path"`
-	}
+	var body mkdirBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}
@@ -1027,11 +1068,13 @@ func (s *Server) mkdir(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type renameBody struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 func (s *Server) rename(w http.ResponseWriter, r *http.Request) error {
-	var body struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	}
+	var body renameBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}

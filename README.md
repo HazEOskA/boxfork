@@ -343,7 +343,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
 | **Next** | One GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)). The trusted isolation level for your own code is built ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) |
-| **Next** | A plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)), and an OpenAPI file of the API ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
+| **Next** | A plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). The OpenAPI file of the API is built ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
 [ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.

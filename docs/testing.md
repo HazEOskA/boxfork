@@ -120,6 +120,20 @@ These tests prove what the daemon sends. They do not prove what Docker does with
 `newServer` in [internal/api/server_test.go](../internal/api/server_test.go) starts the real handler on `httptest.NewServer`.
 The tests send HTTP requests and read the status, the error code and the body.
 
+Three checks keep the OpenAPI file of the API, [reference/openapi.json](reference/openapi.json), true:
+
+- `TestOpenAPIFile` in [internal/api/openapi_test.go](../internal/api/openapi_test.go) makes the file from the code and compares it with the file in the repository.
+  It reads the routes from the list of the server, and the fields from the Go types.
+  It reads the type of each JSON request from the call of `decode` in its handler, and the error codes from the calls of `WriteError`.
+  A difference fails the test, and the message names each place, for example `components > schemas > Sandbox > properties > extra: the code has it, the file does not`.
+  `go test ./internal/api -run TestOpenAPIFile -update` writes the file again.
+- `TestOpenAPIFileHoldsForTheAnswersOfTheServer` in [internal/api/openapi_answers_test.go](../internal/api/openapi_answers_test.go) starts a daemon of [internal/apitest](../internal/apitest).
+  It makes each kind of call to each route, and holds each status, header and body against the file with a small validator.
+  An answer with a field that the file does not name fails, and so does a status of the file that no call makes happen.
+  The validator knows only the keywords of JSON Schema that the file uses, and a schema with another keyword fails the test.
+- [scripts/openapi_check.py](../scripts/openapi_check.py), in `make docs-check`, compares the file with [reference/http-api.md](reference/http-api.md).
+  The two must name the same routes and the same error codes with the same statuses.
+
 ### The CLI
 
 The CLI tests run the test binary as the `boxfork` command.
@@ -874,6 +888,9 @@ In the pull request, say what you ran and on which machine. Say what you did not
   It does not kill the daemon at each moment of each operation.
   A kill during a create lands where the timing of the run puts it.
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.
+- The test of the OpenAPI file uses the answers of a daemon on the test engine. No real engine, control service or API service of a cluster gave answers to it.
+  The checks do not see a query parameter that a handler reads and the file does not name.
+  One generator, `openapi-python-client` 0.30.0, made a client from the file, and that client did a create, a command and a kill against `boxfork-testserver`. CI does not run a generator.
 - Port bridges and terminal sessions ran through the control service by hand on one arm64 Mac.
   To a daemon on Docker with gVisor, over HTTP: `ports.sh` passed 117 checks, `shell.sh` 121 and `control-cuts.sh` 45, with 0 failed.
   To the API service of a kind cluster, over HTTPS: `ports.sh` passed 118 checks, `shell.sh` 128 and `control-cuts.sh` 45, with 0 failed.

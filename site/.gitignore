@@ -13,5 +13,7 @@ src/content/docs/*
 public/diagrams/
 # Copied by scripts/sync-docs.mjs from ../skills/boxfork/SKILL.md.
 public/skill.md
+# Copied by scripts/sync-docs.mjs from ../docs/reference/openapi.json.
+public/openapi.json
 # Written by the deploy workflow: the commit the site was built from.
 public/version.txt

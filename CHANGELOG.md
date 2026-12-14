@@ -10,6 +10,11 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- An OpenAPI file of the HTTP API, [docs/reference/openapi.json](docs/reference/openapi.json), in OpenAPI 3.1 JSON ([#152](https://github.com/mvplab-ai/boxfork/issues/152)).
+  It gives each route of `/v1` with the fields of its request and of its answer, the statuses, the error codes and the API key.
+  A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
+  A test makes the file from the code and fails when the two differ. A second test holds it against the answers of a test daemon, and `make docs-check` holds it against the reference page.
+
 - Environments for reinforcement learning and evaluation in the Python SDK: `Env` with `reset()` and `step(action)` on a sandbox, and `VecEnv` for N environments at the same time ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
   You give a function that brings a fresh sandbox to the start state, and a function that runs one action and returns a `Step`.
   `Step` has the order of Gymnasium: observation, reward, terminated, truncated, info. `AsyncEnv` and `AsyncVecEnv` are the same for `asyncio`.
