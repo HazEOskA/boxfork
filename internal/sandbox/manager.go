@@ -634,6 +634,8 @@ type Manager struct {
 
 	// volMu is held while a volume is created or deleted.
 	volMu sync.Mutex
+	// loaded is set once New has loaded the records; save refuses before.
+	loaded bool
 	// volPending counts, by volume, the sandboxes being made that will mount
 	// it, and volDeleting marks volumes being deleted. Between them no
 	// volume is deleted from under a sandbox that is starting.
@@ -853,6 +855,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			m.rename(ctx, r, rec.ContainerID)
 		}
 	}
+	m.warnSecondDaemon(ctx, containers)
 	for id, c := range live {
 		if c.Labels[LabelDaemon] != m.daemon && !owned[id] {
 			m.leave(id, c)
@@ -890,6 +893,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			orphanSessions = append(orphanSessions, id)
 		}
 	}
+	m.loaded = true
 	if err := m.save(); err != nil {
 		return nil, err
 	}
@@ -1439,6 +1443,29 @@ func containerName() string { return containerPrefix + randID("") }
 // nameTries is how many names boot tries before it gives up on the engine's
 // answer that the name is taken.
 const nameTries = 3
+
+// SecondDaemonWarning is what a daemon logs once at its start when a
+// container or a volume of its engine has the mark of another daemon.
+const SecondDaemonWarning = "a second boxfork daemon uses this Docker: a container or a volume has its mark. The two daemons share the volumes, the GPUs, the network and the pulled images, and they are one trust domain. A daemon refuses only to delete a volume that the other one made. To keep them apart, use one daemon for each Docker engine"
+
+// warnSecondDaemon says once if a container or a volume of the engine has
+// the mark of another daemon. It changes nothing.
+func (m *Manager) warnSecondDaemon(ctx context.Context, containers []engine.Container) {
+	marks := map[string]bool{}
+	for _, c := range containers {
+		marks[c.Labels[LabelDaemon]] = true
+	}
+	if vols, err := m.ownVolumes(ctx); err == nil {
+		for _, v := range vols {
+			marks[v.Labels[LabelDaemon]] = true
+		}
+	}
+	delete(marks, "")
+	delete(marks, m.daemon)
+	if len(marks) > 0 {
+		m.cfg.Log.Warn(SecondDaemonWarning, "their_marks", strings.Join(slices.Sorted(maps.Keys(marks)), ","), "mark", m.daemon)
+	}
+}
 
 // CopiedWarning is what a daemon logs when its state file was made in
 // another data folder.
