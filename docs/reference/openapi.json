@@ -477,7 +477,7 @@
         },
         "responses": {
           "200": {
-            "description": "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs.",
+            "description": "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs, and an empty line after each 15 seconds without an event.",
             "content": {
               "application/json": {
                 "schema": {

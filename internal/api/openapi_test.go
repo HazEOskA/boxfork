@@ -219,7 +219,7 @@ var operations = map[string]operation{
 	"POST /v1/sandboxes/{id}/timeout": {id: "setSandboxTimeout", tag: "Sandboxes", summary: "Set a new timeout.",
 		answers: []answer{{status: 200, desc: "The sandbox with its new timeout.", json: sandbox.Sandbox{}}}, errors: []int{400, 404}},
 	"POST /v1/sandboxes/{id}/exec": {id: "exec", tag: "Commands", summary: "Run a command.",
-		answers: []answer{{status: 200, desc: "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs.",
+		answers: []answer{{status: 200, desc: "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs, and an empty line after each 15 seconds without an event.",
 			json: sandbox.Result{}, stream: event{}}}, errors: []int{400, 404, 409}},
 	"POST /v1/sandboxes/{id}/shell": {id: "openShell", tag: "Terminals", summary: "Open a terminal in a sandbox.", upgrade: ShellUpgrade,
 		answers: []answer{{status: 101, desc: "The connection is now the terminal session. It carries frames in the two directions. OpenAPI cannot describe this stream: " + referenceURL + "#the-frames gives the frames."}},
