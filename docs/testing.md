@@ -148,6 +148,7 @@ The two Python clients have one set of tests:
   - the async client has the public calls of the sync client
   - 120 sandboxes from one thread
   - the limit of connections, and the cancellation.
+- [sdk/python/tests/test_env.py](../sdk/python/tests/test_env.py) has the tests of the environments `Env`, `VecEnv`, `AsyncEnv` and `AsyncVecEnv`. They check an episode, a reset and each kind of failure. They check that the steps of a vector overlap, and that nothing stays after `close()`, an error or Ctrl-C.
 - [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
 
 The TypeScript SDK tests use the same test server.
@@ -406,6 +407,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
 | [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
+| [scripts/proof/env_e2e.py](../scripts/proof/env_e2e.py) | `Env` and `VecEnv` of the Python SDK | Fresh files in each episode, in both modes of a reset. The timeout of a sandbox, a restart of the daemon and a kill each end an episode, and a reset brings it back. Ctrl-C and SIGTERM leave no sandbox. CI does not run it. |
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 | [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |

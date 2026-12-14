@@ -168,6 +168,68 @@ What limits the time:
 
 **Not proven:** We did not measure more than 100 sandboxes, with a pool, on real hardware, or with a client on a different machine.
 
+### Environments of the Python SDK
+
+These numbers are of the environments with `reset()` and `step()` ([python-sdk.md](reference/python-sdk.md#environments-for-reinforcement-learning-and-evaluation)).
+We measured on 13 December 2026, on a machine of the second kind above:
+
+- Docker 29.10.2 with gVisor `release-20261130.0`, in a container of a Podman machine. The machine had Linux 7.1.8 on arm64, 9 CPUs and 11.6 GiB of memory.
+- The Podman machine ran on a laptop with an Apple M5 Max chip.
+- The daemon was a build of the branch of the environments, with no flags but `--isolation gvisor`.
+- The client ran in the same container, with Python 3.14. The image was `python:3.12-slim`.
+
+**The reset of one environment.** One environment did 20 resets in sequence, after one reset that was not counted.
+The function `start` ran one command, so each time holds the first command in the fresh sandbox.
+The pool had 2 sandboxes. A reset that came when the pool was empty started a container, and that gave the high maximums.
+
+| Mode | Median | 90th percentile | Minimum | Maximum |
+|---|---|---|---|---|
+| A new sandbox, no pool | 222.5 ms | 240.5 ms | 209.0 ms | 243.0 ms |
+| The reset of the daemon, no pool | 225.3 ms | 234.1 ms | 207.8 ms | 249.7 ms |
+| A new sandbox, from a pool of the image | 125.6 ms | 138.5 ms | 101.7 ms | 252.3 ms |
+| The reset of the daemon, from a pool of the snapshot | 123.9 ms | 251.1 ms | 102.6 ms | 315.1 ms |
+
+The two modes take the same time because both wait for the removal of a gVisor container.
+A second run divided a reset of a new sandbox from a pool into its parts. It did 20 rounds, with a pause of 0.5 s for the pool:
+
+| Part | Median |
+|---|---|
+| The kill of the old sandbox | 82.6 ms |
+| The create, from the pool | 5.5 ms |
+| The first command in the new sandbox | 29.8 ms |
+
+The parts add up to 117.9 ms, and the reset took 125.6 ms. The removal of the old container is the limit, as for a reset of the daemon in [Reset a sandbox](#reset-a-sandbox).
+
+**32 environments at the same time.** [sdk/python/examples/env_eval.py](../sdk/python/examples/env_eval.py) ran with `--envs 32 --rounds 2`.
+Each round resets all 32 environments at the same time and runs one episode in each: a task with a test, 1 to 3 steps. Each run did 124 steps, and all 64 tasks passed.
+Each step writes a file and runs `python3` once in the sandbox. The first reset of a run starts 32 sandboxes. The second reset kills 32 sandboxes and starts 32.
+
+| Client | Pool | First reset | Second reset | Steps a second | Runs |
+|---|---|---|---|---|---|
+| `VecEnv`, 32 threads | none | 3.35 to 3.44 s | 3.23 to 3.25 s | 40.9 and 43.8, and one run with 4.2 | 3 |
+| `VecEnv`, 32 threads | 32 sandboxes of the image | 1.58 to 1.71 s | 3.49 to 3.88 s | 22.4 to 31.1 | 3 |
+| `AsyncVecEnv`, one thread | none | 1.99 to 2.66 s | 3.34 to 3.46 s | 42.7 to 44.3 | 3 |
+
+In all runs, 0 sandboxes of the daemon stayed after the end of the `with` block.
+A copy of the loop of the example measured the time of each step. That copy is not in the repository.
+
+| Environments at the same time | Steps a second | A step: the write, median | A step: the test, median |
+|---|---|---|---|
+| 1 | 10.4 | 31.7 ms | 64.5 ms |
+| 8 | 41.0 | 53.4 ms | 122.3 ms |
+| 32 | 35.6 to 45.7, in 9 runs | 189.2 to 252.0 ms | 306.1 to 338.3 ms |
+
+What limits the numbers:
+
+- The CPUs of the machine limit the steps a second. 8 environments gave the same rate as 32. With 32, each step took 3 to 5 times longer than alone, and the CPUs were 69 to 73 % busy over each run.
+- The client is not the limit. The async form did the same steps a second with 0.15 to 0.17 s of CPU. The 32 threads of the sync form used 2.1 s of user and 5.9 s of system CPU in one run of 10.3 s.
+- A reset of 32 is the start and the removal of 32 gVisor containers in the queue of the engine.
+- A pool of 32 made the first reset two times faster. Then the daemon started 32 new sandboxes for the pool while the steps ran. That work used CPU, so the steps were slower, and the pool was not full again at the second reset.
+- One run of 13 runs with 32 environments and no pool did 4.2 steps a second, and the other 12 did 35.6 to 45.8. The daemon logged no warning and no error. We did not find the cause.
+
+**Not proven:** We did not measure more than 32 environments, or with a GPU. We did not measure a task that uses more memory, or a client on a different machine.
+We did not measure a pool that is larger than the number of environments.
+
 ## On Kubernetes
 
 These numbers come from a different machine: a kind cluster on Podman, on a laptop with an arm64 chip.
