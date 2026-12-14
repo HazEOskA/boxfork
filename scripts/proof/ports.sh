@@ -57,13 +57,17 @@ lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
+# authed runs curl with the API key in a header that curl reads from its
+# standard input, and not from its command line, so that no list of
+# processes shows the key.
+authed() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - "$@"; }
 # api <method> <path> [body]: prints the body; the status is in $T/status.
 api() {
 	if [ $# -ge 3 ]; then
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" \
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" \
 			-H 'Content-Type: application/json' -d "$3" "$URL$2" >"$T/status"
 	else
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" "$URL$2" >"$T/status"
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" "$URL$2" >"$T/status"
 	fi
 	cat "$T/body"
 }
@@ -73,7 +77,7 @@ api() {
 apiport() {
 	path="$1"
 	shift
-	curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+	authed -sS -o "$T/body" -w '%{http_code}' -X POST \
 		-H 'Connection: Upgrade' -H 'Upgrade: boxfork-port' "$@" "$URL$path" >"$T/status"
 	cat "$T/body"
 }
@@ -110,6 +114,8 @@ inside() {
 	fi
 }
 state() { api GET "/v1/sandboxes/$1" | field state; }
+# state_is <id> <state>: whether the sandbox is in that state.
+state_is() { [ "$(state "$1")" = "$2" ]; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 # procs_with <container> <text>: how many processes of it hold the text in
@@ -404,12 +410,12 @@ fi
 echo "== 10. a suspended sandbox wakes for a connection"
 sleeper="$(bx create --image "$IMAGE" --timeout 15m --suspend-after 10s)"
 check "a sandbox with a suspend was created" [ -n "$sleeper" ]
-check "it suspends while it sits idle" until_true 900 sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/sandboxes/$sleeper | sed -n 's/.*\"state\":\"\\([a-z]*\\)\".*/\\1/p')\" = suspended ]"
+check "it suspends while it sits idle" until_true 900 state_is "$sleeper" suspended
 free2="$(local_port)"
 body="$(apiport "/v1/sandboxes/$sleeper/ports/$free2")"
 same "a bridge to the suspended sandbox answers 502" "$(cat "$T/status")" "502"
 has "because its program did not survive the suspend" "$body" "port_closed"
-check "and the sandbox is awake" until_true 600 sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/sandboxes/$sleeper | sed -n 's/.*\"state\":\"\\([a-z]*\\)\".*/\\1/p')\" = running ]"
+check "and the sandbox is awake" until_true 600 state_is "$sleeper" running
 if sdk serve "$sleeper" "$HTTP" && sdk forward "$sleeper" "$HTTP"; then
 	same "the woken sandbox serves its port through a bridge" "$(sdkfield body)" "hello from the sandbox"
 else
@@ -431,7 +437,7 @@ curl -sS -o "$T/nokey" -w '%{http_code}' -X POST -H 'Connection: Upgrade' -H 'Up
 	"$URL/v1/sandboxes/$sb/ports/$HTTP" >"$T/status"
 same "a request without the API key is refused" "$(cat "$T/status")" "401"
 has "with the code unauthorized" "$(cat "$T/nokey")" "unauthorized"
-curl -sS -o "$T/noupgrade" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+authed -sS -o "$T/noupgrade" -w '%{http_code}' -X POST \
 	"$URL/v1/sandboxes/$sb/ports/$HTTP" >"$T/status"
 same "a request without the headers of the upgrade is refused" "$(cat "$T/status")" "400"
 has "with the code upgrade_required" "$(cat "$T/noupgrade")" "upgrade_required"

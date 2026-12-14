@@ -4,6 +4,7 @@
 // the server's own temporary directory.
 import { expect } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -20,8 +21,11 @@ export async function startServer(tls?: { cert: string; key: string }, more: str
   const args = ["--gpus", "1", ...(tls ? ["--tls-cert", tls.cert, "--tls-key", tls.key] : []), ...more];
   const server: ChildProcessWithoutNullStreams = spawn(binary, args);
   const first = await new Promise<string>((ok) => createInterface(server.stdout).once("line", ok));
-  const hello = JSON.parse(first) as { url: string; key: string; dir: string };
-  return { ...hello, stop: () => server.stdin.end() };
+  // scripts/proof/behind-control prints the path of a file with the key,
+  // and not the key itself.
+  const hello = JSON.parse(first) as { url: string; key?: string; key_file?: string; dir: string };
+  const key = hello.key ?? readFileSync(hello.key_file!, "utf8").trim();
+  return { url: hello.url, key, dir: hello.dir, stop: () => server.stdin.end() };
 }
 
 /** Uses a server for the calls that name no address: as `BOXFORK_URL` and `BOXFORK_API_KEY`. */

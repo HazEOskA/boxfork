@@ -441,7 +441,7 @@ jobs:
           key="$(sudo cat /var/lib/boxfork-control/api-key)"
           echo "::add-mask::$key"
           for _ in $(seq 1 120); do
-            if curl -fsS -H "Authorization: Bearer $key" "$URL/v1/clusters" | grep -q '"connected":true'; then
+            if printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -K - -fsS "$URL/v1/clusters" | grep -q '"connected":true'; then
               echo "the daemon joined the control service"
               exit 0
             fi

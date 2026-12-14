@@ -52,6 +52,10 @@ same() { if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: got [$2], want [$3]";
 has() { case "$2" in *"$3"*) pass "$1" ;; *) bad "$1: [$2] does not hold [$3]" ;; esac; }
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
+# authed runs curl with the API key in a header that curl reads from its
+# standard input, and not from its command line, so that no list of
+# processes shows the key.
+authed() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - "$@"; }
 bx() { "$BOXFORK" "$@"; }
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 cid() {
@@ -89,7 +93,7 @@ none_left() { list="$(procs_of "$1")" && ! printf '%s\n' "$list" | grep -q -e 'g
 # sessions: what GET /v1/clusters says that the control service carries to
 # the cluster.
 sessions() {
-	curl -fsS -H "Authorization: Bearer $KEY" "$URL/v1/clusters" | $PY -c 'import json, sys
+	authed -fsS "$URL/v1/clusters" | $PY -c 'import json, sys
 for c in json.load(sys.stdin)["clusters"]:
     if c["name"] == sys.argv[1]:
         print(c["sessions"])' "$CLUSTER"
@@ -98,7 +102,7 @@ no_sessions() { [ "$(sessions)" = 0 ]; }
 count() { [ -n "$1" ] && sh -c "$1" 2>/dev/null | tail -n +2 | wc -l | tr -d ' '; }
 at_most() { n="$(count "$1")" && [ -n "$n" ] && [ "$n" -le "$2" ]; }
 joined() {
-	curl -fsS -H "Authorization: Bearer $KEY" "$URL/v1/clusters" | $PY -c 'import json, sys
+	authed -fsS "$URL/v1/clusters" | $PY -c 'import json, sys
 for c in json.load(sys.stdin)["clusters"]:
     if c["name"] == sys.argv[1] and c["connected"] and c["tunnels"] >= 4:
         sys.exit(0)

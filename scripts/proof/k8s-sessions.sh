@@ -120,6 +120,10 @@ nodeport="$(kc get service "$RELEASE-api" -o jsonpath='{.spec.ports[0].nodePort}
 nodeip="$(kubectl get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
 URL="http://$nodeip:$nodeport"
 KEY="$(kc get secret "$RELEASE-api-key" -o jsonpath='{.data.api-key}' | base64 -d)"
+# A key goes to a container by the environment: "-e NAME" with no value
+# takes it from this process, so that no list of processes shows it.
+BOXFORK_API_KEY="$KEY"
+export KEY BOXFORK_API_KEY
 
 # The client: a container on the network of kind, with the CLI, python3,
 # curl and kubectl.
@@ -241,6 +245,7 @@ if [ "$CONTROL" = yes ]; then
 		sleep 0.2
 	done
 	KEY="$(in_client "$CLIENT" cat /tmp/control/api-key)"
+	BOXFORK_API_KEY="$KEY"
 	kc create secret generic "$RELEASE-join" --from-file=token="$T/join-token" >/dev/null || exit 1
 	kc create secret generic "$RELEASE-join-ca" --from-file=ca.crt="$T/bin/ca.pem" >/dev/null || exit 1
 	if helm upgrade "$RELEASE" operator/chart -n "$NS" --reuse-values \
@@ -253,7 +258,7 @@ if [ "$CONTROL" = yes ]; then
 		exit 1
 	fi
 	k=0
-	until in_client "$CLIENT" curl -fsS -H "Authorization: Bearer $KEY" "$URL/v1/clusters" 2>/dev/null | grep -q '"connected":true'; do
+	until in_client -e KEY "$CLIENT" sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$KEY" | curl -K - -fsS "$1/v1/clusters"' sh "$URL" 2>/dev/null | grep -q '"connected":true'; do
 		k=$((k + 1))
 		[ "$k" -lt 300 ] || { bad "the API service did not join the control service"; exit 1; }
 		sleep 1
@@ -264,7 +269,7 @@ if [ "$CONTROL" = yes ]; then
 	cat >"$T/bin/joined" <<'EOF'
 #!/bin/sh
 k=0
-until curl -fsS -H "Authorization: Bearer $BOXFORK_API_KEY" "$BOXFORK_URL/v1/clusters" 2>/dev/null | grep -q '"connected":true,"tunnels":[4-9]'; do
+until printf 'header = "Authorization: Bearer %s"\n' "$BOXFORK_API_KEY" | curl -K - -fsS "$BOXFORK_URL/v1/clusters" 2>/dev/null | grep -q '"connected":true,"tunnels":[4-9]'; do
 	k=$((k + 1)); [ "$k" -lt 600 ] || exit 1
 	sleep 0.5
 done
@@ -308,7 +313,7 @@ spec:
 EOF
 kc wait sandbox/proof-sessions-kubectl --for=jsonpath='{.status.phase}'=Running --timeout=3m >/dev/null 2>&1 ||
 	bad "the Sandbox made with kubectl does not run"
-made="$(in_client -e BOXFORK_URL="$URL" -e BOXFORK_API_KEY="$KEY" "$CLIENT" boxfork create --timeout 10m 2>"$T/err")"
+made="$(in_client -e BOXFORK_URL="$URL" -e BOXFORK_API_KEY "$CLIENT" boxfork create --timeout 10m 2>"$T/err")"
 [ -n "$made" ] || bad "a sandbox through the API: $(cat "$T/err")"
 made_pod="$(kc get sandboxes -o jsonpath='{range .items[*]}{.status.podName}{" "}{.spec.labels.boxfork\.id}{"\n"}{end}' | awk -v id="$made" '$2 == id { print $1 }')"
 # The list of the operator holds a new pod some time after the pod is made.
@@ -351,10 +356,10 @@ for target in "operator:$NS:$operator_pod" "API service:$NS:$api_pod" "node agen
 	esac
 done
 kc delete sandbox proof-sessions-kubectl --wait=false >/dev/null 2>&1
-in_client -e BOXFORK_URL="$URL" -e BOXFORK_API_KEY="$KEY" "$CLIENT" boxfork kill "$made" >/dev/null 2>&1
+in_client -e BOXFORK_URL="$URL" -e BOXFORK_API_KEY "$CLIENT" boxfork kill "$made" >/dev/null 2>&1
 
 proof() {
-	in_client -e URL="$URL" -e KEY="$KEY" -e PLATFORM=kubernetes -e NS="$NS" -e ISOLATION=gvisor \
+	in_client -e URL="$URL" -e KEY -e PLATFORM=kubernetes -e NS="$NS" -e ISOLATION=gvisor \
 		-e BOXFORK=/opt/proof/boxfork "$@"
 }
 if [ -z "$ONLY" ] || [ "$ONLY" = ports ]; then

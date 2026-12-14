@@ -53,13 +53,23 @@ TRUSTED_SERVER = None
 TRUSTED_URL = ""
 
 
+def key_of(hello):
+    """The API key of a test server from the line that it printed: the key
+    itself, or the file with it, which scripts/proof/behind-control gives
+    so that it prints no key."""
+    if "key" in hello:
+        return hello["key"]
+    with open(hello["key_file"]) as f:
+        return f.read().strip()
+
+
 def setUpModule():
     global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TLS_KEY, TRUSTED_SERVER, TRUSTED_URL
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
-    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], key_of(hello)
     DIR = hello["dir"]
     TLS_CERT, TLS_KEY = certificate(DIR)
     TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", TLS_KEY],
@@ -2376,7 +2386,7 @@ class TestToolkitOnADaemonOf041(unittest.TestCase):
         cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1", "--allow-trusted"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         hello = json.loads(cls.server.stdout.readline())
-        cls.url, cls.key, cls.dir = hello["url"], hello["key"], hello["dir"]
+        cls.url, cls.key, cls.dir = hello["url"], key_of(hello), hello["dir"]
 
     @classmethod
     def tearDownClass(cls):

@@ -26,7 +26,7 @@ from boxfork import _api, aio, sandbox
 from boxfork import AsyncSandbox, Sandbox
 from boxfork._ahttp import DEFAULT_MAX_CONNECTIONS
 from relay import Relay
-from test_sdk import NO_OUTPUT, SOME_KEY, FakeDaemon, a_sandbox, an_error
+from test_sdk import NO_OUTPUT, SOME_KEY, FakeDaemon, a_sandbox, an_error, key_of
 
 SERVER = None
 DIR = ""
@@ -38,7 +38,7 @@ def setUpModule():
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
-    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], key_of(hello)
     DIR = hello["dir"]
 
 

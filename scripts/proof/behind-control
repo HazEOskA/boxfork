@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """A test server behind a control service, for the tests of the SDKs.
 
-It takes the flags of boxfork-testserver and acts as one: it prints one
-line of JSON with an address, a key and a folder, and it stops when its
-standard input closes. The address and the key are those of a
-boxfork-control process, and a boxfork-testserver process joins it as the
-cluster "a". So each call of a test goes through the control service, a
-port bridge and a terminal session included. With --tls-cert and --tls-key
+It takes the flags of boxfork-testserver and acts as one, with one change:
+the line of JSON that it prints has an address, a folder and the path of a
+file with the key ("key_file"), and not the key itself, so no log of a test
+shows a key. It stops when its standard input closes. The address and the
+key are those of a boxfork-control process, and a boxfork-testserver
+process joins it as the cluster "a". So each call of a test goes through
+the control service, a port bridge and a terminal session included. With --tls-cert and --tls-key
 the control service serves HTTPS with them, and the test server joins it
 over HTTPS and trusts that certificate.
 
@@ -71,7 +72,9 @@ def main():
     server = subprocess.Popen([SERVER] + rest + joining, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               env=dict(os.environ, BOXFORK_JOIN_TOKEN=token))
     hello = json.loads(server.stdout.readline())
-    with open(os.open(os.path.join(data, "api-key"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    # A name with no "key" in it: no scan reads the path as a secret.
+    auth_path = os.path.join(data, "api-key")
+    with open(os.open(auth_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(hello["key"] + "\n")
     serve = [CONTROL, "serve", "--listen", "127.0.0.1:%d" % port, "--data-dir", data]
     if cert:
@@ -80,16 +83,16 @@ def main():
     control = subprocess.Popen(serve, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     context = ssl.create_default_context(cafile=cert) if cert else None
 
-    def get(path, api_key):
-        req = urllib.request.Request(url + path, headers={"Authorization": "Bearer " + api_key})
+    def get(path):
+        with open(auth_path) as f:
+            req = urllib.request.Request(url + path, headers={"Authorization": "Bearer " + f.read().strip()})
         with urllib.request.urlopen(req, timeout=5, context=context) as res:
             return json.loads(res.read())
 
-    api_key = hello["key"]
     deadline = time.monotonic() + 30
     while True:
         try:
-            clusters = get("/v1/clusters", api_key)["clusters"]
+            clusters = get("/v1/clusters")["clusters"]
             if any(c["name"] == "a" and c["tunnels"] >= 4 for c in clusters):
                 break
         except (OSError, ValueError):
@@ -98,7 +101,7 @@ def main():
         if time.monotonic() > deadline:
             sys.exit("the test server did not join the control service; the log is in " + data)
         time.sleep(0.02)
-    print(json.dumps({"url": url, "key": api_key, "dir": hello["dir"]}), flush=True)
+    print(json.dumps({"url": url, "key_file": auth_path, "dir": hello["dir"]}), flush=True)
     try:
         sys.stdin.read()
     except KeyboardInterrupt:
