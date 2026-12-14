@@ -546,6 +546,7 @@ func TestACutThatTheClientsWriteTakesIsACutThroughTheControlService(t *testing.T
 // a session, Linux ended each of them at 60 seconds: a window of the reader
 // that stays shut counts as bytes with no answer.
 func TestAReaderThatTakesNothingFor90SecondsGetsEveryByte(t *testing.T) {
+	t.Parallel()
 	ctl, a, _ := two(t, options{})
 	direct := httptest.NewServer(a.Server.Handler())
 	t.Cleanup(direct.Close)
@@ -570,6 +571,69 @@ func TestAReaderThatTakesNothingFor90SecondsGetsEveryByte(t *testing.T) {
 			got, err := readAll(t, b)
 			if err != nil || len(got) != size {
 				t.Fatalf("after 90 seconds of no read the client got %d of %d bytes and %v, want each byte and an ordinary end", len(got), size, err)
+			}
+		})
+	}
+}
+
+// A program that reads nothing for 90 seconds while the client sends is
+// slow, and not gone, as is a client that reads nothing: no timer of the
+// daemon or of the control service cuts it. Here the program then reads
+// all of 8 MiB and answers with the count, directly on a daemon and through
+// the control service: every byte, and an ordinary end. With the user
+// timeout of TCP, the leg of the control service to the cluster, whose
+// window stayed shut, ended at 60 seconds.
+func TestAProgramThatReadsNothingFor90SecondsGetsEveryByte(t *testing.T) {
+	t.Parallel()
+	ctl, a, _ := two(t, options{})
+	direct := httptest.NewServer(a.Server.Handler())
+	t.Cleanup(direct.Close)
+	const size = 8 << 20
+	port := servePort(t, func(c net.Conn) {
+		time.Sleep(90 * time.Second)
+		n, _ := io.Copy(io.Discard, c)
+		fmt.Fprintf(c, "%d", n)
+		c.Close()
+	})
+	id := ctl.create(t, map[string]any{"placement": map[string]string{"cloud": "aws"}})
+	for name, c := range map[string]*client.Client{
+		"directly":                    {URL: direct.URL, Key: apitest.Key, HTTP: &http.Client{}},
+		"through the control service": ctl.api,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, err := c.Bridge(bg, id, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			sent := make(chan error, 1)
+			go func() {
+				_, err := b.Write(make([]byte, size))
+				if err == nil {
+					err = b.EndInput()
+				}
+				sent <- err
+			}()
+			type answer struct {
+				got []byte
+				err error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				got, err := io.ReadAll(b)
+				done <- answer{got, err}
+			}()
+			select {
+			case d := <-done:
+				if d.err != nil || string(d.got) != strconv.Itoa(size) {
+					t.Fatalf("after 90 seconds of no read by the program the client got %q and %v, want the count %d and an ordinary end", d.got, d.err, size)
+				}
+			case <-time.After(90*time.Second + wait):
+				t.Fatal("the program did not answer")
+			}
+			if err := <-sent; err != nil {
+				t.Fatalf("the client's send: %v", err)
 			}
 		})
 	}

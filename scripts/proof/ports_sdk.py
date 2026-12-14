@@ -14,6 +14,8 @@ and exits 1. The checks:
     bytes <sandbox> <port> <bytes>  that many bytes each way, with a checksum
     abytes <sandbox> <port> <bytes> that many bytes up through the async forward
     reset <sandbox> <port>          a program that resets its connection
+    idle <sandbox> <port> <s>       a program that reads nothing for s seconds
+    paused <sandbox> <port> <s>     a sandbox paused for s seconds while the client sends
     listens <sandbox> <port>        a bridge to a port, and the line it answers
     many <sandbox> <port> <count>   that many connections at once
     closed <sandbox> <port>         a port with nothing on it
@@ -49,7 +51,7 @@ from boxfork import APIError, AsyncSandbox, BoxforkError, BridgeCut, Sandbox
 #: other echoes WebSocket text frames. Both use the standard library only,
 #: and both listen on the loopback of the sandbox.
 SERVERS = r'''
-import base64, hashlib, http.server, socket, struct, sys, threading
+import base64, hashlib, http.server, socket, struct, sys, threading, time
 
 PORT = int(sys.argv[1])
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -245,7 +247,37 @@ def serve_endless(port):
         threading.Thread(target=lambda c=conn: endless(c), daemon=True).start()
 
 
+def counts(conn):
+    """A program that reads a first line with a number of seconds, waits
+    that long with no read, then reads to the end of its input and answers
+    with the count of the bytes after that line."""
+    f = conn.makefile("rb")
+    try:
+        time.sleep(float(f.readline()))
+        n = 0
+        while True:
+            piece = f.read1(65536)
+            if not piece:
+                break
+            n += len(piece)
+        conn.sendall(b"%d\n" % n)
+    except OSError as e:
+        print("counts: the client went away:", e, file=sys.stderr)
+    conn.close()
+
+
+def serve_counts(port):
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ln.bind(("127.0.0.1", port))
+    ln.listen(64)
+    while True:
+        conn, _ = ln.accept()
+        threading.Thread(target=lambda c=conn: counts(c), daemon=True).start()
+
+
 threading.Thread(target=serve_websockets, args=(PORT + 1,), daemon=True).start()
+threading.Thread(target=serve_counts, args=(PORT + 6,), daemon=True).start()
 threading.Thread(target=serve_resets, args=(PORT + 2,), daemon=True).start()
 threading.Thread(target=serve_floods, args=(PORT + 4,), daemon=True).start()
 threading.Thread(target=serve_endless, args=(PORT + 5,), daemon=True).start()
@@ -518,6 +550,84 @@ def check_stall(sandbox_id, port, seconds):
         except OSError as e:
             end = "%s: %s" % (type(e).__name__, e)
     say(got=got, want=want, end=end, whole="yes" if got == want else "no")
+
+
+def _counted(stream):
+    """Read the answer of the counting program to its end: the count, and
+    how the stream ended."""
+    answer = b""
+    try:
+        while True:
+            piece = stream.recv()
+            if not piece:
+                break
+            answer += piece
+        end = "clean"
+    except BridgeCut:
+        end = "a cut"
+    except OSError as e:
+        end = "%s: %s" % (type(e).__name__, e)
+    return answer.strip().decode(errors="replace"), end
+
+
+def check_idle(sandbox_id, port, seconds):
+    """A program that reads nothing for so many seconds while the client
+    sends 64 MiB, far more than the buffers on the way hold, and then reads
+    all of it. A slow program is not a program that is gone: the client
+    must get the whole count and an ordinary end."""
+    sbx = connect(sandbox_id)
+    size = 64 << 20
+    with sbx.open_port(int(port)) as stream:
+        stream.sendall(b"%d\n" % int(seconds))
+        piece = b"i" * 65536
+        try:
+            for _ in range(size // len(piece)):
+                stream.sendall(piece)
+            stream.end_input()
+            counted, end = _counted(stream)
+        except (BoxforkError, OSError) as e:
+            counted, end = "", "the send failed: %s: %s" % (type(e).__name__, e)
+    say(sent=size, counted=counted, end=end, whole="yes" if counted == str(size) else "no")
+
+
+def check_paused(sandbox_id, port, seconds):
+    """A sandbox that is paused for so many seconds while the client sends
+    to a program that reads, and then resumed. The client sends on until
+    after the resume; the program then counts every byte, and the stream
+    ends in the ordinary way."""
+    sbx = connect(sandbox_id)
+    stop = threading.Event()
+    sent = [0]
+    failed = [""]
+    with sbx.open_port(int(port)) as stream:
+        stream.sendall(b"0\n")
+
+        def send():
+            piece = b"p" * 65536
+            try:
+                while not stop.is_set():
+                    stream.sendall(piece)
+                    sent[0] += len(piece)
+                stream.end_input()
+            except (BoxforkError, OSError) as e:
+                failed[0] = "%s: %s" % (type(e).__name__, e)
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
+        deadline = time.monotonic() + 60
+        while sent[0] < 4 << 20 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        sbx.pause()
+        paused_at = sent[0]
+        time.sleep(float(seconds))
+        during = sent[0] - paused_at
+        sbx.resume()
+        time.sleep(2)
+        stop.set()
+        sender.join(120)
+        counted, end = _counted(stream)
+    if failed[0]:
+        end = "the send failed: " + failed[0]
+    say(sent=sent[0], counted=counted, end=end, whole="yes" if counted == str(sent[0]) else "no", sent_while_paused=during)
 
 
 def check_twoway(sandbox_id, port, flowing):
@@ -888,6 +998,7 @@ CHECKS = {
     "gone": check_gone, "killed": check_killed, "closes": check_closes,
     "acloses": check_acloses, "cutcli": check_cutcli, "reset": check_reset,
     "listens": check_listens, "latency": check_latency, "twoway": check_twoway,
+    "idle": check_idle, "paused": check_paused,
 }
 
 

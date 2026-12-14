@@ -10,7 +10,8 @@
 # sandbox with no network, a client that goes away, a kill under open
 # connections, a program that resets its connection, the wait for a port of
 # the examples of the documentation, a suspended sandbox that wakes, what
-# the route refuses, and the time of one small request. The docker command
+# the route refuses, the time of one small request, and a client, a program
+# and a paused sandbox that take nothing for minutes. The docker command
 # then makes sure of the state from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh ports.sh
@@ -517,6 +518,33 @@ if [ -n "${conns_before:-}" ]; then
 	sleep 12
 	pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"
 	same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
+fi
+
+echo "== 13b. a program that reads nothing for 90 seconds, and a sandbox paused for 2 minutes, while the client sends"
+# A peer that is slow is not a peer that is gone, in the other direction as
+# well: no timer of a daemon or of a control service cuts it. Each sends
+# far more than the buffers on the way hold, and each must give every byte
+# and an ordinary end. A user timeout of TCP cut both at 60 seconds through
+# the control service. On Kubernetes the API service cuts bytes that waited
+# 45 seconds, as in 13, so these checks are for a daemon.
+counter="$((HTTP + 6))"
+if [ "$PLATFORM" = kubernetes ]; then
+	echo "      (on Kubernetes the stall of 45 seconds is a cut, as in 13: not checked here)"
+else
+	if sdk idle "$sb" "$counter" 90; then
+		same "a program that read nothing for 90 seconds counts every byte, and the stream ends in the ordinary way" \
+			"$(sdkfield end) $(sdkfield whole)" "clean yes"
+	else
+		bad "a program that reads nothing for 90 seconds"
+	fi
+	if sdk paused "$sb" "$counter" 120; then
+		echo "      $(sdkfield sent) bytes sent, $(sdkfield sent_while_paused) of them while the sandbox was paused"
+		same "a sandbox paused for 2 minutes while the client sent counts every byte after its resume, and the stream ends in the ordinary way" \
+			"$(sdkfield end) $(sdkfield whole)" "clean yes"
+	else
+		bad "a sandbox paused for 2 minutes while the client sends"
+	fi
+	same "and the sandbox runs again" "$(state "$sb")" "running"
 fi
 
 echo "== 14. a sandbox at its limit of sessions still runs, and refuses the next one"
