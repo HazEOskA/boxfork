@@ -1057,7 +1057,8 @@ _TCP_STATE = {"linux": (getattr(socket, "TCP_INFO", 11), 7), "darwin": (0x106, 0
 
 
 def reset_seen(sock: Any) -> bool:
-    """Whether the system reset the TCP connection under a plain socket.
+    """Whether the system reset the TCP connection under a socket, of TLS
+    or not.
 
     The system gives the reset of a connection to the first call after it,
     a read or a write, and the reads after that get the end of the stream.
@@ -1070,17 +1071,19 @@ def reset_seen(sock: Any) -> bool:
     It holds only while this side did not end its own write half: a
     connection whose two halves ended in the ordinary way is closed too. A
     side that ended its input sends nothing more, so its recv gets the reset
-    itself. A socket of TLS is not asked: a TLS stream without its goodbye
-    is a cut already (see :data:`BRIDGE_CUT_ERRORS`).
+    itself.
+
+    A socket of TLS is asked as well. A TLS stream without its goodbye is
+    an error of TLS on most versions of Python, but on 3.9 a read after a
+    send that took the reset gives an empty read: the end of the stream.
+    The state of the connection under TLS says the same there as without.
     """
-    if isinstance(sock, ssl.SSLSocket):
-        return False
     platform = "linux" if sys.platform.startswith("linux") else sys.platform
     if platform not in _TCP_STATE:
         return False
     option, closed = _TCP_STATE[platform]
     try:
-        state = sock.getsockopt(socket.IPPROTO_TCP, option, 1)
+        state = socket.socket.getsockopt(sock, socket.IPPROTO_TCP, option, 1)
     except (OSError, ValueError):
         return False
     return len(state) == 1 and state[0] == closed

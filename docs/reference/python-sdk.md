@@ -582,7 +582,8 @@ The forward does the same for its bridge, and resets its local client. This work
 A local program learns of a cut from the reset on its own connection. Its own write can take that reset before its read, as with any peer of TCP.
 The read then gets an end of the stream. So a program that sends while it reads must look at the result of its writes too.
 
-Over HTTPS, the TLS session that a send broke fails the next read, and each failure of TLS on an open bridge is `BridgeCut`.
+Over HTTPS, the TLS session that a send broke fails the next read on most versions of Python, and each failure of TLS on an open bridge is `BridgeCut`.
+On Python 3.9 the read after it gets an empty read in place of a failure. So the sync client asks for the state of the connection under TLS too.
 The async client needs no check: asyncio gives the failure of a send to the reader of the same connection.
 That failure is a reset on Linux and a broken pipe on macOS. The async client reads each of them as `BridgeCut`.
 
