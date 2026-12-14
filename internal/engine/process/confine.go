@@ -404,12 +404,22 @@ func (b *Box) mayWrite(p string) bool {
 // confineFor is the confinement of one process of the sandbox: a port
 // bridge's own where argv is the helper's bridge, and the sandbox's
 // otherwise. execCheck has already refused a bridge to a port that is not
-// the sandbox's.
-func (b *Box) confineFor(argv, env []string) guest.ConfineSpec {
+// the sandbox's. cwd is the directory the process starts in, and the folder
+// where it is empty.
+func (b *Box) confineFor(argv, env []string, cwd string) guest.ConfineSpec {
+	var spec guest.ConfineSpec
 	if _, ok := bridgePort(argv); ok {
-		return b.confineBridge(env)
+		spec = b.confineBridge(env)
+	} else {
+		spec = b.confine(env, false)
 	}
-	return b.confine(env, false)
+	if cwd != "" && cwd != b.Dir {
+		// PWD as well: the sandbox's own environment names the folder, and
+		// a shell takes PWD for where it is when PWD names that directory.
+		spec.Cwd = cwd
+		spec.Env = mergeEnv(spec.Env, []string{"PWD=" + cwd})
+	}
+	return spec
 }
 
 // mergeEnv puts what one command adds on top of the sandbox's own

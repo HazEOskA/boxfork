@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -355,8 +357,21 @@ func confine(spec ConfineSpec, argv []string) error {
 	if _, _, errno := syscall.RawSyscall(sysLandlockRestrictSelf, uintptr(ruleset), 0, 0); errno != 0 {
 		return fmt.Errorf("applying Landlock: %w", errno)
 	}
+	// After the user and Landlock, so that the directory to start in is
+	// entered with the rights of the sandbox and no others.
 	if err := syscall.Chdir(spec.Dir); err != nil {
 		return fmt.Errorf("entering the sandbox's folder: %w", err)
+	}
+	if spec.Cwd != "" {
+		if err := syscall.Chdir(spec.Cwd); err != nil {
+			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
+		}
+	}
+	// For the same reason here: the program is looked for with the rights
+	// of the sandbox, so the look-up reaches no file the sandbox could not.
+	prog, err := lookPath(argv[0], spec.Env)
+	if err != nil {
+		return err
 	}
 	filter, err := seccompFilter(spec.Network)
 	if err != nil {
@@ -367,8 +382,38 @@ func confine(spec ConfineSpec, argv []string) error {
 	}
 	// Last of all, and on this same thread, so that the program starts with
 	// every one of the steps above.
-	return fmt.Errorf("running %s: %w", argv[0], syscall.Exec(argv[0], argv, spec.Env))
+	return fmt.Errorf("running %s: %w", argv[0], syscall.Exec(prog, argv, spec.Env))
 }
+
+// lookPath is the file that runs for name, as a shell finds it: name itself
+// where it holds a slash, and otherwise the first file of that name that
+// this user may run, in a directory of the PATH of env. Only a directory
+// that starts at / counts, so that where a program starts does not change
+// which program it is.
+func lookPath(name string, env []string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	search := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			search = v
+		}
+	}
+	for _, dir := range filepath.SplitList(search) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && syscall.Access(p, accessExec) == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("running %s: no directory of the PATH of the sandbox (%s) holds a program of that name", name, search)
+}
+
+// accessExec is X_OK of access(2): may this user run the file.
+const accessExec = 1
 
 func prctl(option, arg uintptr) error {
 	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, option, arg, 0, 0, 0, 0); errno != 0 {

@@ -82,6 +82,7 @@ func TestCheckConfineSpecRefusesWhatWouldNotConfine(t *testing.T) {
 		"a user below zero":             func(s *ConfineSpec) { s.UID = -1 },
 		"no folder":                     func(s *ConfineSpec) { s.Dir = "" },
 		"a folder that is not a path":   func(s *ConfineSpec) { s.Dir = "sandboxes/abc" },
+		"a start that is not a path":    func(s *ConfineSpec) { s.Cwd = "work" },
 		"nothing to read":               func(s *ConfineSpec) { s.Read = nil },
 		"a port below one":              func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 0, Hi: 10}} },
 		"a port over the last one":      func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 1, Hi: 65536}} },

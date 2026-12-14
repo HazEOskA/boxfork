@@ -42,7 +42,14 @@ import (
 // found again keeps its first process, which runs the earlier helper's
 // init; every process started after the restart goes through this
 // launcher.
-const Version = "7"
+//
+// 8 lets the launcher start its target in a directory of the spec's own,
+// and find a target named without a slash on the PATH of the spec's
+// environment, both as the sandbox's user and under its rules. boxfork run
+// starts an agent of the container that way, in the copy of a project. The
+// mode puts the daemon's own launcher on the machine at its start, so no
+// earlier launcher gets such a spec.
+const Version = "8"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {

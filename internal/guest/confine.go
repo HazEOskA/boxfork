@@ -33,6 +33,12 @@ type ConfineSpec struct {
 	// Dir is the sandbox's folder: the working directory and the home of
 	// everything that runs in the sandbox.
 	Dir string `json:"dir"`
+	// Cwd is the directory the target starts in, where it is not Dir: a
+	// session that a client started in a directory of its own. The launcher
+	// enters it as the sandbox's user and under Landlock, so it is no right
+	// of its own: a directory that user may not enter stops the target, and
+	// one it may enter is no more open to it for being where it starts.
+	Cwd string `json:"cwd,omitempty"`
 	// Write are the paths the sandbox may write under, Read the paths it
 	// may read and run, and Devices the device files it may read, write
 	// and send an ioctl to. A path that is not under one of them cannot
@@ -153,6 +159,8 @@ func checkConfineSpec(spec ConfineSpec) error {
 		return fmt.Errorf("the confinement spec names user %d and group %d; nothing of a sandbox runs as root", spec.UID, spec.GID)
 	case spec.Dir == "" || spec.Dir[0] != '/':
 		return fmt.Errorf("the confinement spec names %q as the sandbox's folder, which is not an absolute path", spec.Dir)
+	case spec.Cwd != "" && spec.Cwd[0] != '/':
+		return fmt.Errorf("the confinement spec names %q as the directory to start in, which is not an absolute path", spec.Cwd)
 	case len(spec.Read) == 0:
 		return fmt.Errorf("the confinement spec names no path the sandbox may read, so nothing in it could run")
 	case spec.AnyPort && !spec.Network:

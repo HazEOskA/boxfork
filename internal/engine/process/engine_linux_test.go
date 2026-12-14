@@ -555,20 +555,21 @@ func TestTheEngineRefusesWhatItCannotConfine(t *testing.T) {
 		t.Errorf("asking for another user came back as %v, want a refusal that names the user", err)
 	}
 
-	// A program is named by its path: the launcher execs it and looks in no
-	// search path of its own, so a name alone would be started by nothing.
-	for _, argv := range [][]string{nil, {"sh", "-c", "id"}, {""}} {
+	// A process needs a program. A name without a slash is looked for on
+	// the PATH of the sandbox, so only no name at all is refused here;
+	// TestASessionFindsItsProgramAndStartsInItsDirectory has the look-up.
+	for _, argv := range [][]string{nil, {""}} {
 		stream, err := e.Exec(ctx, id, engine.ExecSpec{Argv: argv})
 		if err == nil {
 			stream.Close()
-			t.Errorf("%v was started in the sandbox, and it names no program by its path", argv)
+			t.Errorf("%v was started in the sandbox, and it names no program", argv)
 			continue
 		}
 		if !errors.Is(err, engine.ErrUnsupported) {
 			t.Errorf("starting %v came back as %v, want something a client is told it cannot have", argv, err)
 		}
-		if !strings.Contains(err.Error(), "path") {
-			t.Errorf("the refusal of %v does not say that a program is named by its path: %v", argv, err)
+		if !strings.Contains(err.Error(), "needs a program") {
+			t.Errorf("the refusal of %v does not say that a process needs a program: %v", argv, err)
 		}
 	}
 
@@ -1152,6 +1153,93 @@ func TestASessionThatIsClosedUnreadLeavesNoReaderBehind(t *testing.T) {
 	}
 	outW.Close()
 	errW.Close()
+}
+
+// A session finds its program on the PATH of the sandbox and starts in the
+// directory that it asks for, as boxfork run starts an agent of the
+// container in the copy of a project in the folder. The sandbox looks for
+// the program and enters the directory as its own user and under its own
+// rules, so a directory of another sandbox is no way in: the program does
+// not start at all.
+func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	a := createSandbox(t, e, "boxfork-sbx_cwda")
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_cwdb")
+	startSandbox(t, e, b)
+	dirA, dirB := boxOf(t, e, a).Dir, boxOf(t, e, b).Dir
+
+	// started runs a program in a sandbox, started in cwd, and gives back
+	// both outputs and the exit status.
+	started := func(id, cwd string, argv ...string) (string, int) {
+		t.Helper()
+		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting %q in %s: %v", argv, cwd, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", argv, err)
+		}
+		return string(out), code
+	}
+	// session runs one line of shell. The shell is named as a client names
+	// it, by a name and not by a path.
+	session := func(id, cwd, line string) (string, int) {
+		t.Helper()
+		return started(id, cwd, "sh", "-c", line)
+	}
+
+	if out, code := session(a, "", "mkdir work"); code != 0 {
+		t.Fatalf("making a directory in the folder: %d, %q", code, out)
+	}
+	work := filepath.Join(dirA, "work")
+	out, code := session(a, work, `pwd; echo "PWD=$PWD"; echo made >here`)
+	if code != 0 {
+		t.Fatalf("a session in %s ended with %d: %q", work, code, out)
+	}
+	if want := work + "\nPWD=" + work + "\n"; out != want {
+		t.Errorf("a session asked to start in %s said %q, want %q", work, out, want)
+	}
+	if got := read(t, filepath.Join(work, "here")); got != "made\n" {
+		t.Errorf("the file the session wrote where it started holds %q", got)
+	}
+
+	out, code = session(a, dirB, "pwd; ls")
+	if code == 0 {
+		t.Fatalf("a session of one sandbox started in the folder of another and said %q", out)
+	}
+	if !strings.Contains(out, "permission denied") || strings.Contains(out, dirB+"\n") {
+		t.Errorf("a session asked to start in the folder of another sandbox said %q, want the kernel's refusal and nothing of that folder", out)
+	}
+	if _, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", "pwd"}, WorkingDir: "work"}); !errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("a directory that is not a path was taken, or refused as %v", err)
+	}
+
+	// A name that no directory of the PATH holds starts nothing, and the
+	// error output says where it was looked for.
+	out, code = started(a, "", "no-such-program-of-the-container", "--version")
+	if code == 0 || !strings.Contains(out, "no directory of the PATH of the sandbox") {
+		t.Errorf("a program that is not there ended with %d and said %q", code, out)
+	}
+	// A path with a slash is that path, from where the program starts.
+	if out, code := session(a, "", `printf '#!/bin/sh\necho from-the-folder\n' >work/tool && chmod 755 work/tool`); code != 0 {
+		t.Fatalf("writing a program in the folder: %d, %q", code, out)
+	}
+	if out, code := started(a, work, "./tool"); code != 0 || out != "from-the-folder\n" {
+		t.Errorf("./tool in %s ended with %d and said %q", work, code, out)
+	}
 }
 
 // newEngine is an engine on a folder of its own, for a test that needs one

@@ -315,16 +315,16 @@ func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, er
 	if n.frozen {
 		return nil, errSaving(b)
 	}
-	if spec.WorkingDir != "" && spec.WorkingDir != b.Dir {
-		return nil, fmt.Errorf("%w: in the process isolation mode the working directory of a sandbox is its folder, %s, and not %s", engine.ErrUnsupported, b.Dir, spec.WorkingDir)
+	if spec.WorkingDir != "" && !strings.HasPrefix(spec.WorkingDir, "/") {
+		return nil, fmt.Errorf("%w: a process of a sandbox starts in a directory named by its path, and %q is not one", engine.ErrUnsupported, spec.WorkingDir)
 	}
 	// Whatever is asked for runs through the launcher as the sandbox's own
-	// user, so the program itself is not this engine's business. It has to
-	// be named by a path: the launcher execs it and looks in no search
-	// path of its own.
+	// user, so the program itself is not this engine's business. A name
+	// without a slash is looked for on the PATH of the sandbox, by the
+	// launcher and as that user, as a shell looks for it.
 	argv := spec.Argv
-	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") {
-		return nil, fmt.Errorf("%w: a process of a sandbox is started by its path, and %v is not one", engine.ErrUnsupported, argv)
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf("%w: a process of a sandbox needs a program, and %v names none", engine.ErrUnsupported, argv)
 	}
 	if argv[0] == guest.Path && len(argv) > 1 {
 		switch argv[1] {
@@ -471,7 +471,7 @@ func (e *Engine) Exec(_ context.Context, id string, spec engine.ExecSpec) (*engi
 		io.Copy(errBuf, errR)
 		errR.Close()
 	}()
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), inR, outW, errW, nil)
 	// The ends the process holds are the process's own from here on.
 	inR.Close()
 	outW.Close()
@@ -514,7 +514,7 @@ func (e *Engine) ExecPipes(_ context.Context, id string, spec engine.ExecSpec) (
 		outW.Close()
 		return nil, err
 	}
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), inR, outW, errW, nil)
 	inR.Close()
 	outW.Close()
 	errW.Close()
@@ -562,7 +562,7 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 		slave.Close()
 		return nil, fmt.Errorf("setting the size of the sandbox's terminal: %w", err)
 	}
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), nil, nil, nil, slave)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), nil, nil, nil, slave)
 	// The terminal belongs to the program from here on. This daemon holds
 	// only the other end of it.
 	slave.Close()
