@@ -110,7 +110,7 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 |---|---|---|
 | CLI | [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go) | Each command, such as `boxfork create`, is one or more HTTP requests through `client.Client`. The command `boxfork exec` always asks for a streamed command (`Client.ExecStream`). |
 | Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. A sync client and an async client for `asyncio`, with the same calls. [_api.py](../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers for the two. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
-| TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP with the `fetch` of the runtime, and a socket of the runtime for a port bridge: `node:net` under Node, `Bun.connect` under Bun. It has the calls of the Python SDK; [reference/typescript-sdk.md](reference/typescript-sdk.md) gives the differences. |
+| TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP with the `fetch` of the runtime, with the limit of 300 seconds of that `fetch` off, and a socket of the runtime for a port bridge: `node:net` under Node, `Bun.connect` under Bun. It has the calls of the Python SDK; [reference/typescript-sdk.md](reference/typescript-sdk.md) gives the differences. |
 | MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go), [internal/mcp/scope.go](../internal/mcp/scope.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
 | tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools` and sends each tool call to `POST /v1/tools/{name}`. |
 | plain HTTP | Your code | Each program that has the API key can call the API. |
@@ -497,7 +497,8 @@ Source: `Manager.Exec` in [internal/sandbox/run.go](../internal/sandbox/run.go),
 3. `released` connects the close of the stream to the `done` function of `use`.
 4. `Exec` sends one `FrameSpec` frame. In the helper, `runCmd` calls `start`.
 5. `Server.exec` sends status 200 with the content type `application/x-ndjson`.
-6. `Server.exec` reads each event with `Process.Next` and writes it as one line of JSON. It flushes each line.
+6. A goroutine reads each event with `Process.Next`. `Server.exec` writes each event as one line of JSON, and flushes each line.
+   If the request has the header `X-Boxfork-Beat`, it writes an empty line after each 15 seconds without an event (`DefaultStreamBeat`). A proxy then keeps the connection.
 7. The events are `started`, `stdout`, `stderr` and `exit`. The output data is base64 text in the JSON.
 8. If the stream breaks after the status line, the daemon sends an event of type `error`.
 9. If the client goes away, `context.AfterFunc` closes the stream. The helper then kills the process group with `SIGKILL`.

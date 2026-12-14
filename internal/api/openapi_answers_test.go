@@ -579,6 +579,9 @@ func (f *openAPI) check(method, path string, resp *http.Response, body []byte) (
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		n := 0
 		for sc.Scan() {
+			if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+				continue // the empty line of a silent command, which a reader skips
+			}
 			v, err := decode(sc.Bytes())
 			if err != nil {
 				return mt, append(problems, "a line is not JSON: "+err.Error())

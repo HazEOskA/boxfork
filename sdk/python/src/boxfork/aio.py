@@ -58,7 +58,7 @@ class AsyncCommands:
         if not stream:
             return _api.checked(_api.command_result(await self._sb._conn.send(req)), check)
         events = _api.ExecStream(on_stdout, on_stderr)
-        async with self._sb._conn.open(req.method, req.path, json_body=req.json_body) as res:
+        async with self._sb._conn.open(req.method, req.path, json_body=req.json_body, headers=req.headers) as res:
             while True:
                 try:
                     line = await res.readline()

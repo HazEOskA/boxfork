@@ -24,6 +24,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | **A command fails** | | |
 | A command fails with `the command's connection to the sandbox was lost` | The container stopped, or a process in the sandbox killed the helper. | [A command fails: the connection was lost](#a-command-fails-the-connection-was-lost) |
 | A command fails with `the sandbox's helper did not answer for the command` | A process in the sandbox stopped or replaced the helper. | [A command fails: the helper did not answer](#a-command-fails-the-helper-did-not-answer) |
+| A long command that prints nothing fails with `was lost before the answer came`, `the connection ended before the command did` or `did not come from the boxfork daemon` | A proxy between the client and the daemon ended the connection, or a TypeScript SDK of 0.4.1 or earlier stopped the wait after 300 seconds. | [A long command was cut](#a-long-command-was-cut) |
 | A command cannot resolve a name, so `pip install` or `git clone` fails | Docker and the machine name no name server that a sandbox can reach. | [A sandbox does not resolve names](#a-sandbox-does-not-resolve-names) |
 | **A sandbox or a snapshot is not where you expect** | | |
 | A call fails with `no sandbox with that id` | The timeout of the sandbox ended. The default timeout is 5 minutes. | [A sandbox disappeared](#a-sandbox-disappeared) |
@@ -437,7 +438,8 @@ Thus a pool can have fewer waiting sandboxes for a short time after a restart.
 
 The sandbox exists, but a command in it fails.
 In the first two cases the daemon gives the error, and the command possibly ran: the daemon does not run it again.
-In the third case the command gives the error itself, because a name does not resolve in the sandbox.
+In the third case, the connection between the client and the daemon ended before the command did.
+In the last case the command gives the error itself, because a name does not resolve in the sandbox.
 
 ### A command fails: the connection was lost
 
@@ -501,6 +503,38 @@ To correct the problem:
 
 The flag `--connection-idle 0` of `boxfork serve` gives each command its own connection, so no kept connection exists.
 But each command then takes more time. [internals/kept-connection.md](internals/kept-connection.md#the-retire-behavior) gives the behavior and the measurements.
+
+### A long command was cut
+
+A command that prints nothing for a long time fails before its end, and the client gives one of these errors:
+
+- `the connection to the boxfork daemon at <address> was lost before the answer came`, from a command without a stream. The class is `DaemonUnreachable`.
+- `the connection ended before the command did; whether it finished is not known`, from a command with a stream and from `boxfork exec`.
+- `the answer 504 Gateway Time-out did not come from the boxfork daemon`, or the same with 502 or 503. The class is `APIError` with the code `http_error`.
+
+A TypeScript SDK of 0.4.1 or earlier gives a different error after exactly 300 seconds.
+Under Node, it is `UND_ERR_HEADERS_TIMEOUT`, or `terminated` from a stream. Under Bun, it is the code `23`, or `The operation timed out.` from a stream.
+
+These are the causes:
+
+- The `fetch` of Node and of Bun stops a request that gets no byte for 300 seconds. A TypeScript SDK of 0.4.1 or earlier keeps that limit. The SDK of this release turns it off.
+- A proxy or a load balancer between the client and the daemon ends a connection that carries no bytes for its idle time. For example, nginx ends it after 60 seconds (`proxy_read_timeout`).
+
+When the connection ends, the daemon stops the command, and the client does not send it again.
+A command without a stream sends nothing until its end. A stream gets an empty line after each 15 seconds without output, when the client and the daemon are of this release.
+
+To correct the problem:
+
+1. Find out if the command did its work before you run it again. The daemon stopped the command, but it can have done a part of its work.
+2. If you use the TypeScript SDK of 0.4.1 or earlier, install the SDK of this release.
+3. If a proxy is between the client and the daemon, run the command with a stream: `onStdout` in TypeScript, `on_stdout` in Python, or `boxfork exec`.
+   Upgrade the daemon and the client to this release. A client of 0.4.1 or earlier does not ask for the empty line.
+   A daemon of 0.4.1 or earlier does not send it.
+4. If you cannot use a stream, give the proxy an idle time longer than your longest command. For nginx, set `proxy_read_timeout`.
+5. For a command that runs for hours, start it in the background in the sandbox, and read its log later. Examples are `nohup make > /tmp/make.log 2>&1 &`, and the tool `sandbox_exec` with `background: true`.
+
+[http-api.md](reference/http-api.md#how-long-a-command-can-run) gives the time limits of a command.
+The messages come from [sdk/typescript/src/http.ts](../sdk/typescript/src/http.ts), [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py) and [internal/client/client.go](../internal/client/client.go).
 
 ### A sandbox does not resolve names
 

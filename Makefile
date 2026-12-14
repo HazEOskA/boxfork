@@ -153,11 +153,14 @@ test-behind-control: testserver control
 # run it before you push a change to a port bridge. It is not a part of
 # "make test", which needs no container engine. The tests run on a copy in
 # the container, without the node_modules of this machine, so the files of
-# this machine stay as they are.
+# this machine stay as they are. NODE gives another major version of Node,
+# for example NODE=20, and DOCKER another engine, for example DOCKER=podman.
+NODE ?= 24
+DOCKER ?= docker
 test-typescript-linux:
 	GOOS=linux CGO_ENABLED=0 go build -o bin/linux/boxfork-testserver ./cmd/boxfork-testserver
-	docker run --rm --init -v "$(CURDIR):/src:ro" -e BOXFORK_TESTSERVER=/w/bin/linux/boxfork-testserver node:22 sh -ec '\
-		npm install --global --silent bun@1.3.11; mkdir /w; \
+	$(DOCKER) run --rm --init -v "$(CURDIR):/src:ro" -e BOXFORK_TESTSERVER=/w/bin/linux/boxfork-testserver node:$(NODE) sh -ec '\
+		npm install --global --silent bun@1.3.11; node --version; mkdir /w; \
 		tar -C /src -cf - --exclude node_modules sdk docs/reference bin/linux | tar -C /w -xf -; \
 		cd /w/sdk/typescript; bun install --frozen-lockfile; bun run typecheck; bun test'
 

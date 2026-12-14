@@ -662,6 +662,12 @@ With `"stream": true`, the answer has the header `Content-Type: application/x-nd
 Each line is one JSON object, an event. The daemon sends each event immediately.
 The answer also has the headers `Cache-Control: no-store` and `X-Accel-Buffering: no`.
 
+A client can ask for an empty line after each 15 seconds without an event. A proxy that ends a connection with no traffic then keeps the connection.
+To ask, send the header `X-Boxfork-Beat` with any value, for example `X-Boxfork-Beat: 1`. A client that asks must skip an empty line.
+The answer then has the header `X-Boxfork-Beat` with the seconds of the beat, for example `15`.
+
+Without the header, each line is one JSON object, as before. The SDKs and the CLI of this release ask. Those of 0.4.1 and earlier do not ask, and a daemon of 0.4.1 or earlier sends no empty line.
+
 | `type` | Other fields | Meaning |
 |---|---|---|
 | `started` | `pid` (integer) | The process exists. |
@@ -679,6 +685,7 @@ Rules for the stream:
 - If the stream ends without an `exit` event or an `error` event, the client does not know if the command ended.
 - If the client closes the connection, the daemon stops the command.
 - A streamed command does not use the kept connection.
+- [How long a command can run](#how-long-a-command-can-run) gives the time limits.
 
 ```sh
 curl -N -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/exec \
@@ -692,6 +699,23 @@ curl -N -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/exec \
 {"type":"stderr","data":"dHdvCg=="}
 {"type":"exit","exit_code":0}
 ```
+
+#### How long a command can run
+
+A command runs until it ends, until its own `timeout_seconds`, or until its sandbox ends. The output of the command has no effect on these limits.
+A sandbox ends at the end of its life, which its own `timeout_seconds` sets, or when a client kills it.
+The daemon sets no other time limit on the request. A running command keeps the sandbox from the idle time of `suspend_after_seconds`.
+
+Something between the client and the daemon can end the connection first, for example a proxy or a load balancer.
+Many proxies end a connection that carries no bytes for a time, for example nginx after 60 seconds (`proxy_read_timeout`).
+When the connection ends, the daemon stops the command.
+
+- Without a stream, the daemon sends nothing until the command ends. The proxy must permit an idle time longer than the longest command.
+- With a stream and the header `X-Boxfork-Beat`, the daemon sends an empty line after each 15 seconds without an event. An idle time of 30 seconds or more is sufficient.
+- A client of 0.4.1 or earlier does not ask for the empty line. Behind a proxy with a limit of idle time, upgrade it.
+
+A proxy that waits too long for the head of an answer often answers 502, 503 or 504 itself. Its body is then not an error of the daemon.
+[Decision 44](../decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
 
 ## Terminals
 
