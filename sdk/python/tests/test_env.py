@@ -563,12 +563,16 @@ class TestVecEnvClose(Base):
         self.assertEqual((self.live(), threads_of_the_envs()), ([], []))
 
     def test_ctrl_c_during_a_reset_leaves_nothing(self):
-        """The creates run in the threads of the vector: close() waits for
-        them and kills what they made."""
+        """The calls of start run in the threads of the vector. Each one does
+        work of its own after its command, as a client does: close() waits
+        for that work, and no thread stays."""
         started = self.announcing()
 
         def start(sbx):
-            sbx.run("echo go > %s; sleep 30" % started.path)
+            try:
+                sbx.run("echo go > %s; sleep 30" % started.path)
+            finally:
+                time.sleep(1)  # the work of the client after its command
             return "start"
 
         def interrupt():
