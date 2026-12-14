@@ -30,7 +30,7 @@ boxfork kill $id
 ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
 export BOXFORK_URL=http://127.0.0.1:7070
 export BOXFORK_API_KEY=<the key from step 2>
-pip install boxfork
+python3 -m venv .venv && . .venv/bin/activate && pip install boxfork
 ```
 
 ## In short
@@ -429,7 +429,7 @@ The tools of Docker can save images and volumes, but this page does not describe
 
 | Event | What happens to the sandboxes |
 |---|---|
-| The daemon restarts, stops with an error or gets an upgrade | They continue to run, and the daemon finds them again at its start. A command that a client ran through the API at that time ends. |
+| The daemon restarts, stops with an error or gets an upgrade | They continue to run with their files, and the daemon finds them again at its start. These end: each open terminal session of `boxfork shell`, each connection of a port bridge, and each command that a client ran through the API at that time, also a command that streams its output. Open the terminal session again after the start. `boxfork port-forward` keeps its local port, and a new connection gets a new bridge. |
 | Docker restarts, or the machine restarts | Each sandbox ends. Snapshots, volumes, the API key and the settings stay. |
 | The timeout of a sandbox passes | The sandbox ends. The default timeout is 5 minutes. |
 | A sandbox uses all its memory | The sandbox ends. |
@@ -446,7 +446,9 @@ Run the install command again on the machine:
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
 ```
 
-- The installer upgrades boxfork in place. The sandboxes continue to run, and the service keeps its settings.
+- The installer upgrades boxfork in place. The sandboxes continue to run with their files, and the service keeps its settings.
+- The restart of the daemon ends each open terminal session, each connection of a port bridge, and each command that runs at that time.
+  After the upgrade, open the terminal session again, and run such a command again. [Restarts and upgrades](#restarts-and-upgrades) gives each case.
 - For a specific release, use `download/<tag>` in place of `latest/download`.
   To go back to 0.4.1 or earlier, read [Go back to 0.4.1 or earlier](#go-back-to-041-or-earlier) first.
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.

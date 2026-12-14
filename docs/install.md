@@ -162,7 +162,9 @@ Run `sh install.sh --help` to see the options.
 
 The installer does not install the NVIDIA *driver* itself, so start from a machine image that includes the driver.
 
-When you run the installer again, it upgrades boxfork in place: the sandboxes continue to run, and the service keeps its settings.
+When you run the installer again, it upgrades boxfork in place: the sandboxes continue to run with their files, and the service keeps its settings.
+The restart of the daemon ends each open terminal session, each connection of a port bridge, and each command that runs at that time.
+After the upgrade, open the terminal session again. [Restarts and upgrades](self-hosting.md#restarts-and-upgrades) gives each case.
 
 If the service that the installer set up does not answer, the installer gives a warning and still ends with success.
 If a script must know about this condition, add `--require-daemon`: with it, a service that does not answer is a failure.
@@ -558,7 +560,7 @@ sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz \
 ```
 
 The daemon creates the volume on the first start and keeps it during upgrades.
-The section about volumes in the README shows how to fill it.
+[One model cache for every sandbox](guide.md#one-model-cache-for-every-sandbox) in the guide shows how to fill it.
 The volume is in the storage of Docker, so the disk of that storage needs the space, and `docker volume inspect boxfork-vol-models` shows the location.
 
 ## As a container

@@ -44,7 +44,7 @@ Run only code that you trust in those containers.
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh # the CLI and boxfork mcp on a Mac
-pip install boxfork                                                                             # the Python SDK
+python3 -m venv .venv && . .venv/bin/activate && pip install boxfork                            # the Python SDK
 ```
 
 Your laptop needs only a client. From release 0.5.0, the second command puts the CLI and `boxfork mcp` in `~/.local/bin` on a Mac, without `sudo`.
@@ -58,7 +58,9 @@ from boxfork import Sandbox
 with Sandbox.create("python:3.12") as sbx:
     sbx.files.write("/work/hello.py", "print('hello')")
     print(sbx.run("python3 /work/hello.py").stdout)
-    copies = sbx.fork(2)          # two sandboxes with the same files
+    for copy in sbx.fork(2):      # two sandboxes with the same files
+        print(copy.run("python3 /work/hello.py").stdout)
+        copy.kill()
 ```
 
 On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
@@ -221,6 +223,8 @@ boxfork kill <id>
 ### Use it from Python
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install boxfork
 ```
 
@@ -427,7 +431,7 @@ boxfork kill $id
 ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
 export BOXFORK_URL=http://127.0.0.1:7070
 export BOXFORK_API_KEY=<the key from step 2>
-pip install boxfork
+python3 -m venv .venv && . .venv/bin/activate && pip install boxfork
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
 ```
 

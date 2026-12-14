@@ -290,6 +290,7 @@ The agent reads the same text as you, and the skill tells it what to do. These a
 | `claude mcp list` shows `Failed to connect` with `ENOENT: Executable not found in $PATH` | `boxfork` is not on the `PATH` of the shell that started Claude Code. | Install the client, or add its folder to the `PATH`. Then start Claude Code again. |
 | A tool call gives `boxfork mcp cannot call a daemon: no API key` | No key in the environment, and no key file of a local daemon. | Set `BOXFORK_API_KEY`. For a daemon on a different machine, set `BOXFORK_URL` also. Then start Claude Code again. |
 | A tool call gives `could not be reached` | No daemon answers at the address. If the text says `This is the default address`, `BOXFORK_URL` is not set. | Start the daemon or the tunnel, or set `BOXFORK_URL`. Then start Claude Code again. |
+| A tool call gives `could not be reached` with `tls: failed to verify certificate` | The daemon serves HTTPS with a certificate that no authority that this computer trusts signed. | Copy the certificate file of the daemon to this computer, and set `BOXFORK_PIN_CERT` to its path. The installer names the file in its last lines: `The API is served over HTTPS, with <file>`. Then start Claude Code again. |
 | A tool call gives `The boxfork daemon refused the call:` and the key is wrong | The daemon does not accept the key. | Set the correct key in `BOXFORK_API_KEY`. Then start Claude Code again. |
 
 A variable that you set after the start does not get to the running `boxfork mcp`. Thus each fix needs a new start of Claude Code.

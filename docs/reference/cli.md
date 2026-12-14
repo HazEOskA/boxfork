@@ -549,6 +549,10 @@ $ boxfork run --no-copy --image alpine:3.21 -- sh
 The first example keeps the sandbox and says where the work is.
 The second one brings the work to `./work` and removes the sandbox.
 
+The third example has no network, and the setup line of the recipe runs in that same sandbox.
+Thus a first run with `--no-network` cannot install the program, and it stops with the status of the setup.
+Run the recipe one time without `--no-network` first. That run keeps the setup in a snapshot, and a later run with `--no-network` starts from it.
+
 The exit status of `boxfork run`:
 
 | Result | Exit status | Message on the standard error output |
@@ -1041,6 +1045,7 @@ A directory out of a sandbox:
 ```sh
 $ boxfork cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
 $ boxfork cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
+$ mkdir -p out
 $ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work/result.json ./out/
 $ boxfork cp ./service sbx_k3v7q2mzj5xw4n6a:/work
 $ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work ./work-out
@@ -1048,6 +1053,7 @@ $ boxfork cp --with-git sbx_k3v7q2mzj5xw4n6a:/work ./work-with-git
 ```
 
 A copy of one file prints nothing when it is successful.
+A path that ends in `/` names a directory, and the file goes into it with its own name. Make the directory before the copy.
 A copy of a directory writes its lines on the standard error output.
 
 On a daemon with `--isolation process`, a sandbox writes only in its folder and in the volumes that it mounts read-write.
@@ -1438,7 +1444,6 @@ The mode is for your own code; [configuration.md](configuration.md#the-process-m
 The CLI does not have a command for each route of the HTTP API. These operations are not in the CLI:
 
 - get one sandbox by its identifier
-- set a new timeout for a sandbox
 - list, describe, remove or rename files, and make a directory
 - give metadata to a sandbox, a snapshot or a fork
 - ask for a GPU by model or by memory

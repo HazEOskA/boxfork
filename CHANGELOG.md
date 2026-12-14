@@ -195,6 +195,12 @@ These changes are planned for release 0.5.0.
 
 ### Fixed
 
+- The examples of the documentation run as printed on a daemon with its defaults, and close what they make.
+  The examples of the TypeScript SDK use `finally` in place of `await using`, which Node 20 and Node 22 cannot parse.
+  Each example names an image that has the programs that it runs, and a folder that exists or that it makes.
+  The proof script [scripts/proof/docs_examples.py](scripts/proof/docs_examples.py) runs each marked example against a real daemon, with Python, Node 20, the newest Node and Bun.
+- The first command of the skill for agents runs on the default image `ubuntu:24.04`. The skill says what that image has and does not have.
+- The steps to install the Python SDK use a virtual environment. On Ubuntu 24.04, `pip install` outside one stops with `externally-managed-environment`.
 - The package of the TypeScript SDK carries the file `LICENSE`, as the two Python packages do.
 - `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
   Before, a program in the sandbox changed a file to a link after the listing.

@@ -22,11 +22,18 @@ The repository also has a TypeScript SDK in `sdk/typescript`, with the calls of 
 ## Installation
 
 The SDK needs Python 3.9 or later. It has no dependencies.
-Install it from PyPI:
+Install it from PyPI, in a virtual environment:
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install boxfork
 ```
+
+The virtual environment is necessary on a system that manages its own Python, for example Ubuntu 24.04.
+There, `pip install` outside a virtual environment stops with the error `externally-managed-environment`.
+On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv`. Install it one time with `sudo apt install python3-venv`.
+A new Ubuntu 24.04 also has no `pip` command until you activate the environment.
 
 The package name is `boxfork`. Each release of boxfork publishes the package with the version of the release.
 The version is also available as `boxfork.__version__`.
@@ -284,6 +291,7 @@ with Sandbox.create("python:3.12") as sbx:
 
 later = Sandbox.create(snapshot=snapshot)
 later.kill()
+snapshot.delete()
 ```
 
 ## Commands
@@ -336,7 +344,7 @@ print(result.stdout, result.exit_code)
 sbx.run(["python3", "-c", "import sys; print(sys.version)"], check=True)
 sbx.run("pip install numpy", on_stdout=print, timeout=300)
 sbx.run("wc -c", stdin=b"\x00\x01\x02")
-sbx.run("make test", cwd="/work", env={"STAGE": "test"})
+sbx.run("pwd", cwd="/tmp", env={"STAGE": "test"})
 ```
 
 ### `CommandResult`
@@ -1707,13 +1715,14 @@ with Toolkit(image="python:3.12") as kit:
         messages.append(result.as_openai_message())
 ```
 
-A direct call, without a model:
+A direct call, without a model. The image must have the programs that the calls run.
+The default image of a daemon with its defaults, `ubuntu:24.04`, has no `python3`, so this example gives the image:
 
 <!-- example: python; prints: Python 3 | 42 -->
 ```python
 from boxfork import Toolkit
 
-with Toolkit() as kit:
+with Toolkit(image="python:3.12-slim") as kit:
     result = kit.run_tool("sandbox_exec", {"command": "python3 --version"})
     print(result.text)
     print(result.is_error, result.code, kit.sandboxes)

@@ -134,9 +134,12 @@ Each copy has `/work/data.csv`. A change in one copy does not go to the other co
 
 <Steps>
 
-1. Install the Python SDK from PyPI:
+1. Install the Python SDK from PyPI, in a virtual environment.
+   On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv` first: `sudo apt install python3-venv`.
 
    ```sh
+   python3 -m venv .venv
+   . .venv/bin/activate
    pip install boxfork
    ```
 

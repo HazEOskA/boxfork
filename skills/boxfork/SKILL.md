@@ -77,15 +77,26 @@ Do the work in these steps:
 3. Read the output and the files.
 4. Kill each sandbox that you created.
 
-With the MCP tools, the first call without a `sandbox_id` creates the sandbox of the session.
+With the MCP tools, the first call without a `sandbox_id` creates the sandbox of the session, from the default image.
 
 <!-- example: mcp sandbox_exec; prints: exit code: 0 | 42 -->
 ```json
-{"command": "python3 -c 'print(6 * 7)'"}
+{"command": "echo $((6 * 7))"}
 ```
 
 Send these arguments to `sandbox_exec`. The result starts with `exit code: 0` and has `42` in `stdout`.
-Call `sandbox_create` only for a specific image, a GPU, more memory or a second sandbox. Then give its `sandbox_id` in each call.
+
+On a daemon with its defaults, the default image is `ubuntu:24.04`.
+It has `sh`, `bash`, `perl`, `ps`, `tar`, `grep`, `sed` and the other core tools.
+It does not have `python3`, `pip`, `node`, `git`, `curl` or `make`, and it has no folder `/work`. A write of a file makes the folders of its path.
+
+Call `sandbox_create` for a specific image, a GPU, more memory or a second sandbox. Then give its `sandbox_id` in each call.
+For Python, create the sandbox with these arguments, and run `python3` in it:
+
+<!-- example: mcp sandbox_create; prints: sbx_ -->
+```json
+{"image": "python:3.12-slim"}
+```
 
 With the CLI:
 
