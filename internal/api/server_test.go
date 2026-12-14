@@ -492,6 +492,41 @@ func TestExecStream(t *testing.T) {
 	}
 }
 
+// The stream of a command that prints nothing carries an empty line each
+// beat, so that a proxy that ends an idle connection does not end it. The
+// lines of events are as they were, and the empty ones come only while the
+// command is silent.
+func TestTheStreamOfASilentCommandCarriesAnEmptyLineEachBeat(t *testing.T) {
+	c := newServer(t, func(s *Server) { s.StreamBeat = 50 * time.Millisecond })
+	sb := c.create(nil)
+	resp := c.stream(context.Background(), "/v1/sandboxes/"+sb.ID+"/exec", map[string]any{"cmd": "sleep 0.5; echo done", "stream": true})
+	defer resp.Body.Close()
+	var lines []string
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if sc.Text() == "" {
+			lines = append(lines, "")
+			continue
+		}
+		var ev event
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatalf("bad line %q: %v", sc.Text(), err)
+		}
+		lines = append(lines, ev.Type)
+	}
+	// started, then the silence of 0.5 s: about ten beats of 50 ms.
+	empty := 0
+	for _, l := range lines[1 : len(lines)-2] {
+		if l != "" {
+			t.Fatalf("the lines are %q: an event in the silence", lines)
+		}
+		empty++
+	}
+	if lines[0] != "started" || lines[len(lines)-2] != "stdout" || lines[len(lines)-1] != "exit" || empty < 3 {
+		t.Fatalf("the lines are %q, want started, the empty lines of the silence, stdout and exit", lines)
+	}
+}
+
 func TestHangingUpStopsTheCommand(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)

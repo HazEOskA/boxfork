@@ -122,7 +122,17 @@ type Server struct {
 	MaxOutput int
 	// MaxUpload caps one file upload, in bytes.
 	MaxUpload int64
+	// StreamBeat is the longest time that the stream of a command goes
+	// without a line; zero is DefaultStreamBeat.
+	StreamBeat time.Duration
 }
+
+// DefaultStreamBeat is how long the stream of a silent command goes without
+// a line before the daemon sends an empty one. A proxy or a load balancer
+// ends a connection that carries nothing for its idle time, often 60
+// seconds, and with it the command. A reader of the stream skips the empty
+// line, as each client of each release does.
+const DefaultStreamBeat = 15 * time.Second
 
 const maxJSONBody = 8 << 20
 
@@ -922,18 +932,56 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("X-Accel-Buffering", "no") // ask proxies not to hold lines back
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	enc := json.NewEncoder(w)
-	send := func(ev event) bool {
-		if enc.Encode(ev) != nil {
-			return false
-		}
-		if flusher != nil {
+	flushed := func(err error) bool {
+		if err == nil && flusher != nil {
 			flusher.Flush()
 		}
-		return true
+		return err == nil
 	}
+	enc := json.NewEncoder(w)
+	send := func(ev event) bool { return flushed(enc.Encode(ev)) }
+
+	// The events come from a goroutine, so that a silent command's stream
+	// gets an empty line each beat. The goroutine ends when the handler
+	// does: the deferred Close ends the read it waits in.
+	type next struct {
+		ev  sandbox.Event
+		err error
+	}
+	events, done := make(chan next), make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			ev, err := p.Next()
+			select {
+			case events <- next{ev, err}:
+			case <-done:
+				return
+			}
+			if err != nil || ev.Type == "exit" {
+				return
+			}
+		}
+	}()
+	beat := s.StreamBeat
+	if beat <= 0 {
+		beat = DefaultStreamBeat
+	}
+	quiet := time.NewTimer(beat)
+	defer quiet.Stop()
 	for {
-		ev, err := p.Next()
+		var got next
+		select {
+		case got = <-events:
+		case <-quiet.C:
+			if _, err := io.WriteString(w, "\n"); !flushed(err) {
+				return nil
+			}
+			quiet.Reset(beat)
+			continue
+		}
+		quiet.Reset(beat)
+		ev, err := got.ev, got.err
 		if err != nil {
 			if ctx.Err() == nil {
 				// The status line is already sent, so the failure is an event.
