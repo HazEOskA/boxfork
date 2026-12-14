@@ -88,7 +88,9 @@ Rules:
 - The key file is `api-key` in the data directory of the daemon.
 - The data directory is `BOXFORK_DATA_DIR`. Without that variable, it is `/var/lib/boxfork` for the root user and `~/.boxfork` for other users.
 - If the SDK finds no key, it throws `BoxforkError`. If the address is wrong, it throws `BoxforkError`.
-- The SDK does not set a time limit on a request. The daemon controls the time limits of sandboxes and commands.
+- The SDK sets no time limit on a request. The daemon controls the time limits of sandboxes and commands.
+  The `fetch` of Node and of Bun stops a request that gets no byte for 300 seconds. The SDK turns that limit off for each of its requests.
+  [How long a command can run](#how-long-a-command-can-run) gives the details.
 - The SDK does not follow a redirect. It throws `APIError` with the code `http_error`.
 - An object of the SDK does not show the key when you log it or convert it to JSON.
 - The SDK uses the `fetch` of the runtime. Bun sends a request through a proxy that the environment names, and so does Node with `NODE_USE_ENV_PROXY=1`.
@@ -283,7 +285,8 @@ Errors:
 | `CommandError` | `check` is `true`, and the command ended with an exit code other than 0, a signal or a time limit. |
 | `BoxforkError` | The sandbox cannot start the command, or the stream ended before the command did. |
 | `NotFound` | The sandbox does not exist. |
-| `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. |
+| `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. A proxy that gives 502, 503 or 504 also gives this error, with `code` `http_error`. |
+| `DaemonUnreachable` | The connection ended before the answer came. The daemon can have run the command, and the SDK did not send it again. |
 
 ```ts
 import { Sandbox } from "boxfork";
@@ -296,6 +299,28 @@ await sbx.run("echo installed", { onStdout: (text) => process.stdout.write(text)
 await sbx.run("wc -c", { stdin: new Uint8Array([0, 1, 2]) });
 await sbx.run("pwd", { cwd: "/work", env: { STAGE: "test" } });
 ```
+
+### How long a command can run
+
+A command runs until it ends, until its `timeout`, or until its sandbox ends. The output of the command has no effect on these limits.
+The SDK sets no time limit of its own, with a stream and without one, also in the tool kit and in `runSteps`.
+
+The `fetch` of each runtime has a limit that the SDK turns off for each of its requests:
+
+| Runtime | The limit of `fetch` | What the SDK does |
+|---|---|---|
+| Node | 300 seconds without the head of the answer, and 300 seconds between two parts of its body | It sends each request through the dispatcher of Node's `fetch`, with `headersTimeout` and `bodyTimeout` 0. |
+| Bun | 300 seconds without a byte | It gives `fetch` the option `timeout: false`. |
+
+Something between the SDK and the daemon can end the connection first, for example a proxy or a load balancer. When the connection ends, the daemon stops the command.
+
+- Without `onStdout` and `onStderr`, the daemon sends nothing until the command ends. A proxy that ends a connection with no traffic, for example nginx after 60 seconds, then ends the command.
+  The SDK throws `DaemonUnreachable`, or `APIError` for the 502, 503 or 504 of the proxy. The message says that something between the two can be the cause.
+- With `onStdout` or `onStderr`, the daemon sends an empty line after each 15 seconds without output, and the SDK skips it. A proxy then must permit an idle time of 30 seconds or more.
+  A daemon of 0.4.1 or earlier does not send the empty line.
+
+To run a long silent command through a proxy, give `onStdout`. Or let the proxy keep a connection with no traffic for longer than the command.
+The page [http-api.md](http-api.md#how-long-a-command-can-run) gives the limits of the daemon, and [decision 44](../decisions.md#44-no-client-stops-the-wait-for-a-command-and-the-stream-of-a-silent-command-gets-an-empty-line-each-15-seconds) gives the reasons.
 
 ### `CommandResult`
 
@@ -1053,6 +1078,9 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 - `Snapshot` has no method to get one snapshot by its identifier. Use `Snapshot.list()`.
 - `GPU` does not have the `memory_used_mb` and `utilization_pct` fields of the HTTP API.
 - A `SandboxInfo` does not change after the read.
+- The SDK waits as long as the daemon takes. If the daemon stops but its connection stays open, the SDK waits until TCP finds that the connection is dead.
+- Under Node, the SDK finds the dispatcher of `fetch` in globals of undici that Node does not document.
+  If a version of Node has no such global, the limit of 300 seconds stays, and `test/long.test.ts` fails.
 
 ## Not proven
 
@@ -1073,3 +1101,7 @@ Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) has the list of the 
 - No test crashed the machine of a daemon under a bridge.
 - The tests run the examples of this page against the test server, which runs each command on the machine of the test. No example ran on a daemon with gVisor.
 - Deno is not proven. It gets the transport of Node, through its `node:net`.
+- A command that printed nothing for 330 seconds ran to its end under Node 26.14.0 and Bun 1.3.11. A command of 20 minutes did too.
+  Both ran directly and through a control service.
+  Before this change, `fetch` stopped each one after 300 seconds. The runs used the test server on macOS and [scripts/proof/long-command.sh](../../scripts/proof/long-command.sh).
+- The globals of the dispatcher, with a limit of one second, ran on Node 20, 22, 24 and 26. Bun 1.3.11 cannot lower its limit, so no fast test holds the change under Bun.

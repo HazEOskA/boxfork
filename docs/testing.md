@@ -431,6 +431,13 @@ Other scripts do checks only, through a client:
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
 
+The script [scripts/proof/long-command.sh](../scripts/proof/long-command.sh) needs no engine either.
+It runs one command that prints nothing for 330 seconds through each client and each mode at once.
+It does this against a test server, and through a control service.
+The clients are the TypeScript SDK under Node and under Bun, the two Python clients, `boxfork exec` and `boxfork mcp`.
+
+Each command must run one time to its end. `SECONDS_SILENT` gives a different time. CI does not run it, because it takes more than 5 minutes.
+
 `ports.sh`, `shell.sh` and `control-cuts.sh` also run through a control service: give them its address as `URL` and its key as `KEY`.
 The script [scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) does this with `CONTROL=yes`.
 It starts a `boxfork-control` with HTTPS in the container of its client, and the API service joins it.
