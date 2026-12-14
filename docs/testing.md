@@ -428,7 +428,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/upgrade.sh](../scripts/proof/upgrade.sh) | The HTTP API and the CLI, with `docker` to look from the outside | An upgrade from a daemon of 0.4.1 or earlier and a downgrade back, on one data directory and one Docker, with the sandboxes and the volumes of the earlier build. See [What `upgrade.sh` proves](#what-upgradesh-proves). |
 | [scripts/proof/two-daemons.sh](../scripts/proof/two-daemons.sh) | The HTTP API and the CLI of two daemons that the script starts, with `docker` to look from the outside | What two daemons on one Docker share and keep apart, and a lost or restored state file. See [What `two-daemons.sh` proves](#what-two-daemonssh-proves). |
 | [scripts/proof/docs_examples.py](../scripts/proof/docs_examples.py) | The Python SDK, the TypeScript SDK on three runtimes, the CLI and `boxfork mcp` | Each example of the documentation that a marker names runs as printed, prints what the page says, and leaves nothing. See [The examples of the documentation](#the-examples-of-the-documentation). |
-| [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut, and no session, no connection and no helper of a session may be left. The header of the script gives the command of each cut. |
+| [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut within 60 seconds, and no session, no connection and no helper of a session may be left. A cut of the daemon, of the join or of the control service must close each connection between the daemon and the control service. The header of the script gives the command of each cut. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
@@ -857,8 +857,15 @@ Then it runs `make test-behind-control`: the port tests of the two SDKs through 
 The job `a control service in front of one daemon` installs a release with gVisor and starts a `boxfork-control` on the runner.
 The daemon joins it at `127.0.0.2`, and the clients use `127.0.0.1`.
 Then `ports.sh`, `shell.sh` and [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) get only the address and the key of the control service.
-For the cut of the join connections alone, `control-cuts.sh` gets a rule of the firewall that resets the traffic of `127.0.0.2`.
 `systemd` starts the control service again after its kill and its stop, as it starts the daemon.
+
+For the cut of the join connections alone, `control-cuts.sh` gets `ss -K`, which destroys the end of the daemon of each connection to `127.0.0.2:7080`.
+The other end then gets a reset.
+A rule of the firewall that rejected both directions for 2 seconds was the first cut. It cut nothing when no packet passed between the two rules, because each rule dropped the resets of the other.
+In one run of CI, the bridge and the session then carried on for 30 minutes, until the timeout of the sandbox.
+
+Now a cut that leaves open a connection between the daemon and the control service fails at once.
+A round whose clients see no cut in 60 seconds also fails, and the script ends its clients.
 
 gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
 On 6 December 2026 the installer put gVisor `release-20261130.0` on the runner. Docker then listed the runtime `runsc`.
