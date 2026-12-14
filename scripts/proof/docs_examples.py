@@ -360,10 +360,22 @@ def run_mcp(ex, tmp, timeout):
     return expect(ex, 0, said), said
 
 
+def pages():
+    """The Markdown files of the repository: those that git tracks, or those of the tree without git."""
+    try:
+        listed = subprocess.run(["git", "ls-files", "*.md", "*.mdx"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        listed = []
+        for d, dirs, names in os.walk("."):
+            dirs[:] = [x for x in dirs if x not in ("node_modules", ".git", "dist")]
+            listed += [os.path.relpath(os.path.join(d, f)) for f in names if f.endswith((".md", ".mdx"))]
+    return sorted(f for f in listed if os.path.isfile(f))
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--list"]
-    files = args or [f for f in subprocess.run(["git", "ls-files", "*.md", "*.mdx"], stdout=subprocess.PIPE,
-                                               text=True, check=True).stdout.split() if os.path.isfile(f)]
+    files = args or pages()
     examples = [ex for f in files for ex in parse(f)]
     if "--list" in sys.argv:
         for ex in examples:
