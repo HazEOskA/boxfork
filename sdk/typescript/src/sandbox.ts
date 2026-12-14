@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { BoxforkError, fromResponse, NotFound } from "./errors.js";
-import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
+import { Connection, type ConnectionOptions, NO_LIMIT, sandboxPath } from "./http.js";
 import { forward, openPort, type PortForward, type PortStream } from "./ports.js";
 
 /** A GPU of the host. */
@@ -252,7 +252,14 @@ export class Commands {
     const reader = res.body!.getReader();
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        let piece: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          piece = await reader.read();
+        } catch (e) {
+          const cause = (e as { cause?: { code?: string } }).cause;
+          throw new BoxforkError(`${STREAM_CUT} (${cause?.code || (e as Error).message}). ${NO_LIMIT} ${STOPS}`);
+        }
+        const { done, value } = piece;
         pending += done ? lines.decode() : lines.decode(value, { stream: true });
         let end: number;
         while ((end = pending.indexOf("\n")) >= 0) {
@@ -288,9 +295,12 @@ export class Commands {
     } finally {
       reader.cancel().catch(() => {});
     }
-    throw new BoxforkError("the connection ended before the command did; whether it finished is not known");
+    throw new BoxforkError(`${STREAM_CUT}. ${NO_LIMIT} ${STOPS}`);
   }
 }
+
+const STREAM_CUT = "the connection ended before the command did; whether it finished is not known";
+const STOPS = "The daemon stops a command whose connection ends.";
 
 export interface WriteOptions {
   /** Make the file executable. */

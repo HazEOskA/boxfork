@@ -90,6 +90,48 @@ function exemptions(url: URL, env: Record<string, string | undefined>): string {
 
 export type Body = { json: unknown } | { bytes: Uint8Array | ReadableStream<Uint8Array>; length?: number };
 
+// The fetch of each runtime ends a request that waits 300 seconds for a byte:
+// Node's for the head of the answer and again between two pieces of its body,
+// Bun's for any byte. Measured on Node 26 and Bun 1.3.11. A command can print
+// nothing for longer, and an image can take longer to pull. The SDK sets no
+// limit of its own, as the Python SDK and the Go client set none: the daemon
+// ends a command at its timeout and with its sandbox.
+
+/** The dispatcher of Node's fetch: the one in the globals that Node itself reads, newest first. */
+interface Dispatcher {
+  dispatch(options: object, handler: object): boolean;
+}
+const NODE_DISPATCHERS = [Symbol.for("undici.globalDispatcher.2"), Symbol.for("undici.globalDispatcher.1")];
+
+function nodeDispatcher(): Dispatcher | undefined {
+  const globals = globalThis as unknown as Record<symbol, Dispatcher | undefined>;
+  return NODE_DISPATCHERS.map((key) => globals[key]).find((d) => typeof d?.dispatch === "function");
+}
+
+let unlimited: Promise<Dispatcher | undefined> | undefined;
+
+/**
+ * Under Node, a dispatcher that sends each request through Node's own, with
+ * its two timeouts off. It reads Node's own at each request, so a dispatcher
+ * that the program sets, for a proxy for example, stays in use. Node makes its
+ * own at its first fetch; one of a data: URL makes it without a connection.
+ * Where Node has none that it shows, fetch keeps its own limits.
+ */
+function untimed(): Promise<Dispatcher | undefined> {
+  unlimited ??= (async () => {
+    if (!nodeDispatcher()) await fetch("data:,").then((r) => r.arrayBuffer(), () => undefined);
+    if (!nodeDispatcher()) return undefined;
+    return { dispatch: (options, handler) => nodeDispatcher()!.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler) };
+  })();
+  return unlimited;
+}
+
+/** The statuses of a proxy that could not get the answer of the server behind it. */
+const GATEWAY = [502, 503, 504];
+
+/** What a connection that ended before its answer says about the cause. */
+export const NO_LIMIT = "The SDK sets no time limit: the daemon, or something between the two such as a proxy that ends a connection with no traffic, ended it.";
+
 /** The methods that change nothing at the daemon. A runtime can send such a request a second time with no harm. */
 const SAFE = ["GET", "HEAD"];
 
@@ -162,7 +204,10 @@ export class Connection {
     const headers: Record<string, string> = { Authorization: "Bearer " + this.#apiKey };
     // The daemon never redirects. Whatever does is not the daemon, and
     // following it would hand the key to wherever it points.
-    const init: RequestInit & { duplex?: "half" } = { method, headers, redirect: "manual" };
+    const init: RequestInit & { duplex?: "half"; timeout?: false; dispatcher?: Dispatcher } = { method, headers, redirect: "manual" };
+    const versions = process.versions as Record<string, string | undefined>;
+    if (versions.bun) init.timeout = false;
+    else if (versions.node && !("Deno" in globalThis)) init.dispatcher = await untimed();
     const once = !SAFE.includes(method);
     // Bun sends a request again when the kept connection that it took for it
     // closes before the answer: on each kept connection that it takes, then on
@@ -187,7 +232,7 @@ export class Connection {
       const reason = code || cause?.message || (e as Error).message;
       if (once && !NOT_SENT.test(code)) {
         throw new DaemonUnreachable(
-          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ` +
+          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NO_LIMIT} ` +
             "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
         );
       }
@@ -204,7 +249,11 @@ export class Connection {
     }
     if (res.status >= 400) {
       let code = "http_error";
-      let message = `the daemon answered ${res.status} ${res.statusText}`.trim();
+      const status = `${res.status} ${res.statusText}`.trim();
+      let message = GATEWAY.includes(res.status)
+        ? `the answer ${status} did not come from the boxfork daemon, which gives each error with a code: something between this program ` +
+          "and the daemon, such as a proxy, gave it, for example because it waits a shorter time for an answer than the request took"
+        : `the daemon answered ${status}`;
       try {
         const err = ((await res.json()) as { error?: { code?: string; message?: string } }).error;
         if (err?.code && err.message) [code, message] = [err.code, err.message];
