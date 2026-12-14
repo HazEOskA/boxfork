@@ -84,7 +84,6 @@ while [ "$i" -lt "$N" ]; do
 	cat "$T/time" >>"$T/pooled"
 	# The container of the sandbox handed out was running before the request.
 	cid="$(docker ps -q --no-trunc --filter "label=boxfork.id=$id")"
-	[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=boxfork-$id")"
 	if [ -n "$cid" ] && grep -qx "$cid" "$T/before"; then served=$((served + 1)); fi
 	call POST "/v1/sandboxes/$id/exec" '{"cmd":"true"}' >/dev/null
 	cat "$T/time" >>"$T/pooled-exec"
@@ -174,7 +173,6 @@ check "with the same eight containers as before" cmp -s "$T/before" "$T/after"
 id="$(call POST /v1/sandboxes "{\"image\":\"$IMAGE\",\"timeout_seconds\":300}" | field id)"
 echo "first create after the restart: $(awk '{ printf "%.1f ms", $1 * 1000 }' "$T/time")"
 cid="$(docker ps -q --no-trunc --filter "label=boxfork.id=$id")"
-[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=boxfork-$id")"
 check "it is one of them" grep -qx "$cid" "$T/before"
 call DELETE "/v1/sandboxes/$id" >/dev/null
 
