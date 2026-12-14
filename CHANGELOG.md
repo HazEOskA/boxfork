@@ -10,25 +10,6 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 These changes are planned for release 0.5.0.
 
-### Changed
-
-- The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
-  The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
-  **Change your scripts:** find the container of a sandbox with `docker ps -a --filter label=boxfork.id=<sandbox ID>`, not by its name.
-  At its start, the daemon renames each container of 0.4.1 or earlier that has the ID of its sandbox in its name. The sandboxes continue to run.
-
-  On Kubernetes, the API service gives its new Sandbox objects and their pods such names too. The ID of the sandbox is in `spec.labels` of the Sandbox object.
-- At its start, the daemon removes a container without a record only when the container has the mark of this daemon. The mark is in the new label `boxfork.daemon`.
-  It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID and the two marks. Before, it removed each such container, also those of a second daemon on the same engine.
-  The state file keeps the mark with the identity of the data directory, so a copy of the directory gets a mark of its own. Without the state file, the next start removes none of the containers of before: remove them by hand.
-
-  A start that drops a sandbox because its container stopped also removes that container. The trial containers of the checks of gVisor have the mark, so a start removes those that a daemon left.
-  A container that the daemon leaves can hold a volume, a snapshot or a GPU. The refusal of the call then names it and the command that removes it.
-
-  A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
-  [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
-  [Decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
-
 ### Added
 
 - The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
@@ -62,7 +43,7 @@ These changes are planned for release 0.5.0.
   [A run in the process isolation mode](docs/reference/cli.md#a-run-in-the-process-isolation-mode) gives each flag, and [decision 40](docs/decisions.md#40-boxfork-run-in-the-process-isolation-mode-an-agent-of-the-container-the-project-in-work-of-the-folder-and-a-launcher-that-enters-a-directory-and-finds-a-program) gives the reason.
 - In the process isolation mode, a terminal session starts in its `cwd`. It finds a program by its name on the `PATH` of the sandbox.
   `boxfork shell --cwd <dir>` and `boxfork shell <id> -- <program>` thus work in that mode as well.
-  The launcher does both as the user of the sandbox, after Landlock. The helper is now version 8.
+  The launcher does both as the user of the sandbox, after Landlock. For this, the helper of this release is version 8.
 
 - Environments for reinforcement learning and evaluation in the Python SDK: `Env` with `reset()` and `step(action)` on a sandbox, and `VecEnv` for N environments at the same time ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
   You give a function that brings a fresh sandbox to the start state, and a function that runs one action and returns a `Step`.
@@ -99,7 +80,7 @@ These changes are planned for release 0.5.0.
 - A port bridge and a terminal session on Kubernetes 1.30 and later ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
   `boxfork port-forward`, `boxfork shell`, and `forward` and `open_port` of the Python SDK now work against the API service of a cluster.
   Each session is one exec of the API server over a WebSocket, which carries each byte.
-  The helper is now version 7: a sandbox from a pod made before the upgrade gives the code `helper_too_old`.
+  For this, the helper got the mode `session` in its version 7. A sandbox from a pod made before the upgrade gives the code `helper_too_old`.
 
   The helper of a session carries the program in frames, and it ends only after the API service read the status of the program.
   Thus a client that pauses after the program ended still gets each byte and the status.
@@ -146,30 +127,24 @@ These changes are planned for release 0.5.0.
 - The code `control_stopping`, with the status 503: a control service that stops opens no session.
   The stop ends each terminal session with a cut frame that gives the reason, and each port bridge with a reset.
 
-### Security
-
-- The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
-  Before, a person who controlled the API service was able to run a program in the pod of the operator.
-  That program had the rights of the operator.
-
-  The value `execPolicy.enabled` is on by default, and it needs Kubernetes 1.30. On an older cluster the chart refuses to install until you set it to `false`.
-  The policy reads the new custom resource `SandboxPodSet`. Before `helm upgrade`, run `kubectl apply --server-side -f operator/chart/crds/`.
-  The list holds a maximum of 20,000 pods. A sandbox whose pod the full list leaves out gets 429 with the code `limit_reached` for each exec.
-- The helper reads the mark of a hangup from its input, so the audit log of the API server of Kubernetes does not keep it.
-- The API service takes no frame of the helper of a session larger than 32 KiB.
-  Before, a program in a sandbox wrote the header of a large frame to the output of its helper. The API service then kept that much memory for the session.
-  A larger header now cuts the session at once, and so does a frame that stays unfinished for 45 seconds.
-- A sandbox keeps its isolation ([#169](https://github.com/mvplab-ai/boxfork/issues/169)). Before, a daemon that started again with `--isolation container` reset or woke a sandbox under gVisor in a plain container.
-  That sandbox still reported `gvisor`. Now the daemon gives a sandbox no container of another isolation, in the two directions.
-  A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
-- The files of a snapshot start a sandbox only through the field `snapshot`. The field `image` gets 400 for them, by a name, an ID, a part of an ID, a digest or a tag.
-  Before, a request named the image of a snapshot by its ID. The sandbox then did not count as a user of the snapshot.
-- A body that gives one field more than one time gets 400 `invalid_request`, also in different cases of letters, for example `isolation` and `Isolation`.
-  Before, the daemon took the last value, and the control service sent the daemon a body with the fields in a different sequence.
-  Thus `{"isolation": "trusted", "Isolation": "gvisor"}` gave a sandbox under gVisor from a daemon, and a trusted sandbox through the control service.
-  Now the daemon and the control service refuse such a body with the same answer.
-
 ### Changed
+
+- The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
+  The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
+  **Change your scripts:** find the container of a sandbox with `docker ps -a --filter label=boxfork.id=<sandbox ID>`, not by its name.
+  At its start, the daemon renames each container of 0.4.1 or earlier that has the ID of its sandbox in its name. The sandboxes continue to run.
+
+  On Kubernetes, the API service gives its new Sandbox objects and their pods such names too. The ID of the sandbox is in `spec.labels` of the Sandbox object.
+- At its start, the daemon removes a container without a record only when the container has the mark of this daemon. The mark is in the new label `boxfork.daemon`.
+  It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID and the two marks. Before, it removed each such container, also those of a second daemon on the same engine.
+  The state file keeps the mark with the identity of the data directory, so a copy of the directory gets a mark of its own. Without the state file, the next start removes none of the containers of before: remove them by hand.
+
+  A start that drops a sandbox because its container stopped also removes that container. The trial containers of the checks of gVisor have the mark, so a start removes those that a daemon left.
+  A container that the daemon leaves can hold a volume, a snapshot or a GPU. The refusal of the call then names it and the command that removes it.
+
+  A daemon of 0.4.1 or earlier keeps the sandboxes of its state file after this build. It removes each container that it does not know.
+  [Go back to 0.4.1 or earlier](docs/self-hosting.md#go-back-to-041-or-earlier) says what a downgrade loses.
+  [Decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon) gives the reasons.
 
 - The daemon reads the files of `--tls-cert` and `--tls-key` again at the first connection after they change, and serves the new certificate with no restart.
   A renewal thus keeps the terminal sessions, the port bridges and the commands that stream. Until the key and the certificate agree, the daemon serves the certificate from before.
@@ -220,6 +195,7 @@ These changes are planned for release 0.5.0.
 
 ### Fixed
 
+- The package of the TypeScript SDK carries the file `LICENSE`, as the two Python packages do.
 - `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
   Before, a program in the sandbox changed a file to a link after the listing.
   The copy then got the file that the link named.
@@ -315,6 +291,29 @@ These changes are planned for release 0.5.0.
   Now the installer updates the package lists of only the sources that it needs, and continues. A warning gives each source that failed, with its file.
   The sources that it needs are those of the distribution, of Docker, of gVisor and of NVIDIA. If one of them fails, the installer stops, and the message names the source.
   The installer now waits only while a different program holds the package lists. The script of Docker also reads only the needed sources in that case.
+
+### Security
+
+- The chart holds the right of the API service on `pods/exec` to the pods of its sandboxes, with a ValidatingAdmissionPolicy ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
+  Before, a person who controlled the API service was able to run a program in the pod of the operator.
+  That program had the rights of the operator.
+
+  The value `execPolicy.enabled` is on by default, and it needs Kubernetes 1.30. On an older cluster the chart refuses to install until you set it to `false`.
+  The policy reads the new custom resource `SandboxPodSet`. Before `helm upgrade`, run `kubectl apply --server-side -f operator/chart/crds/`.
+  The list holds a maximum of 20,000 pods. A sandbox whose pod the full list leaves out gets 429 with the code `limit_reached` for each exec.
+- The helper reads the mark of a hangup from its input, so the audit log of the API server of Kubernetes does not keep it.
+- The API service takes no frame of the helper of a session larger than 32 KiB.
+  Before, a program in a sandbox wrote the header of a large frame to the output of its helper. The API service then kept that much memory for the session.
+  A larger header now cuts the session at once, and so does a frame that stays unfinished for 45 seconds.
+- A sandbox keeps its isolation ([#169](https://github.com/mvplab-ai/boxfork/issues/169)). Before, a daemon that started again with `--isolation container` reset or woke a sandbox under gVisor in a plain container.
+  That sandbox still reported `gvisor`. Now the daemon gives a sandbox no container of another isolation, in the two directions.
+  A reset or a wake of such a sandbox gets 409 `sandbox_stuck`, and the sandbox stays as it was.
+- The files of a snapshot start a sandbox only through the field `snapshot`. The field `image` gets 400 for them, by a name, an ID, a part of an ID, a digest or a tag.
+  Before, a request named the image of a snapshot by its ID. The sandbox then did not count as a user of the snapshot.
+- A body that gives one field more than one time gets 400 `invalid_request`, also in different cases of letters, for example `isolation` and `Isolation`.
+  Before, the daemon took the last value, and the control service sent the daemon a body with the fields in a different sequence.
+  Thus `{"isolation": "trusted", "Isolation": "gvisor"}` gave a sandbox under gVisor from a daemon, and a trusted sandbox through the control service.
+  Now the daemon and the control service refuse such a body with the same answer.
 
 ## 0.4.1 - 11 December 2026
 
