@@ -72,9 +72,11 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   One more gets 503 `cluster_busy` with `Retry-After: 5`. A cluster that does not answer the opening in 10 seconds gives 504 `cluster_not_answering`.
   So a cluster that stalls holds at most 32 places of `--max-sessions`, for 10 seconds each. The sessions to the other clusters keep the rest.
 - A port bridge and a terminal session leave one idle connection of their cluster for the ordinary calls. So a burst of sessions does not hold up a create or a get of the same cluster.
+  A session that finds only that connection idle for 10 seconds gets 503 `cluster_busy`, and the message says that it needs a second one.
 - The reason of a cut terminal session names no address of a computer.
   The control service, the daemon and the API service give a fixed reason for each kind of cut.
   The error itself goes to their log.
+- A connection of a session that the system ended because the other end gave no answer is said as a timeout. The CLI then does not blame the sandbox.
 - `GET /v1/clusters` of the control service gives `sessions` for each cluster: the port bridges and terminal sessions that the control service carries to it now.
   It also gives `opening`: the sessions that wait for the answer of the cluster.
 - The code `control_stopping`, with the status 503: a control service that stops opens no session.
@@ -106,6 +108,7 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 ### Changed
 
 - The answer 502 `cluster_unavailable` of the control service, for a connection to a cluster that broke during a call, names the cluster. The error of the connection, with the addresses of the computers on the way, goes to the log alone.
+- The message of `port_closed` names the port, and not the error of the dial in the sandbox, which goes to the log of the daemon. A command that a move on Kubernetes cuts names its pod, and not the node: on EKS a name of a node holds its address.
 - An MCP session, and a tool kit of the Python SDK or the TypeScript SDK, shows and accepts only its own sandboxes and snapshots ([#61](https://github.com/mvplab-ai/boxfork/issues/61)).
   Before, an agent saw and used each sandbox of its daemon, and it was able to kill each one. Now a call that names a different sandbox or snapshot gets the answer for one that does not exist.
   `sandbox_list` lists only the sandboxes of the session, and `gpu_list` writes `a sandbox of another session` in the place of a different identifier.

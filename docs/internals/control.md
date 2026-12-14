@@ -272,6 +272,7 @@ Decision 37 in [decisions.md](../decisions.md) gives the reasons.
 4. `owner` finds the cluster of the sandbox, with the rules of [One cluster for each id](#one-cluster-for-each-id).
 5. `waitFor` counts the session among those that wait for the answer of that cluster. At `--max-opening`, 32 by default, the answer is 503 `cluster_busy` with `Retry-After: 5`.
 6. `Hub.Take` takes an idle tunnel of that cluster. It waits for one as a request does, and it leaves one idle tunnel for the ordinary requests.
+   While that kept tunnel is all that is idle, it waits at most the 10 seconds of the answer. Then the answer is 503 `cluster_busy`: the session needs a second connection.
 7. If the `Hello` of that tunnel does not have `sessions`, the answer is 501 `unsupported`.
 8. The control service sets a linger of 0 on the tunnel, and writes the request on it.
 9. It reads the answer of the daemon, for a maximum of 10 seconds (`answerWait`). After that time the answer is 504 `cluster_not_answering`. An answer that is not 101 goes to the client.
@@ -415,11 +416,16 @@ A client that takes no bytes for a long time keeps its session. The control serv
 A user timeout (`TCP_USER_TIMEOUT` of Linux) also ends a connection whose reader keeps its window closed. So it cut a reader that paused for 60 seconds.
 Decision 37 gives what was measured.
 
-TCP keep-alive finds a peer that is gone. A path that drops each packet while output waits holds the session for about 15 minutes, because TCP sends unanswered bytes again for that long. The log then gives the error of the system, for example `connection timed out`.
+TCP keep-alive finds a peer that is gone: in 150 seconds where no byte waits.
+
+A path that drops each packet while bytes wait holds the session for the time of the system, about 16 minutes. TCP sends unanswered bytes again for that long. The log then gives the error of the system, for example `connection timed out`.
 
 **The reason of a cut names no address.**
 The client of a terminal session gets a fixed reason for each kind of cut from the control service.
-The kind is the end of the tunnel.
+The kinds are the end of the tunnel, and a tunnel that the system ended because the cluster gave no answer (ETIMEDOUT).
+The words of the second kind say a timeout, and not that the sandbox went.
+
+The logs of the control service and of the daemon say a timeout of the connection of a client in the same way.
 The error itself, with the addresses of the computers on the way, goes to the log of the control service. A daemon and an API service do the same (`cutReason` in [internal/api/shell.go](../../internal/api/shell.go)).
 The Kubernetes engine gives its own reasons as `engine.Said`, for example the stall of 45 seconds, and the client gets those words.
 

@@ -1150,6 +1150,7 @@ Who can read the traffic of such a session on its way:
   A test tries each of these with a cluster that lists the sandbox of another as its own and says that it has any sandbox.
   It is `TestAHostileClusterGetsNoSessionOfAnother` in [control/internal/router/ports_test.go](../control/internal/router/ports_test.go).
 - **The reason of a cut names no address.** The client of a terminal session gets a fixed reason for each kind of cut. The error, with the addresses of the computers on the way, goes to the log alone.
+  So does the error of the dial of the helper for `port_closed`. So does the name of the node in the reason of a move on Kubernetes: on EKS a name of a node holds its address.
 
 ## What comes back from a sandbox is not trusted
 

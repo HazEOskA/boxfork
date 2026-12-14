@@ -844,9 +844,8 @@ The command keeps listening: the program in the sandbox can start later.
 A port that nothing listens on is the usual reason:
 
 ```text
-boxfork: a connection to port 8000 of sbx_7f3a: the sandbox could not reach port 8000 of its own loopback
-(dial tcp 127.0.0.1:8000: connect: connection refused); start the program that serves that port, and then
-open the bridge again
+boxfork: a connection to port 8000 of sbx_7f3a: the sandbox could not reach port 8000 of its own loopback;
+start the program that serves that port, and then open the bridge again
 ```
 
 The command gives status 1 and starts nothing when:

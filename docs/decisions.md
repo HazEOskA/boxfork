@@ -1738,9 +1738,14 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - `--max-opening`, 32 by default, is the most sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
   The wait for that answer has a maximum of 10 seconds, then 504 `cluster_not_answering`. `GET /v1/clusters` gives the waiting sessions of each cluster in `opening`.
 - A session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` of the hub).
+  A session that finds only that tunnel idle waits at most 10 seconds, the bound of an answer, not the 30 seconds of a call.
+  It then gets 503 `cluster_busy`, which says that the session needs a second connection. A cluster that holds one connection at a time never has one.
 - No timer of the control service or of the daemon ends a connection of a session whose peer takes no bytes. A slow reader is not a reader that is gone.
   TCP keep-alive finds a peer that is gone, as in decision 24. The only cut of a stall is the 45 seconds of the Kubernetes engine, and it gives its reason.
 - The client of a terminal session gets a fixed reason for each kind of cut, with no address. The error goes to the log. An engine gives its own reasons as `engine.Said`.
+  The same holds for the other texts that a client gets: `port_closed` names the port and not the error of the dial, and a move on Kubernetes names the pod and not the node.
+- The system can end a connection because the other end gave no answer (ETIMEDOUT). That is said as a timeout: in each log, in the reason of the control service, and by the CLI.
+  None of these says that the sandbox went: the sandbox can still run.
 - A control service that stops ends its sessions as a daemon does.
   A terminal session gets `ShellCut` with the reason, and a bridge gets a reset.
   A new session then gets 503 with the code `control_stopping`.
@@ -1800,9 +1805,10 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - The check of the state of a connection is on Linux and macOS only.
   Under Bun, a reset can come after the SDK gave Bun each byte of a write. Bun then gives no sign, and the read after it can end in the ordinary way. No round of the tests did that.
   A program on the local port of a forward learns of a cut from the reset on its own connection. If it sends while it reads, its own write can take that reset, as with any peer of TCP.
-- A path that drops each packet while output waits holds a session and its place for about 15 minutes. We measured 948 seconds.
+- A path that drops each packet while bytes wait holds a session and its place for the time of the system: about 16 minutes. We measured 948 seconds.
   TCP sends unanswered bytes again for that long, and keep-alive does nothing while bytes wait.
-  The log of the control service then gives the true error of the system. An exact detector is an open issue: see "Other choices".
+  A path that dies while no byte waits is found by keep-alive in 150 seconds.
+  The log of each service then says a timeout. An exact detector is an open issue: see "Other choices".
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then comes with TCP keep-alive, 15 seconds later.
   The tests of the control service on macOS kill a sandbox while the bridge is quiet for that reason.
 

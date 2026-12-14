@@ -227,7 +227,7 @@ The control service itself gives these answers:
 | Answer | Cause | What to do |
 |---|---|---|
 | 429 `limit_reached`, with `Retry-After: 5` | The control service carries `--max-sessions` sessions, 1024 by default. | Close a session, or try again later. |
-| 503 `cluster_busy`, with `Retry-After: 5` | `--max-opening` sessions, 32 by default, wait for the answer of the cluster of the sandbox. | Try again later. Look at the daemon or the API service of that cluster. |
+| 503 `cluster_busy`, with `Retry-After: 5` | `--max-opening` sessions, 32 by default, wait for the answer of the cluster of the sandbox. Or the cluster had only one free connection for 10 seconds: that one is kept for the ordinary calls, and a session needs a second one. | Try again later. Look at the daemon or the API service of that cluster, and at what limits its connections to the control service. |
 | 504 `cluster_not_answering` | The cluster of the sandbox did not answer the opening in 10 seconds. It is stalled or busy. | Try again. Look at the daemon or the API service of that cluster. |
 | 501 `unsupported` | The cluster of the sandbox runs a daemon or an API service of 0.4.1 or earlier. The message names the cluster, its version and the version to upgrade to. | Upgrade that cluster. |
 | 503 `control_stopping` | The control service stops. | Open the session again when the control service runs. |
