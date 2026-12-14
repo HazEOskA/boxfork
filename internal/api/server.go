@@ -295,6 +295,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		unsup  *sandbox.UnsupportedError
 		bridge *sandbox.BridgeError
 		denied *sandbox.NotPermittedError
+		owner  *sandbox.ForeignError
 	)
 	switch {
 	case errors.As(err, &bridge):
@@ -343,6 +344,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, http.StatusNotFound, "pool_not_found", "no pool with that id; it may have been deleted")
 	case errors.As(err, &inUse):
 		WriteError(w, http.StatusConflict, "in_use", inUse.Msg)
+	case errors.As(err, &owner):
+		WriteError(w, http.StatusConflict, "foreign", owner.Msg)
 	case errors.Is(err, sandbox.ErrNotFound):
 		WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 	case errors.Is(err, sandbox.ErrPaused):

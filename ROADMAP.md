@@ -144,7 +144,7 @@ These items make the project easy to contribute to and safe to publish.
 
 | Item | State |
 |---|---|
-| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open. From release 0.5.0, a start removes only the containers with the mark of its daemon, so a second daemon leaves the containers of the first one ([decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)). The two daemons still share the volumes and the network. |
+| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open. From release 0.5.0, a start removes only the containers with the mark of its daemon, so a second daemon leaves the containers of the first one ([decision 43](docs/decisions.md#43-the-name-of-a-container-holds-no-id-of-a-sandbox-and-a-start-removes-only-the-containers-with-the-mark-of-its-daemon)). Not released: a daemon refuses to delete a volume that the other daemon made, and a second daemon on one data directory does not start ([decision 46](docs/decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits)). The two daemons still share the volumes, the GPUs and the network, and the ownership of volumes waits for a later issue. |
 | A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/boxfork/issues/33)) | Open |
 | Give a volume a size limit ([#34](https://github.com/mvplab-ai/boxfork/issues/34)) | Open |
 | A kill of a sandbox fails while the daemon saves a snapshot of it ([#143](https://github.com/mvplab-ai/boxfork/issues/143)) | Open |

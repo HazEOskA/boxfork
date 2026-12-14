@@ -425,7 +425,8 @@ Other scripts do checks only, through a client:
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 | [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |
-| [scripts/proof/upgrade.sh](../scripts/proof/upgrade.sh) | The HTTP API and the CLI, with `docker` to look from the outside | An upgrade from a daemon of 0.4.1 or earlier and a downgrade back, on one data directory and one Docker. See [What `upgrade.sh` proves](#what-upgradesh-proves). |
+| [scripts/proof/upgrade.sh](../scripts/proof/upgrade.sh) | The HTTP API and the CLI, with `docker` to look from the outside | An upgrade from a daemon of 0.4.1 or earlier and a downgrade back, on one data directory and one Docker, with the sandboxes and the volumes of the earlier build. See [What `upgrade.sh` proves](#what-upgradesh-proves). |
+| [scripts/proof/two-daemons.sh](../scripts/proof/two-daemons.sh) | The HTTP API and the CLI of two daemons that the script starts, with `docker` to look from the outside | What two daemons on one Docker share and keep apart, and a lost or restored state file. See [What `two-daemons.sh` proves](#what-two-daemonssh-proves). |
 | [scripts/proof/docs_examples.py](../scripts/proof/docs_examples.py) | The Python SDK, the TypeScript SDK on three runtimes, the CLI and `boxfork mcp` | Each example of the documentation that a marker names runs as printed, prints what the page says, and leaves nothing. See [The examples of the documentation](#the-examples-of-the-documentation). |
 | [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut, and no session, no connection and no helper of a session may be left. The header of the script gives the command of each cut. |
 
@@ -480,7 +481,10 @@ In that mode the daemon makes no container, and `docker` inside the container pr
   Where the machine reaches no metadata service at `169.254.169.254:80`, the script puts a stand-in there and removes it at the end.
   The stand-in is a server in a network namespace of its own, which the machine reaches by forwarding, as a service of a cloud.
 - For `upgrade.sh`: `python3`, `bash`, and the two commands `OLD` and `NEW`. `OLD` stops the daemon and starts a daemon of 0.4.1 or earlier on the same data directory and the same Docker. `NEW` does the same for this build.
-  The script leaves the daemon as `NEW` makes it.
+  Each one must take more flags of `boxfork serve` at its end, because the script adds `--volume`.
+
+  No volume of boxfork must be on Docker at the start. The script leaves the daemon as `NEW` makes it.
+- For `two-daemons.sh`: `python3`, `bash`, and the program of this build as `BOXFORK`. The script starts its own daemons on the ports from `PORT` (7171), so a daemon of the machine can run beside them.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
   A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
@@ -678,8 +682,8 @@ The script proves that an upgrade from 0.4.1 loses no sandbox, and what a downgr
 
 | Section | What it proves |
 |---|---|
-| 1. The earlier build makes the sandboxes | A sandbox with a volume, a suspended sandbox, a paused sandbox and a pool of one. Their containers have the name `boxfork-<sandbox ID>` and no mark of a daemon. |
-| 2. This build starts on them | The sandboxes of clients keep their containers, in their states. The start gives the containers new names, and the name server of Docker no longer knows `boxfork-<ID>`. The pool makes its waiting sandbox again, as at each change of the build. Then a command, a copy of a file in and out, a terminal session, a port bridge, a snapshot, a fork, a reset, a wake and a resume work. A create of the shape of the pool gets the waiting container. Each new container has a name without an ID and the mark of the daemon. |
+| 1. The earlier build makes the sandboxes | A sandbox with a volume, a suspended sandbox with a volume, a paused sandbox, a pool of one, and a sandbox from a snapshot with a volume. `--volume` gives each sandbox one more volume, and one volume has no sandbox. Each volume holds a file of random data. Their containers have the name `boxfork-<sandbox ID>` and no mark of a daemon. |
+| 2. This build starts on them | It lists each volume of the earlier build, with no flag, with the same checksum of its file. A new sandbox mounts them, and the daemon deletes two of them. A new volume keeps the name `boxfork-vol-<name>` and has the mark of the daemon in a label. The sandboxes of clients keep their containers, in their states. The start gives the containers new names, and the name server of Docker no longer knows `boxfork-<ID>`. The pool makes its waiting sandbox again, as at each change of the build. Then a command, a copy of a file in and out, a terminal session, a port bridge, a snapshot, a fork, a reset, a wake and a resume work. A create of the shape of the pool gets the waiting container. Each new container has a name without an ID and the mark of the daemon. |
 | 3. The earlier build starts again | It removes no container, each sandbox runs its commands, also those with the new names, and a kill removes each one. |
 | 4. Containers without a record | This build leaves a container with only a name of boxfork, one with the mark of another daemon, and one of an earlier build. The earlier build leaves the first one and removes the two others. |
 | End | No sandbox and no container of boxfork are left. |
@@ -741,6 +745,19 @@ The script cannot prove these examples:
 - `boxfork run` with a coding agent, which needs the key of a model and the package registry. [scripts/proof/recipes.sh](../scripts/proof/recipes.sh) proves the recipes.
 - An example that starts 32 or 100 sandboxes at the same time.
 - A block that is not marked. The marks are on the quick starts, the SDK pages, the guide, the page of the CLI, the quickstart of the site and the skill.
+
+### What `two-daemons.sh` proves
+
+The script proves what two daemons on one Docker share and keep apart ([decision 46](decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits)).
+
+| Section | What it proves |
+|---|---|
+| Two daemons | A second daemon on the data directory of A does not start. The log of each daemon says one time that a second daemon uses this Docker, with the mark of the other. |
+| A volume of daemon A | The volume has the label `boxfork.daemon` with the mark of A. B lists it and mounts it, as the documentation says. B does not delete it: `409 foreign`, with the mark of A and `docker volume rm`. The file of A stays. |
+| A volume of 0.4.1 or earlier | Each daemon lists it, and B deletes it, as before. This is the documented limit. |
+| A snapshot and the containers of A | B does not list, start from or delete the snapshot. A restart of B removes no container of A. |
+| A lost state file | Three starts of B without its state file remove none of the 3 containers of its sandboxes. |
+| A state file from a backup | A start that fails leaves the file as the backup, byte for byte, and the sandbox of the backup answers at the next start. |
 
 ### When you write a proof script
 

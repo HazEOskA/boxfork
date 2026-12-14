@@ -115,6 +115,10 @@ func isLoopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// processLock is the lock that a daemon of the process isolation mode
+// holds in the container it runs in.
+const processLock = "/run/boxfork-process.lock"
+
 func serve(args []string) error {
 	fl := flag.NewFlagSet("boxfork serve", flag.ContinueOnError)
 	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
@@ -204,6 +208,28 @@ func serve(args []string) error {
 	)
 	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
 		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
+	}
+	// One daemon for one data directory: a second one has the same mark, and
+	// each would remove the sandboxes of the other. The lock goes with the
+	// process; the file stays open until serve returns, because the runtime
+	// closes a file that nothing refers to, and that lets the lock go.
+	folderLock, err := sandbox.LockFolder(filepath.Join(*dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+	defer folderLock.Close()
+	// One daemon of the process isolation mode for one container: the
+	// daemons give their sandboxes Linux users from one range, and a sandbox
+	// of the second would be the owner of the files of a sandbox of the
+	// first.
+	if iso == sandbox.IsolationProcess {
+		processLocked, err := sandbox.Lock(processLock)
+		if errors.Is(err, sandbox.ErrLocked) {
+			return fmt.Errorf("another daemon of the process isolation mode runs in this container, or in a container that shares its /run (it holds %s): the daemons of this mode give their sandboxes Linux users from one range, so a sandbox of a second daemon would own the files of the sandboxes of the first. Run one daemon of this mode in each container", processLock)
+		} else if err != nil {
+			return err
+		}
+		defer processLocked.Close()
 	}
 	// The mark of this daemon is on each container it makes, the trial ones
 	// of the checks below too, so that a start removes them if a daemon
