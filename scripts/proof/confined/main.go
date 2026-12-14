@@ -36,6 +36,13 @@
 //	confined spawn             starting a program and threads, as Go does
 //	confined anyport           port 0, which asks the kernel to pick a port
 //	confined ports             the first port of its own range it can take
+//	confined chain <path> [stubborn]
+//	                           a program that starts a new process at each
+//	                           step and lets the old one end, and adds a line
+//	                           to the file at each step; it runs until it is
+//	                           killed
+//	confined ipc               making System V IPC objects, which outlive
+//	                           the process
 package main
 
 import (
@@ -47,7 +54,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | open <path> <read|write> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports")
+		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | open <path> <read|write> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports | chain <path> [stubborn] | ipc")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -115,6 +122,16 @@ func main() {
 		}
 	case "ports":
 		ownPorts()
+	case "chain":
+		if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "stubborn") {
+			fmt.Fprintln(os.Stderr, "usage: confined chain <path> [stubborn]")
+			os.Exit(2)
+		}
+		say("chain", chain(args[0], len(args) == 2))
+	case "ipc":
+		if err := makeIPC(); err != nil {
+			say("ipc", err)
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "confined: no such check %q\n", os.Args[1])
 		os.Exit(2)

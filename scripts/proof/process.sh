@@ -12,7 +12,9 @@
 # is refused, and a program still starts programs and threads; a socket of
 # the internet that is not TCP is refused, so the kernel's port rules hold;
 # a sandbox with its network off reaches no port at all; the limit of
-# processes holds; a port bridge reaches the sandbox's own range of ports
+# processes holds; a kill, a reset, a pause and a timeout reach every
+# process of a sandbox, a fork chain too, and a kill takes its System V IPC
+# objects with it; a port bridge reaches the sandbox's own range of ports
 # and no other; a snapshot, a fork and a reset work; the daemon is killed
 # and started again and the sandbox is still there and answers; a shared
 # volume keeps each sandbox's files from the other; a volume is not
@@ -210,6 +212,23 @@ except OSError as err:
     print("stopped at %d: %s" % (n, err))
 else:
     print("not stopped: %d started" % n)
+EOF
+
+# end_user ends every process of a user in one step, as that user: the
+# kill(-1) that the daemon now uses. Section 8b uses it only after a round
+# that failed, so that the processes that ran on do not fill the machine.
+cat >"$T/end_user.py" <<'EOF'
+import os, sys
+
+uid = int(sys.argv[1])
+os.setgroups([])
+os.setgid(uid)
+os.setuid(uid)
+try:
+    os.kill(-1, 9)
+except ProcessLookupError:
+    # No process of the user is left, which is the end that was asked for.
+    sys.exit(0)
 EOF
 
 # The watcher of section 12. It runs in one sandbox as that sandbox's user
@@ -786,6 +805,101 @@ started="$(printf '%s' "$out" | sed -n 's/^stopped at \([0-9]*\).*/\1/p' | head 
 check "it was stopped below the limit the daemon was given ($started of $PIDS)" [ "${started:-999999}" -lt "$PIDS" ]
 bx kill "$many" >/dev/null 2>&1
 same "the other sandboxes are untouched by it" "$(bx exec "$a" -- echo still-here)" "still-here"
+
+echo "== 8b. a kill, a reset, a pause and a timeout reach every process"
+# A program that starts a new process at each step and lets the old one end
+# was a step ahead of the daemon: a list of the processes held the old step,
+# and the new one ran on after the sandbox was removed. Each chain adds a
+# line to a file in a volume at each step. The volume outlives the sandbox,
+# so a file that still grows is a process that still runs. Each sandbox has
+# the daemon's low limit of processes, so a chain cannot fill the machine.
+chainvol="chains$$"
+check "a volume for the chains was made" bx mkvolume "$chainvol"
+chaindir="$DATA/process/volumes/boxfork-vol-$chainvol"
+model="$(bx create --timeout 10m)"
+chainsnap="$(bx snapshot "$model")"
+check "a snapshot for the resets was made" [ -n "$chainsnap" ]
+bx kill "$model" >/dev/null 2>&1
+# size <file>: its size in bytes, or 0 where it is not there
+size() { wc -c <"$1" 2>/dev/null | tr -d ' ' || echo 0; }
+# grows <file>: true when the file grows within a third of a second
+grows() { g1="$(size "$1")"; sleep 0.3; [ "$(size "$1")" != "$g1" ]; }
+# end_user <uid>: see end_user.py
+end_user() { eu=0; while [ "$eu" -lt 20 ]; do $PY "$T/end_user.py" "$1"; sleep 0.1; eu=$((eu + 1)); done; }
+rounds=0
+ran_on=0
+# chain_round <plain|stubborn> <chains> <kill|reset|timeout|pause>
+chain_round() {
+	rounds=$((rounds + 1))
+	box="$(bx create --timeout 10m --volume "$chainvol:/mnt/c")"
+	if [ -z "$box" ]; then
+		bad "round $rounds: a sandbox for the chains was created"
+		return
+	fi
+	cuid="$(bx exec "$box" -- id -u)"
+	clog="$chaindir/r$rounds.log"
+	stubborn=""
+	[ "$1" = stubborn ] && stubborn=" stubborn"
+	bx exec "$box" "i=0; while [ \$i -lt $2 ]; do GOMAXPROCS=1 nohup '$CONFINED' chain /mnt/c/r$rounds.log$stubborn >/dev/null 2>&1 & i=\$((i + 1)); done" >/dev/null 2>&1
+	if ! until_true 300 sh -c "[ \"\$(wc -c <'$clog' 2>/dev/null || echo 0)\" -gt 2000 ]"; then
+		bad "round $rounds: the chain started"
+		bx kill "$box" >/dev/null 2>&1
+		return
+	fi
+	case "$3" in
+	kill) bx kill "$box" >/dev/null 2>&1 ;;
+	reset) bx reset "$box" "$chainsnap" >/dev/null 2>&1 ;;
+	pause) bx pause "$box" >/dev/null 2>&1 ;;
+	timeout)
+		bx timeout "$box" 1s >/dev/null 2>&1
+		until_true 600 sh -c "! $BOXFORK ls | grep -q $box"
+		;;
+	esac
+	if grows "$clog"; then
+		ran_on=$((ran_on + 1))
+		echo "      round $rounds ($1, $2 chains, $3): a process of user $cuid still runs"
+		end_user "$cuid"
+	fi
+	if [ "$3" = reset ] || [ "$3" = pause ]; then
+		bx kill "$box" >/dev/null 2>&1
+		if grows "$clog"; then
+			ran_on=$((ran_on + 1))
+			echo "      round $rounds ($1, $2 chains, $3, then kill): a process of user $cuid still runs"
+			end_user "$cuid"
+		fi
+	fi
+}
+# Not k: until_true counts with k.
+for how in "plain 1 kill" "stubborn 1 kill" "plain 4 kill" "plain 1 reset" "plain 1 pause"; do
+	cr=0
+	while [ "$cr" -lt "${CHAIN_ROUNDS:-10}" ]; do
+		# shellcheck disable=SC2086
+		chain_round $how
+		cr=$((cr + 1))
+	done
+done
+chain_round plain 1 timeout
+chain_round plain 1 timeout
+same "in $rounds rounds of a kill, a reset, a pause or a timeout of a sandbox that runs fork chains, no process ran on" "$ran_on" "0"
+# The System V IPC objects of a sandbox are not a process's. They stayed
+# after the sandbox was killed, and the next sandbox of the same user owned
+# them. Only the owner can remove one in a container of Docker's default
+# rights, so the daemon removes them as the sandbox's user.
+ipc_of() {
+	for f in /proc/sysvipc/shm /proc/sysvipc/sem /proc/sysvipc/msg; do
+		awk -v u="$1" 'FNR == 1 { for (i = 1; i <= NF; i++) h[i] = $i; next }
+			{ for (i = 1; i <= NF; i++) if ((h[i] == "uid" || h[i] == "cuid") && $i == u) { c++; break } }
+			END { print c + 0 }' "$f"
+	done | awk '{ s += $1 } END { print s + 0 }'
+}
+holder="$(bx create --timeout 10m)"
+huid="$(bx exec "$holder" -- id -u)"
+has "a sandbox makes System V IPC objects" "$(bx exec "$holder" -- "$CONFINED" ipc)" "ipc: made"
+same "they are there, as its user's" "$(ipc_of "$huid")" "3"
+bx kill "$holder" >/dev/null 2>&1
+same "after the kill, its user has none left" "$(ipc_of "$huid")" "0"
+check "the snapshot for the resets can be removed" until_true 600 bx rmsnapshot "$chainsnap"
+check "and so can the volume of the chains" bx rmvolume "$chainvol"
 
 echo "== 9. a snapshot, a fork and a reset"
 snap="$(bx snapshot "$a")"
