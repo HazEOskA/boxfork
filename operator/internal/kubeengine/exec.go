@@ -112,7 +112,8 @@ func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, erro
 		select {
 		case <-ctx.Done():
 			mv := sb.Status.Move
-			return nil, fmt.Errorf("the sandbox moves from node %s to another node and is not there yet: %s", mv.From, mv.Message)
+			e.log().Info("a command waited for a move of its sandbox past the time of a start", "sandbox", id, "from", mv.From, "message", mv.Message)
+			return nil, fmt.Errorf("the sandbox moves to another node and is not there yet after %s; try the command again later", e.cfg.StartTimeout)
 		case <-tick.C:
 		}
 	}
@@ -151,8 +152,11 @@ func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.P
 		return goneError{"the sandbox was removed, and another one of its name was made"}
 	}
 	if now.Status.Move.Holds(pod.UID) || now.Pod() != pod.Name {
-		return engine.Said{Text: fmt.Sprintf("the sandbox moves to another node: the command was cut in the pod %s that leaves node %s. "+
-			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name, pod.Spec.NodeName)}
+		// The name of a node can hold its address, as on EKS: it goes to
+		// the log, and the client's text names the pod alone.
+		e.log().Info("a command was cut by a move of its sandbox", "sandbox", sb.Name, "pod", pod.Name, "node", pod.Spec.NodeName)
+		return engine.Said{Text: fmt.Sprintf("the sandbox moves to another node: the command was cut in the pod %s, which leaves its node. "+
+			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name)}
 	}
 	if now.Status.Phase != v1alpha1.PhaseRunning {
 		why := "the sandbox ended on its own (" + string(now.Status.Phase) + ")"

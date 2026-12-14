@@ -352,6 +352,11 @@ func TestAPortWithNothingOnItIsAnErrorBeforeTheUpgrade(t *testing.T) {
 	if !namesPort(string(body), port) {
 		t.Fatalf("the message %s does not name the port", body)
 	}
+	// The error of the helper's dial names the address of the loopback of
+	// the sandbox: it goes to the log, and the client's text has none.
+	if strings.Contains(string(body), "dial") || strings.Contains(string(body), "127.0.0.1") {
+		t.Fatalf("the message %s names the network of the sandbox", body)
+	}
 	if open := c.eng.BridgesOpen(); open != 0 {
 		t.Fatalf("%d bridges are open after the refusal, want 0", open)
 	}
