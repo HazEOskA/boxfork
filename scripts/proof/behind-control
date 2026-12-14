@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""A test server behind a control service, for the tests of the SDKs.
+
+It takes the flags of boxfork-testserver and acts as one, with one change:
+the line of JSON that it prints has an address, a folder and the path of a
+file with the key ("key_file"), and not the key itself, so no log of a test
+shows a key. It stops when its standard input closes. The address and the
+key are those of a boxfork-control process, and a boxfork-testserver
+process joins it as the cluster "a". So each call of a test goes through
+the control service, a port bridge and a terminal session included. With --tls-cert and --tls-key
+the control service serves HTTPS with them, and the test server joins it
+over HTTPS and trusts that certificate.
+
+    make test-behind-control
+
+That target runs the tests of the port bridges of both SDKs with
+BOXFORK_TESTSERVER set to the absolute path of this file.
+
+BOXFORK_CONTROL and BOXFORK_TESTSERVER_BEHIND name the two programs; the
+defaults are bin/boxfork-control and bin/boxfork-testserver of this tree.
+"""
+import json
+import os
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+CONTROL = os.environ.get("BOXFORK_CONTROL") or os.path.join(ROOT, "bin", "boxfork-control")
+SERVER = os.environ.get("BOXFORK_TESTSERVER_BEHIND") or os.path.join(ROOT, "bin", "boxfork-testserver")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def main():
+    args = sys.argv[1:]
+    cert = key = None
+    rest = []
+    i = 0
+    while i < len(args):
+        if args[i] in ("--tls-cert", "--tls-key") and i + 1 < len(args):
+            if args[i] == "--tls-cert":
+                cert = args[i + 1]
+            else:
+                key = args[i + 1]
+            i += 2
+            continue
+        rest.append(args[i])
+        i += 1
+    data = tempfile.mkdtemp(prefix="boxfork-behind-control-")
+    token = subprocess.run([CONTROL, "token", "--data-dir", data, "a"], check=True,
+                           capture_output=True, text=True).stdout.strip()
+    port = free_port()
+    scheme = "https" if cert else "http"
+    url = "%s://127.0.0.1:%d" % (scheme, port)
+    # The test server first: it dials until the control service is up, and
+    # its key becomes the key of the control service, so that two of these
+    # have one key, as two test servers have.
+    joining = ["--join", url, "--cluster-name", "a"] + (["--join-ca", cert] if cert else [])
+    server = subprocess.Popen([SERVER] + rest + joining, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=dict(os.environ, BOXFORK_JOIN_TOKEN=token))
+    hello = json.loads(server.stdout.readline())
+    # A name with no "key" in it: no scan reads the path as a secret.
+    auth_path = os.path.join(data, "api-key")
+    with open(os.open(auth_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(hello["key"] + "\n")
+    serve = [CONTROL, "serve", "--listen", "127.0.0.1:%d" % port, "--data-dir", data]
+    if cert:
+        serve += ["--tls-cert", cert, "--tls-key", key]
+    log = open(os.path.join(data, "control.log"), "wb")
+    control = subprocess.Popen(serve, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    context = ssl.create_default_context(cafile=cert) if cert else None
+
+    def get(path):
+        with open(auth_path) as f:
+            req = urllib.request.Request(url + path, headers={"Authorization": "Bearer " + f.read().strip()})
+        with urllib.request.urlopen(req, timeout=5, context=context) as res:
+            return json.loads(res.read())
+
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            clusters = get("/v1/clusters")["clusters"]
+            if any(c["name"] == "a" and c["tunnels"] >= 4 for c in clusters):
+                break
+        except (OSError, ValueError):
+            if control.poll() is not None:
+                sys.exit("the control service did not start; its log is in " + data)
+        if time.monotonic() > deadline:
+            sys.exit("the test server did not join the control service; the log is in " + data)
+        time.sleep(0.02)
+    print(json.dumps({"url": url, "key_file": auth_path, "dir": hello["dir"]}), flush=True)
+    try:
+        sys.stdin.read()
+    except KeyboardInterrupt:
+        pass
+    server.stdin.close()
+    server.wait(timeout=30)
+    control.send_signal(signal.SIGTERM)
+    control.wait(timeout=30)
+    log.close()
+    shutil.rmtree(data, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

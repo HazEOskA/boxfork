@@ -36,7 +36,7 @@ GitHub Actions runs the first and the third level for each push and each pull re
 | Tests of the Go client, the tools and the MCP server | [internal/client](../internal/client), [internal/tools](../internal/tools), [internal/mcp](../internal/mcp) | A daemon from [internal/apitest](../internal/apitest) | `go test ./internal/client/ ./internal/tools/ ./internal/mcp/` |
 | CLI tests | [cmd/boxfork](../cmd/boxfork) | A daemon from [internal/apitest](../internal/apitest) | `go test ./cmd/boxfork/` |
 | Tests of the connections to a control service | [internal/join](../internal/join) | Daemons from [internal/apitest](../internal/apitest), a hub on a real port, TLS from `httptest` | `go test ./internal/join/` |
-| Tests of the control service | [control/](../control) | A SQLite file in a temporary directory, two daemons from [internal/apitest](../internal/apitest) that join through real connections | `make test-control` |
+| Tests of the control service | [control/](../control) | A SQLite file in a temporary directory, two daemons from [internal/apitest](../internal/apitest) that join through real connections. For a kill, a control service and a test server that each run as a process of their own. | `make test-control` |
 | Tests of the Kubernetes operator | [operator/](../operator) | Fake clients of Kubernetes, a containerd in memory and a registry in memory. No cluster. | `make test-operator` |
 | Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
 | TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
@@ -151,6 +151,15 @@ The two Python clients have one set of tests:
 - [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
 
 The TypeScript SDK tests use the same test server.
+
+The script [scripts/proof/behind-control](../scripts/proof/behind-control) takes the place of the test server, so that the tests of an SDK go through a control service.
+It starts a `boxfork-control` and a `boxfork-testserver` that joins it as the cluster `a`.
+It prints the address and the key of the control service, so each call of a test goes through the control service.
+A port bridge and a terminal session go through it too. With `--tls-cert` and `--tls-key`, the control service serves HTTPS.
+
+`make test-behind-control` runs the port tests of the two SDKs that way, over HTTP and over HTTPS.
+These are the 68 port tests of the Python SDK, and the 25 port tests and runtime tests of the TypeScript SDK.
+It is not a part of `make test`. To run other tests of an SDK that way, give the absolute path of the script in `BOXFORK_TESTSERVER`.
 
 ### The port bridge on Linux
 
@@ -400,9 +409,15 @@ Other scripts do checks only, through a client:
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 | [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |
+| [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut, and no session, no connection and no helper of a session may be left. The header of the script gives the command of each cut. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
+
+`ports.sh`, `shell.sh` and `control-cuts.sh` also run through a control service: give them its address as `URL` and its key as `KEY`.
+The script [scripts/proof/k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) does this with `CONTROL=yes`.
+It starts a `boxfork-control` with HTTPS in the container of its client, and the API service joins it.
+Then `ports.sh`, `shell.sh` and `control-cuts.sh` get only the address and the key of the control service.
 
 The script [scripts/proof/process.sh](../scripts/proof/process.sh) is different in another way: it runs inside a container.
 The container has the default rights of Docker and no added capability: the capabilities `00000000a80425fb`, a seccomp filter, and no new namespaces.
@@ -683,6 +698,13 @@ The image has `python3`, because a sandbox of that mode uses the programs of its
 `--init` gives the container an init that collects the processes that a sandbox leaves behind.
 
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
+Then it runs `make test-behind-control`: the port tests of the two SDKs through a control service, over HTTP and over HTTPS.
+
+The job `a control service in front of one daemon` installs a release with gVisor and starts a `boxfork-control` on the runner.
+The daemon joins it at `127.0.0.2`, and the clients use `127.0.0.1`.
+Then `ports.sh`, `shell.sh` and [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) get only the address and the key of the control service.
+For the cut of the join connections alone, `control-cuts.sh` gets a rule of the firewall that resets the traffic of `127.0.0.2`.
+`systemd` starts the control service again after its kill and its stop, as it starts the daemon.
 
 gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
 On 6 December 2026 the installer put gVisor `release-20261130.0` on the runner. Docker then listed the runtime `runsc`.
@@ -700,6 +722,7 @@ kind 0.33.0 makes nodes with Kubernetes 1.37.0, the version of the runs by hand.
 | Job | What it runs |
 |---|---|
 | `chart, snapshots and drains on one cluster` | One cluster with a control plane and two workers. Then [k8s-phase1.sh](../scripts/proof/k8s-phase1.sh), [k8s-phase2.sh](../scripts/proof/k8s-phase2.sh), [k8s-phase4.sh](../scripts/proof/k8s-phase4.sh) and [k8s-sessions.sh](../scripts/proof/k8s-sessions.sh), one after the other. Each script installs the chart again. |
+| `a port bridge and a terminal through a control service` | One cluster with a control plane and two workers. Then [k8s-sessions.sh](../scripts/proof/k8s-sessions.sh) with `CONTROL=yes`: a control service with HTTPS in the container of the client, which the API service joins. `ports.sh`, `shell.sh` and `control-cuts.sh` get only the address and the key of the control service. |
 | `two clusters join a control service` | Two clusters: one node, and a control plane with one worker. Then [control-k8s.sh](../scripts/proof/control-k8s.sh). |
 
 If a job fails, it uploads the logs of the scripts and the state of the cluster as an artifact.
@@ -805,6 +828,7 @@ It also makes sure that five pages of the site answer with 200.
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
 | A port bridge and a terminal on Kubernetes | `k8s-sessions.sh`: the exec policy refuses the token of the API service the pods of the operator, the API service, a node agent and the registry, and permits the pods of two sandboxes. Then `ports.sh` and `shell.sh` with `PLATFORM=kubernetes`, from a container on the network of kind, through a NodePort. On Kubernetes, check 13 of `ports.sh` reads a cut after a stall of 75 seconds before an answer of 256 MiB, more than any buffer on the way holds. Then it checks that the API service holds no connection of the bridge and logs no heartbeat of client-go that is left. The pods land where the scheduler puts them, as on the three nodes of CI. A measure of the API service runs on the node of its pod at the time, through a probe pod on each node, and a measure that counts no connection fails. |
+| A port bridge and a terminal through a control service | The job `a control service in front of one daemon`: `ports.sh` and `shell.sh` with the address and the key of the control service, and `control-cuts.sh` for five cuts under a bridge and a session. `k8s-sessions.sh` with `CONTROL=yes` does the same with the API service of a kind cluster. `make test-behind-control`: the port tests of the two SDKs. `make test-control`: the tests of [control/internal/router/ports_test.go](../control/internal/router/ports_test.go), [shell_test.go](../control/internal/router/shell_test.go) and [kill_test.go](../control/cmd/boxfork-control/kill_test.go), for the ends, the refusals, the limits, the key, a daemon of 0.4.1 and `SIGKILL` of each process. |
 | Trusted sandboxes | `trusted.sh`: all sections. `make test-go`: [internal/sandbox/trusted_test.go](../internal/sandbox/trusted_test.go) for the level, the snapshot rule, forks, resets, pools, suspend and a restart without the flag. [internal/api/trusted_test.go](../internal/api/trusted_test.go) for each route and code, [internal/tools/trusted_test.go](../internal/tools/trusted_test.go) and [internal/mcp/trusted_test.go](../internal/mcp/trusted_test.go) for the argument and the refusal that a model gets, and [cmd/boxfork/trusted_test.go](../cmd/boxfork/trusted_test.go) for the runtime and the CLI. `bin/boxfork-testserver --allow-trusted` gives the SDK tests a daemon that permits the level. |
 | The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
@@ -848,3 +872,10 @@ In the pull request, say what you ran and on which machine. Say what you did not
   It does not kill the daemon at each moment of each operation.
   A kill during a create lands where the timing of the run puts it.
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.
+- Port bridges and terminal sessions ran through the control service by hand on one arm64 Mac.
+  To a daemon on Docker with gVisor, over HTTP: `ports.sh` passed 117 checks, `shell.sh` 121 and `control-cuts.sh` 45, with 0 failed.
+  To the API service of a kind cluster, over HTTPS: `ports.sh` passed 118 checks, `shell.sh` 128 and `control-cuts.sh` 45, with 0 failed.
+  In each of the two, a bridge and a terminal session stayed open with no traffic for 10 minutes, and worked after it.
+- In CI, the control service, the daemon and the clients are on one runner. No run used two machines or a real network between them.
+- On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then arrives with TCP keep-alive, after 15 seconds.
+  The tests of the control service saw this on macOS. A probe on Linux lost no reset, and the proof scripts on Linux kill under bytes in each direction.

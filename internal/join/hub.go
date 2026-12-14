@@ -49,10 +49,18 @@ type link struct {
 	changed chan struct{}
 }
 
+// signal wakes each request that waits for a tunnel of the link.
+func (l *link) signal() {
+	close(l.changed)
+	l.changed = make(chan struct{})
+}
+
 type idleConn struct {
 	net.Conn
 	// token is the SHA-256 of the join token that opened it.
 	token [32]byte
+	// hello is what the daemon said when it opened it.
+	hello Hello
 	// taken is set, with the hub locked, by the request that takes it.
 	taken bool
 	// done is closed when the read that watches the connection returns,
@@ -144,7 +152,7 @@ func refuse(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (h *Hub) add(hello Hello, token [32]byte, c net.Conn) {
-	ic := &idleConn{Conn: c, token: token, done: make(chan struct{})}
+	ic := &idleConn{Conn: c, token: token, hello: hello, done: make(chan struct{})}
 	h.mu.Lock()
 	l := h.linkLocked(hello.Cluster)
 	if l.open == 0 {
@@ -153,8 +161,7 @@ func (h *Hub) add(hello Hello, token [32]byte, c net.Conn) {
 	l.hello, l.helloAt = hello, time.Now()
 	l.open++
 	l.idle = append(l.idle, ic)
-	close(l.changed)
-	l.changed = make(chan struct{})
+	l.signal()
 	h.mu.Unlock()
 	go h.watch(l, ic)
 }
@@ -195,21 +202,40 @@ type UnavailableError struct {
 	Cluster string
 	// Lost is true when the cluster had no tunnel open at all.
 	Lost bool
+	// Kept is true for a session that found only the idle tunnels that a
+	// session leaves for the ordinary requests (sessionReserve).
+	Kept bool
 }
 
 func (e *UnavailableError) Error() string {
-	if e.Lost {
+	switch {
+	case e.Lost:
 		return fmt.Sprintf("the cluster %s is not connected to the control service", e.Cluster)
+	case e.Kept:
+		return fmt.Sprintf("the cluster %s has one free connection to the control service, and it is kept for the ordinary calls; "+
+			"a port bridge or a terminal session needs a second one, and none came", e.Cluster)
 	}
 	return fmt.Sprintf("the cluster %s has no free connection to the control service", e.Cluster)
 }
+
+// sessionReserve is how many idle tunnels of a cluster a port bridge or a
+// terminal session leaves for the ordinary requests: a session takes a
+// tunnel for as long as it lasts, and a burst of them would otherwise take
+// each tunnel that the daemon opens, while a create or a get waits.
+const sessionReserve = 1
 
 // take returns a tunnel of the cluster for one request. It waits at most
 // wait for one. For a cluster with no tunnel open the wait counts from the
 // moment it lost its last one: a cluster that is gone for longer fails at
 // once, and one that is coming back, such as after the control service
 // restarted, is waited for.
-func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Conn, error) {
+//
+// A session (session is true) leaves sessionReserve tunnels idle. So an
+// ordinary request waits only where no tunnel is idle at all, and then the
+// next tunnel that arrives is its own: no session takes the last one. A
+// session that finds only those tunnels idle, for kept in a row, gives up:
+// a cluster that holds one tunnel at a time never opens a second one.
+func (h *Hub) take(ctx context.Context, name string, wait, kept time.Duration, session bool) (*usedConn, error) {
 	// net/http dials with a context that the end of the request does not
 	// cancel, as a later request can use the connection. Here no later
 	// request can: a wait that outlives its request would take the next
@@ -218,13 +244,20 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 		ctx = rc
 	}
 	began := time.Now()
+	// keptSince is when the kept tunnels became the only idle ones, for as
+	// long as they are: a tunnel that arrives first of a few is not that.
+	var keptSince time.Time
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		h.mu.Lock()
 		l := h.linkLocked(name)
-		if n := len(l.idle); n > 0 {
+		free := len(l.idle)
+		if session {
+			free -= sessionReserve
+		}
+		if n := len(l.idle); free > 0 {
 			// The newest: the one least likely to have been cut by
 			// something between the two ends.
 			ic := l.idle[n-1]
@@ -235,7 +268,7 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 			<-ic.done
 			if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) && h.valid(name, ic) {
 				ic.Conn.SetReadDeadline(time.Time{})
-				return &usedConn{Conn: ic.Conn, release: func() { h.drop(l, ic.Conn) }}, nil
+				return &usedConn{Conn: ic.Conn, hello: ic.hello, release: func() { h.drop(l, ic.Conn) }}, nil
 			}
 			h.drop(l, ic.Conn)
 			continue
@@ -245,19 +278,28 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 		if lost && l.lostSince.Add(wait).Before(deadline) {
 			deadline = l.lostSince.Add(wait)
 		}
-		changed := l.changed
-		h.mu.Unlock()
+		onlyKept := session && len(l.idle) > 0
+		switch {
+		case !onlyKept:
+			keptSince = time.Time{}
+		case keptSince.IsZero():
+			keptSince = time.Now()
+		}
+		if onlyKept && keptSince.Add(kept).Before(deadline) {
+			deadline = keptSince.Add(kept)
+		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return nil, &UnavailableError{Cluster: name, Lost: lost}
+			h.mu.Unlock()
+			return nil, &UnavailableError{Cluster: name, Lost: lost, Kept: onlyKept}
 		}
+		changed := l.changed
+		h.mu.Unlock()
 		t := time.NewTimer(left)
 		select {
 		case <-changed:
 		case <-t.C:
 		case <-ctx.Done():
-			t.Stop()
-			return nil, ctx.Err()
 		}
 		t.Stop()
 	}
@@ -298,6 +340,7 @@ func (h *Hub) Prune() {
 // usedConn counts the tunnel as gone when the request is done with it.
 type usedConn struct {
 	net.Conn
+	hello   Hello
 	once    sync.Once
 	release func()
 }
@@ -305,6 +348,28 @@ type usedConn struct {
 func (u *usedConn) Close() error {
 	u.once.Do(u.release)
 	return nil
+}
+
+// NetConn gives the connection under the tunnel: a session ends its stream
+// with it, the write half alone or with a reset.
+func (u *usedConn) NetConn() net.Conn { return u.Conn }
+
+// Take returns a tunnel of the cluster for a stream that lasts longer than
+// a request and its answer: a port bridge or a terminal session. It waits
+// as a request of Transport does, at most wait, and it stops when ctx ends.
+// The caller writes the request on the tunnel, reads the answer and owns
+// the connection after it; Close counts the tunnel as gone. The Hello is
+// the one that the daemon sent when it opened this tunnel.
+//
+// A session leaves one idle tunnel of its cluster for the ordinary requests.
+// While that one is all that is idle, it waits at most kept, and then gives
+// an UnavailableError whose Kept is true.
+func (h *Hub) Take(ctx context.Context, cluster string, wait, kept time.Duration) (net.Conn, Hello, error) {
+	u, err := h.take(ctx, cluster, wait, kept, true)
+	if err != nil {
+		return nil, Hello{}, err
+	}
+	return u, u.hello, nil
 }
 
 type (
@@ -335,7 +400,13 @@ func (h *Hub) Transport() http.RoundTripper {
 			if !ok {
 				wait = DefaultWait
 			}
-			return h.take(ctx, host, wait)
+			u, err := h.take(ctx, host, wait, 0, false)
+			if err != nil {
+				// Not a nil *usedConn in the interface: the transport would
+				// take that for a connection.
+				return nil, err
+			}
+			return u, nil
 		},
 		// One request for each tunnel, as the daemon serves them.
 		DisableKeepAlives: true,

@@ -111,6 +111,8 @@ func TestACommandInAPodThatAMoveHoldsIsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod.UID = "uid-pod"
+	// A name of a node with its address in it, as on EKS.
+	pod.Spec.NodeName = "ip-10-0-3-17.ec2.internal"
 	if err := b.c.Update(ctx, &pod); err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +143,13 @@ func TestACommandInAPodThatAMoveHoldsIsCut(t *testing.T) {
 	}
 	// The process is not killed: the pod is paused, and runs on if the
 	// move fails. The client is told that the command may have run.
-	if err := <-read; err == nil || !strings.Contains(err.Error(), "moves to another node") || !strings.Contains(err.Error(), "may have run") {
+	err = <-read
+	if err == nil || !strings.Contains(err.Error(), "moves to another node") || !strings.Contains(err.Error(), "may have run") {
 		t.Errorf("the client read %v, want an error that says the sandbox moves, and that the command may have run", err)
+	}
+	// The name of the node goes to the log alone: on EKS it holds an address.
+	if err != nil && (strings.Contains(err.Error(), "ip-10-0-3-17") || strings.Contains(err.Error(), "10.0.3.17")) {
+		t.Errorf("the client's text names the node: %v", err)
 	}
 }
 

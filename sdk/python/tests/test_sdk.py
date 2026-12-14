@@ -53,16 +53,26 @@ TRUSTED_SERVER = None
 TRUSTED_URL = ""
 
 
+def key_of(hello):
+    """The API key of a test server from the line that it printed: the key
+    itself, or the file with it, which scripts/proof/behind-control gives
+    so that it prints no key."""
+    if "key" in hello:
+        return hello["key"]
+    with open(hello["key_file"]) as f:
+        return f.read().strip()
+
+
 def setUpModule():
-    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TRUSTED_SERVER, TRUSTED_URL
+    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT, TLS_KEY, TRUSTED_SERVER, TRUSTED_URL
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
-    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], key_of(hello)
     DIR = hello["dir"]
-    TLS_CERT, tls_key = certificate(DIR)
-    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", tls_key],
+    TLS_CERT, TLS_KEY = certificate(DIR)
+    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", TLS_KEY],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     TLS_URL = json.loads(TLS_SERVER.stdout.readline())["url"]
     TRUSTED_SERVER = subprocess.Popen([binary, "--gpus", "0", "--allow-trusted"],
@@ -2376,7 +2386,7 @@ class TestToolkitOnADaemonOf041(unittest.TestCase):
         cls.server = subprocess.Popen([binary, "--gpus", "1", "--like-0.4.1", "--allow-trusted"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         hello = json.loads(cls.server.stdout.readline())
-        cls.url, cls.key, cls.dir = hello["url"], hello["key"], hello["dir"]
+        cls.url, cls.key, cls.dir = hello["url"], key_of(hello), hello["dir"]
 
     @classmethod
     def tearDownClass(cls):
@@ -2507,6 +2517,33 @@ def _a_part_then_silence(conn):
     conn.sendall(_PART)
     while conn.recv(65536):
         pass
+
+
+def _a_big_part_then_reads_all(conn):
+    """A program that sends a part of 192 KiB, more than the 128 KiB that the
+    async client reads before it stops reading, and then reads all it gets."""
+    conn.sendall(b"p" * (192 << 10))
+    while conn.recv(65536):
+        pass
+
+
+def _floods_and_reads_nothing(conn):
+    """A program that sends 8 MiB, more than the buffers of a local
+    connection hold, and reads nothing: so both ways of a bridge to it fill
+    up and stay full while nothing reads them. It sends a bounded amount
+    because the engine of the test server keeps what the helper writes in
+    memory. It holds its connection for 30 seconds at most, until a reset
+    or an end reaches it."""
+    try:
+        conn.sendall(b"f" * (8 << 20))
+    except OSError as e:
+        # The bridge ended under it: the end that the test waits for.
+        return e
+    for _ in range(300):
+        if conn.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+            return None
+        time.sleep(0.1)
+    return None
 
 
 def _a_part_then_a_reset(release):
@@ -3035,6 +3072,98 @@ class TestPorts(Base):
                 with self.assertRaises(CloseNotConfirmed):
                     stream.close()
 
+    def test_a_cut_that_a_send_takes_is_still_a_cut(self):
+        """The system gives the reset of a connection to the first call after
+        it, and the reads after that get an end of the stream.
+
+        Here the program sends a part larger than what the async client
+        reads before it stops reading, and then reads all it gets; the
+        client sends and reads nothing until its send failed. So the send
+        takes the reset of the kill. On Linux, without the state of the
+        connection, the sync client read the end after it as a whole
+        answer. Each round must raise BridgeCut.
+        """
+        port = InTheSandbox(self, _a_big_part_then_reads_all).port
+        for url in (None, self.over_https()):
+            for _ in range(2):
+                sbx = self.Sandbox.create(url=url)
+                stream = sbx.open_port(port)
+                failed = []
+
+                def send():
+                    try:
+                        while True:
+                            stream.sendall(b"u" * 65536)
+                    except OSError as e:
+                        failed.append(e)
+                sender = threading.Thread(target=send, daemon=True)
+                sender.start()
+                time.sleep(0.3)
+                sbx.kill()
+                sender.join(30)
+                self.assertTrue(failed, "the send did not end with the kill")
+                if self.client == "sync":
+                    stream.raw.settimeout(30)
+                with self.assertRaises(BridgeCut):
+                    while stream.recv():
+                        pass
+                stream.close()
+
+    def test_a_forward_resets_its_client_for_a_cut_that_a_send_takes(self):
+        """The forward's own send to the bridge takes the reset.
+
+        The program floods and reads nothing, and the local client sends and
+        reads nothing: so every way fills up, and the forward waits in a send
+        to the bridge and in a send to the local client. A relay on the way
+        then resets the bridge, as a network that breaks does, and the send
+        to the bridge takes that reset. The bridge then reads an end of the
+        stream. On Linux, without the state of the connection, the sync
+        forward passed that on as an end, and the local client read a cut as
+        a whole answer. Each round must end the local client with a reset.
+        """
+        import ssl
+        port = InTheSandbox(self, _floods_and_reads_nothing).port
+        # The relay serves TLS with the certificate of the test server over
+        # HTTPS, which over_https makes the client trust. A certificate made
+        # here would take the place of that one in its files.
+        self.over_https()
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(TLS_CERT, TLS_KEY)
+        for relay in (Relay(self), Relay(self, tls)):
+            for _ in range(2):
+                sbx = self.Sandbox.create()
+                with self.Sandbox.connect(sbx.id, url=relay.url).forward(port) as ports:
+                    local = socket.create_connection(ports.address)
+                    self.addCleanup(local.close)
+
+                    def send_local(sock=local):
+                        try:
+                            while True:
+                                sock.sendall(b"u" * 65536)
+                        except OSError as e:
+                            # The forward ended this connection: the end that
+                            # the test reads below.
+                            return e
+                    threading.Thread(target=send_local, daemon=True).start()
+                    time.sleep(0.5)
+                    relay.reset_clients()
+                    # The reset reaches the forward's send while it waits.
+                    time.sleep(0.3)
+                    local.settimeout(30)
+                    end = "an ordinary end"
+                    try:
+                        while local.recv(65536):
+                            pass
+                    except ConnectionResetError:
+                        end = "a reset"
+                    # The sender of this local client can take the reset of
+                    # the forward in the same way: the state of its
+                    # connection says it.
+                    if end != "a reset" and boxfork._api.reset_seen(local):
+                        end = "a reset"
+                    self.assertEqual(end, "a reset", relay.url)
+                sbx.kill()
+
     def test_a_bridge_cut_while_close_waits_is_bridge_cut(self):
         release = threading.Event()
         self.addCleanup(release.set)
@@ -3269,6 +3398,26 @@ class TestPortsOfTheSyncClient(Base):
     input of a bridge over HTTPS, which asyncio gives no way to do. See
     TestPortsOfTheAsyncClient.
     """
+
+    def test_each_bridge_that_a_kill_ended_over_https_is_a_cut(self):
+        """A read of TLS can write too, and on a connection that was reset
+        that write fails with a broken pipe. Three bridges that a kill ended
+        over HTTPS, read one after the other, must each raise BridgeCut, and
+        a close after it raises nothing more."""
+        port = InTheSandbox(self, _a_part_then_silence).port
+        sbx = self.Sandbox.create(url=self.over_https())
+        streams = [sbx.open_port(port) for _ in range(3)]
+        for stream in streams:
+            stream.sendall(b"hello")
+            self.assertEqual(stream.recv(), _PART)
+        sbx.kill()
+        time.sleep(0.5)
+        for stream in streams:
+            stream.raw.settimeout(30)
+            with self.assertRaises(BridgeCut):
+                while stream.recv():
+                    pass
+            stream.close()
 
     def test_the_end_of_the_input_reaches_the_port_over_https(self):
         """The daemon serves TLS, and the end of the input goes under it.

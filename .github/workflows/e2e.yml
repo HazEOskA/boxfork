@@ -376,3 +376,119 @@ jobs:
             control/go.sum
       - name: "clusters (scripts/proof/control-phase3.sh)"
         run: sh scripts/proof/control-phase3.sh
+      # The tests of the port bridges of both SDKs, with each call through a
+      # control service that a test server joins, over HTTP and HTTPS. The
+      # runtimes test drives the TypeScript SDK under Node and under Bun.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: ${{ !cancelled() }}
+        with:
+          bun-version: 1.3.11
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "24"
+      - name: "the port bridges of the SDKs through a control service (make test-behind-control)"
+        if: ${{ !cancelled() }}
+        run: make test-behind-control
+
+  # The port bridge and terminal sessions through boxfork-control, on a real
+  # engine: the daemon of this runner joins a control service on the runner,
+  # and ports.sh, shell.sh and control-cuts.sh get only the address and the
+  # key of the control service. The daemon joins at 127.0.0.2 and the
+  # clients use 127.0.0.1, so a rule of the firewall on 127.0.0.2 cuts the
+  # join connections alone.
+  control:
+    name: a control service in front of one daemon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LOGS: ${{ github.workspace }}/proof-logs
+      URL: http://127.0.0.1:7080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            control/go.sum
+      - name: build and install a release
+        id: install
+        run: |
+          mkdir -p "$LOGS"
+          make dist VERSION="ci-${GITHUB_SHA::12}"
+          sudo sh dist/install.sh --from dist/boxfork-linux-amd64.tar.gz \
+            --isolation gvisor --require-daemon 2>&1 | tee "$LOGS/install.log"
+      - name: hide the API key of the daemon in the logs
+        run: echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+      - name: a control service in front of the daemon
+        id: control
+        run: |
+          make control
+          sudo install bin/boxfork-control /usr/local/bin/
+          sudo mkdir -p /var/lib/boxfork-control
+          token="$(sudo boxfork-control token --data-dir /var/lib/boxfork-control ci)"
+          echo "::add-mask::$token"
+          # Restart=always: a kill of a proof is a crash, and systemd starts
+          # the service again, as it starts the daemon.
+          sudo systemd-run --unit boxfork-control --property=Restart=always --property=RestartSec=1 \
+            /usr/local/bin/boxfork-control serve --listen 0.0.0.0:7080 --data-dir /var/lib/boxfork-control
+          sudo sed -i '/^BOXFORK_EXTRA_ARGS=/d' /etc/boxfork/boxfork.env
+          printf 'BOXFORK_JOIN_TOKEN=%s\nBOXFORK_EXTRA_ARGS=--join http://127.0.0.2:7080 --cluster-name ci\n' "$token" |
+            sudo tee -a /etc/boxfork/boxfork.env >/dev/null
+          sudo systemctl restart boxfork
+          for _ in $(seq 1 120); do sudo test -s /var/lib/boxfork-control/api-key && break; sleep 0.5; done
+          key="$(sudo cat /var/lib/boxfork-control/api-key)"
+          echo "::add-mask::$key"
+          for _ in $(seq 1 120); do
+            if printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -K - -fsS "$URL/v1/clusters" | grep -q '"connected":true'; then
+              echo "the daemon joined the control service"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "the daemon did not join the control service"
+          exit 1
+      - name: "a port of a sandbox through the control service (scripts/proof/ports.sh)"
+        if: ${{ !cancelled() && steps.control.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor \
+            sh -c 'KEY="$(cat /var/lib/boxfork-control/api-key)" exec sh scripts/proof/ports.sh' 2>&1 | tee "$LOGS/ports.log"
+      - name: "a terminal through the control service (scripts/proof/shell.sh)"
+        if: ${{ !cancelled() && steps.control.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor RESTART="systemctl restart boxfork" \
+            KILL_API="systemctl kill -s KILL boxfork; systemctl restart boxfork" \
+            sh -c 'KEY="$(cat /var/lib/boxfork-control/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
+      - name: "each cut under a bridge and a session (scripts/proof/control-cuts.sh)"
+        if: ${{ !cancelled() && steps.control.outcome == 'success' }}
+        run: |
+          cut='-i lo -p tcp -d 127.0.0.2 --dport 7080 -j REJECT --reject-with tcp-reset'
+          back='-i lo -p tcp -s 127.0.0.2 --sport 7080 -j REJECT --reject-with tcp-reset'
+          sudo env URL="$URL" CLUSTER=ci \
+            KILL_DAEMON="systemctl kill -s KILL boxfork; systemctl restart boxfork" \
+            CUT_JOIN="iptables -I INPUT $cut && iptables -I INPUT $back && sleep 2; iptables -D INPUT $cut; iptables -D INPUT $back" \
+            KILL_CONTROL="systemctl kill -s KILL boxfork-control" \
+            STOP_CONTROL="systemctl kill -s TERM boxfork-control" \
+            CONTROL_CONNS="ss -tn state established '( sport = :7080 )'" \
+            DAEMON_CONNS="ss -tn state established '( dport = :7080 and dst 127.0.0.2 )'" \
+            sh -c 'KEY="$(cat /var/lib/boxfork-control/api-key)" exec sh scripts/proof/control-cuts.sh' 2>&1 | tee "$LOGS/control-cuts.log"
+      - name: nothing of boxfork is left
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          left="$(sudo docker ps -aq --filter label=boxfork.managed=true)"
+          if [ -n "$left" ]; then
+            sudo docker ps -a --filter label=boxfork.managed=true
+            exit 1
+          fi
+          echo "no container of boxfork is left"
+      - name: collect the logs
+        if: ${{ failure() }}
+        run: |
+          sudo journalctl -u boxfork --no-pager 2>&1 | tee "$LOGS/daemon.log" >/dev/null || true
+          sudo journalctl -u boxfork-control --no-pager 2>&1 | tee "$LOGS/control.log" >/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: control-proof-logs
+          path: proof-logs/

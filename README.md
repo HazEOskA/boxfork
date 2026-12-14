@@ -309,6 +309,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 - Kubernetes: the operator, snapshots, forks, pools and the move of sandboxes when a node drains.
   From Kubernetes 1.30, also `boxfork shell` and the port bridge, through the exec of the API server ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
+  The port bridge and `boxfork shell` go through it too ([#99](https://github.com/mvplab-ai/boxfork/issues/99)).
 - For each pull request, CI installs boxfork with gVisor on a new machine and runs about 300 end-to-end checks ([testing.md](docs/testing.md#what-ci-runs)).
 - Each release installs on x86_64 and on arm64 before it is published.
 - A container that you rent, with `--isolation process`. Use release 0.4.1 or later, because 0.4.0 had the two defects below.
@@ -336,7 +337,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 
 | When | What |
 |---|---|
-| **Now** | Reinforcement learning: the provider of OpenEnv is built. The port bridge works on Kubernetes. Next are the port bridge through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) and a few hundred environments on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) |
+| **Now** | Reinforcement learning: the provider of OpenEnv is built. The port bridge works on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). Next are a few hundred environments on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) |
 | **Now** | Security hardening: people try to break a sandbox, and they do not get through ([#124](https://github.com/mvplab-ai/boxfork/issues/124)). It starts with a plain statement of the isolation ([#105](https://github.com/mvplab-ai/boxfork/issues/105)), safe defaults ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) and an attack suite in CI ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) |
 | **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |

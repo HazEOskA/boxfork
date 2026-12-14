@@ -251,6 +251,9 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		if !ok {
 			status = http.StatusInternalServerError
 		}
+		if bridge.Detail != "" {
+			s.Log.Info("a port bridge did not open", "id", r.PathValue("id"), "port", r.PathValue("port"), "code", bridge.Code, "helper", bridge.Detail)
+		}
 		WriteError(w, status, bridge.Code, bridge.Message)
 	case errors.Is(err, engine.ErrHelperTooOld):
 		// The same answer as for a port bridge to such a sandbox: a state of

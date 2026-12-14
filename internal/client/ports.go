@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"boxfork/internal/api"
@@ -26,6 +27,8 @@ type Bridge struct {
 	// conn is the connection under the answer. EndInput needs it: the body
 	// of an upgraded answer offers no way to close one half.
 	conn net.Conn
+	// ended is set once EndInput closed the write half.
+	ended atomic.Bool
 }
 
 // Bridge opens a connection to a port of a sandbox. The daemon hands the
@@ -111,23 +114,31 @@ func bridging(hc *http.Client, taken chan<- net.Conn) *http.Client {
 // client that reads an answer to the end of a stream must not take what it
 // read for a whole answer.
 var ErrBridgeCut = errors.New("the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
-	"so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, the daemon stopped, " +
+	"so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, the daemon or a control service on the way stopped, " +
 	"or, on Kubernetes, this client took no bytes for 45 seconds")
 
 // Read gives what the program in the sandbox sent. It ends with io.EOF once
 // that program closed its side of the connection, and with an error that
 // wraps ErrBridgeCut for a bridge that ended any other way: a kill, a reset
-// or the timeout of the sandbox, a daemon that stopped, or a stream that
-// was cut short.
+// or the timeout of the sandbox, a daemon or a control service that stopped
+// or was killed, or a stream that was cut short.
 //
-// Over HTTPS one end is outside that rule. A daemon that SIGKILL or a crash
-// of its machine ends resets nothing: the system closes its connections,
-// and crypto/tls gives io.EOF for the end of a TLS stream at a boundary of
-// a record, with or without the goodbye of TLS in it. So this client reads
-// that one end as the end of the program's own stream. Every end the daemon
-// itself makes still arrives as a reset.
+// A daemon and a control service reset each connection of a bridge from the
+// start, with a linger of 0, so a process that is killed resets it too. A
+// crash of a machine sends nothing at all: the read then waits until TCP
+// keep-alive finds that the peer is gone, and fails with a cut.
+//
+// A Write in another goroutine can take the reset, and this read then gets
+// an end of the stream: the state of the connection says which end it was
+// (api.ResetSeen).
 func (b *Bridge) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
+	if errors.Is(err, io.EOF) && b.conn != nil && !b.ended.Load() && api.ResetSeen(b.conn) {
+		return n, fmt.Errorf("%w (a write took the reset of the connection)", ErrBridgeCut)
+	}
+	if api.TimedOut(err) {
+		return n, bridgeTimedOut{err}
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 		// net.ErrClosed is this caller's own Close, which is not an end the
 		// daemon said anything about.
@@ -135,6 +146,19 @@ func (b *Bridge) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// bridgeTimedOut is ErrBridgeCut for a connection that the system ended
+// because the other end gave no answer in its time: it says so, and it
+// does not say that the sandbox went.
+type bridgeTimedOut struct{ err error }
+
+func (e bridgeTimedOut) Error() string {
+	return "the bridge ended before the program in the sandbox closed its side, so what was read is not a whole answer: " + timedOut + " (" + e.err.Error() + ")"
+}
+
+func (e bridgeTimedOut) Is(target error) bool { return target == ErrBridgeCut }
+
+func (e bridgeTimedOut) Unwrap() error { return e.err }
 
 // Write sends bytes to the port in the sandbox.
 func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }
@@ -144,6 +168,7 @@ func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }
 // program whose caller closed the write half of its connection does.
 func (b *Bridge) EndInput() error {
 	if cw, ok := b.conn.(interface{ CloseWrite() error }); ok {
+		b.ended.Store(true)
 		return cw.CloseWrite()
 	}
 	return errors.New("this connection cannot be closed one way, so the program in the sandbox cannot be told that the input ended")

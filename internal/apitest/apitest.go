@@ -120,6 +120,8 @@ type Options struct {
 	// folder: with it, the daemon is that daemon started again, and finds
 	// its sandboxes. Nil gives a new engine.
 	Engine *enginetest.Fake
+	// MaxSessions is --max-sessions; zero is the daemon's own default.
+	MaxSessions int
 }
 
 // NewWith builds a daemon with those settings, keeping its state and
@@ -152,6 +154,7 @@ func NewWith(dir string, o Options) (*Daemon, error) {
 		MaxTimeout:     maxTimeout,
 		GPUIdleSuspend: o.GPUIdleSuspend,
 		AllowTrusted:   o.AllowTrusted,
+		MaxSessions:    o.MaxSessions,
 		Helper:         func(string) ([]byte, error) { return []byte("helper"), nil },
 		StatePath:      filepath.Join(dir, "state.json"),
 		Log:            log,

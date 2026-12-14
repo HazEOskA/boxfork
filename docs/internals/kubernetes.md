@@ -459,6 +459,11 @@ The API service joins after the checks at its start, when it starts to serve. Th
 The connections get `api.Server.TrustedHandler`: the routes without the check of the API key. The join token made the connections trusted.
 `serve` makes the two handlers before either of them serves, because the first handler fills in the defaults of the server.
 
+The control service carries a port bridge and a terminal session to the API service, on one of these connections.
+The API service serves them as on port 7070, and its `Hello` says `sessions`, as the `Hello` of a daemon does.
+It sets a linger of 0 on the connection of each bridge right after the upgrade. Thus an API service that is killed resets each bridge.
+An API service of 0.4.1 or earlier gets no session through a control service. The page [control.md](control.md#port-bridges-and-terminal-sessions) gives the ends.
+
 The chart gives the flags from these values:
 
 | Value | Flag | Meaning |
@@ -501,6 +506,8 @@ If a different policy blocks the traffic out of the namespace, permit the traffi
 
 The API service and its sandboxes continue. Clients of port 7070 can use the API service with its own API key.
 The API service tries to connect again, first after 250 ms, then each 5 seconds at the most. It logs the same error only one time.
+
+A session through the control service ends when the control service stops. The API service reads a client that is gone, and it ends what the session ran in the sandbox.
 When the API service stops, its connections close, and the control service waits for it. See [control.md](control.md#the-wait-for-a-connection).
 
 ## Snapshots and forks
@@ -1327,6 +1334,8 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   For these images, the manager cannot give new volumes to the user of the commands, and it logs a warning.
 - The API service has one replica. While it restarts, calls fail, but the sandboxes continue to run.
 - The join to a control service ran only with two kind clusters and the control service on one computer, through the network of Podman. It used a certificate authority of the proof, not a public one.
+- No run on this page carried a port bridge or a terminal session through a control service to the API service.
+  The script [scripts/proof/k8s-sessions.sh](../../scripts/proof/k8s-sessions.sh) with `CONTROL=yes` is the proof for it.
 - The API service reports no GPUs to a control service. See "The GPUs that the API service reports".
 - A volume is a claim with the access mode `ReadWriteOnce` by default. Two sandboxes on different nodes cannot mount it at the same time.
 - A move keeps the files, not the processes. A command that runs at the start of a move fails.

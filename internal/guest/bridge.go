@@ -1,12 +1,16 @@
 package guest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"boxfork/internal/tcpstate"
 )
 
 // The bridge is a connection to a port of the sandbox itself. A client of
@@ -75,19 +79,66 @@ func runBridge(arg string, in io.Reader, out io.Writer) int {
 	if _, err := io.WriteString(out, BridgeOK+"\n"); err != nil {
 		return 1
 	}
+	toPort := make(chan error, 1)
 	go func() {
-		io.Copy(conn, in)
-		// Nothing more follows from the client. The program in the sandbox
-		// reads the end of its input and can still answer, as it can when
-		// the program that talks to it closes its own write side.
-		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
+		_, err := io.Copy(conn, in)
+		if err == nil {
+			// Nothing more follows from the client. The program in the
+			// sandbox reads the end of its input and can still answer, as it
+			// can when the program that talks to it closes its own write side.
+			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+				cw.CloseWrite()
+			}
 		}
+		toPort <- err
 	}()
 	if _, err := io.Copy(out, conn); err != nil {
 		return 1
 	}
+	if resetUnderTheEnd(conn, toPort) {
+		return 1
+	}
 	return 0
+}
+
+// resetWait bounds the wait for a write to the port that took a reset and
+// has not said so yet. Such a write fails at once, so the bound is for a
+// goroutine that the system did not run yet.
+const resetWait = 2 * time.Second
+
+// resetUnderTheEnd reports whether an end of what the port sends is a reset
+// that the way to the port took first.
+//
+// A program that closes its connection while input that it did not read
+// waits resets the connection, and the system drops what the program sent
+// and the connection did not carry yet. That is a cut. The system gives the
+// reset to the first call on the connection after it, and the reads after
+// that get the end of the stream: so where the way to the port takes the
+// reset in a write, while the way from the port waits for the daemon to
+// take bytes, the way from the port then reads an ordinary end of a stream
+// that is short of its last bytes.
+//
+// Such a write fails with ECONNRESET. A reset that comes after the program
+// closed its side in the ordinary way fails a write with EPIPE instead, and
+// that end is the program's own: every byte that it sent came before it.
+//
+// The state of the connection says whether a reset came at all, so an
+// ordinary end does not wait for a way to the port that has nothing to send.
+func resetUnderTheEnd(conn net.Conn, toPort <-chan error) bool {
+	select {
+	case err := <-toPort:
+		return errors.Is(err, syscall.ECONNRESET)
+	default:
+	}
+	if sc, ok := conn.(syscall.Conn); !ok || !tcpstate.Reset(sc) {
+		return false
+	}
+	select {
+	case err := <-toPort:
+		return errors.Is(err, syscall.ECONNRESET)
+	case <-time.After(resetWait):
+		return false
+	}
 }
 
 // dialTCP connects to one address. It is what dialLoopback dials with, and

@@ -59,16 +59,20 @@ lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
+# authed runs curl with the API key in a header that curl reads from its
+# standard input, and not from its command line, so that no list of
+# processes shows the key.
+authed() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - "$@"; }
 # apiterm <path> [body]: asks for a session, with the headers of the
 # upgrade; prints the body, and the status is in $T/status. A refusal comes
 # before the upgrade, so curl reads an ordinary answer.
 apiterm() {
 	if [ $# -ge 2 ]; then
-		curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+		authed -sS -o "$T/body" -w '%{http_code}' -X POST \
 			-H 'Content-Type: application/json' -H 'Connection: Upgrade' -H 'Upgrade: boxfork-shell' \
 			-d "$2" "$URL$1" >"$T/status"
 	else
-		curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+		authed -sS -o "$T/body" -w '%{http_code}' -X POST \
 			-H 'Connection: Upgrade' -H 'Upgrade: boxfork-shell' "$URL$1" >"$T/status"
 	fi
 	cat "$T/body"
@@ -76,10 +80,10 @@ apiterm() {
 # api <method> <path> [body]: prints the body; the status is in $T/status.
 api() {
 	if [ $# -ge 3 ]; then
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" \
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" \
 			-H 'Content-Type: application/json' -d "$3" "$URL$2" >"$T/status"
 	else
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" "$URL$2" >"$T/status"
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" "$URL$2" >"$T/status"
 	fi
 	cat "$T/body"
 }
@@ -129,6 +133,8 @@ runtime_of() {
 	fi
 }
 state() { api GET "/v1/sandboxes/$1" | field state; }
+# state_is <id> <state>: whether the sandbox is in that state.
+state_is() { [ "$(state "$1")" = "$2" ]; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 # procs_of <container>: the command lines of its processes, one a line. A
@@ -358,7 +364,7 @@ sleep 15
 same "a sandbox with an open session is not suspended while it sits idle" "$(state "$idle")" "running"
 wait "$idlepid"
 same "that session exits 0" "$?" 0
-until_true 300 sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' '$URL/v1/sandboxes/$idle' | sed -n 's/.*\"state\":\"\\([^\"]*\\)\".*/\\1/p')\" = suspended ]" \
+until_true 300 state_is "$idle" suspended \
 	&& pass "the sandbox is suspended once no session is open" \
 	|| bad "the sandbox was not suspended after its session ended (state $(state "$idle"))"
 
@@ -434,7 +440,7 @@ if until_true 600 no_proc "$ncid" "/bin/bash"; then
 else
 	bad "the shell of the session is still running after its client went away"
 fi
-check "and the daemon still answers" sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null"
+check "and the daemon still answers" authed -sfS -o /dev/null "$URL/v1/info"
 bx kill "$noisy" >/dev/null
 
 echo "== 10b. an image without tr and without grep gets the hangup too"
@@ -475,7 +481,7 @@ if [ -n "$RESTART" ]; then
 	until_true 300 grep -q RS:open "$T/rs" || bad "the session did not start before the restart"
 	until_true 300 has_proc "$rcid" "sleep 600" || bad "sleep 600 did not run before the restart"
 	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
-	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
+	until_true 600 authed -sfS -o /dev/null "$URL/v1/info" \
 		&& pass "the daemon answers again after the restart" \
 		|| bad "the daemon does not answer after the restart"
 	kill -9 "$rspid" 2>/dev/null
@@ -508,7 +514,7 @@ if [ -n "$RESTART" ]; then
 	marked="$(inside "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
 	has "the job carries the mark of its session" "$marked" "BOXFORK_SESSION=term_"
 	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
-	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
+	until_true 600 authed -sfS -o /dev/null "$URL/v1/info" \
 		&& pass "the daemon answers again after the restart" \
 		|| bad "the daemon does not answer after the restart"
 	if has_proc "$jcid" "sleep 900"; then
@@ -579,7 +585,9 @@ echo "== 12. a client that reads slowly keeps its output and its exit status"
 # machine to machine, so whether a long pause leaves the API service
 # waiting is not fixed: a pause of 55 seconds may end either way on
 # Kubernetes. A pause shorter than the 45 seconds of the API service never
-# gets a cut, and a daemon cuts no pause at all.
+# gets a cut, and a daemon cuts no pause at all: not one of 90 seconds,
+# which the user timeout of TCP cut at 60 seconds, directly and through a
+# control service.
 # slow_session <seconds> <program>: a session whose reader reads nothing
 # for so long.
 slow_session() {
@@ -595,7 +603,7 @@ slow_session() {
 	slow=$(wc -c <"$T/slow.out" | tr -d " ")
 }
 answer='head -c 2000000 /dev/urandom | base64; exit 5'
-for stall in 5 25 40 55; do
+for stall in 5 25 40 55 90; do
 	slow_session "$stall" "$answer"
 	check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
 	if [ "$status" = 5 ] && [ "$slow" -gt 2700000 ]; then

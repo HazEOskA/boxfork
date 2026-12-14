@@ -340,6 +340,15 @@ var ErrNoRoom = errors.New("no room for another sandbox")
 // port bridge to such a sandbox.
 var ErrHelperTooOld = errors.New("the helper of this sandbox is of an earlier build")
 
+// Said is the reason of a cut session in words for its client. An engine
+// that cuts a session for a reason of its own gives the cut as a Said: the
+// daemon passes Text on to the client of the session. Text names no
+// address of a machine. Every other error of a session stays in the log of
+// the daemon, and the client gets a fixed reason.
+type Said struct{ Text string }
+
+func (s Said) Error() string { return s.Text }
+
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a
 // failure of the daemon.

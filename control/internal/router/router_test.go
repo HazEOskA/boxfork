@@ -150,6 +150,9 @@ func joinDaemon(t *testing.T, addr, cluster, token string, gpus int, labels map[
 	if err != nil {
 		t.Fatal(err)
 	}
+	// After the join stops and before the folder goes: a session that is
+	// still open must not write its end into a folder that is gone.
+	t.Cleanup(d.Close)
 	return &backend{d, joinAgain(t, d, addr, cluster, token, labels)}
 }
 

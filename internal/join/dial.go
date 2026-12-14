@@ -138,7 +138,7 @@ type dialer struct {
 }
 
 func (d *dialer) hello(ctx context.Context) Hello {
-	h := Hello{Cluster: d.c.Cluster, Labels: d.c.Labels, Version: d.c.Version}
+	h := Hello{Cluster: d.c.Cluster, Labels: d.c.Labels, Version: d.c.Version, Sessions: true}
 	if d.c.GPUs == nil {
 		return h
 	}
@@ -320,6 +320,10 @@ type bufConn struct {
 
 func (b *bufConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+// NetConn gives the connection under the buffer. A session uses it to end
+// its stream as on a direct connection: the write half alone, or a reset.
+func (b *bufConn) NetConn() net.Conn { return b.Conn }
+
 // tunnelConn tells its dial loop when a request arrives on it and when it
 // closes.
 type tunnelConn struct {
@@ -340,6 +344,9 @@ func (t *tunnelConn) Close() error {
 	t.closeOnce.Do(func() { close(t.closed) })
 	return t.Conn.Close()
 }
+
+// NetConn gives the connection under the tunnel, as bufConn does.
+func (t *tunnelConn) NetConn() net.Conn { return t.Conn }
 
 // listener hands the tunnels to an http.Server as if they were accepted.
 type listener struct {

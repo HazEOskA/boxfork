@@ -45,6 +45,12 @@ func (c cutShort) Error() string {
 
 func (c cutShort) Is(target error) bool { return target == ErrShellCutShort }
 
+// timedOut is why a session or a bridge ended whose connection the system
+// ended because the other end gave no answer in its time. The sandbox is
+// not what that says anything of.
+const timedOut = "the connection to the daemon or the control service timed out: the system got no answer from it in its time. " +
+	"The program may still run in the sandbox"
+
 // ErrShellCutShort means a session ended before the daemon said how the
 // program ended. The sandbox was killed, reset or past its timeout, or the
 // connection broke.
@@ -127,6 +133,9 @@ func (s *Shell) Next() (p []byte, stderr bool, err error) {
 		if err != nil {
 			if s.cutWhy != "" {
 				return nil, false, cutShort{s.cutWhy}
+			}
+			if api.TimedOut(err) {
+				return nil, false, cutShort{timedOut}
 			}
 			return nil, false, ErrShellCutShort
 		}

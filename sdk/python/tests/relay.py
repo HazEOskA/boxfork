@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import os
 import socket
+import struct
 import subprocess
 import threading
 import urllib.parse
@@ -40,6 +41,8 @@ class Relay:
         #: The client's socket of each connection that counts as open.
         self._sockets = set()
         self._writers = set()
+        #: The relay's writer to each client.
+        self._clients = set()
         self._tasks = set()
         self._loop = asyncio.new_event_loop()
         # A client that refuses the certificate is a case under test, not news.
@@ -94,9 +97,11 @@ class Relay:
         try:
             up_reader, up_writer = await asyncio.open_connection(*self._to)
             self._writers |= {writer, up_writer}
+            self._clients.add(writer)
             await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer))
         finally:
             self._sockets.discard(sock)
+            self._clients.discard(writer)
             writer.close()
 
     @staticmethod
@@ -109,6 +114,18 @@ class Relay:
                 writer.write(data)
                 await writer.drain()
         writer.close()
+
+    def reset_clients(self):
+        """Reset the connection of each client, as a network that breaks
+        it does: each client gets a reset, whatever waits on either side."""
+        async def reset():
+            for w in list(self._clients):
+                sock = w.get_extra_info("socket")
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                w.transport.abort()
+        self._call(reset())
 
     def close(self):
         async def stop():

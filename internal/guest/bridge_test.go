@@ -208,6 +208,67 @@ func TestTheBridgeEndsWhenThePortClosesItsSide(t *testing.T) {
 	}
 }
 
+// A program that closes its connection while input that it did not read
+// waits resets the connection, and the system drops what the program sent
+// and the connection did not carry yet: the bridge ends with 1, a cut.
+//
+// Here the way to the port waits in a write, because the program reads
+// nothing, and the way from the port waits for the daemon, because nothing
+// reads the output. So the write takes the reset, and the read after it gets
+// an end of the stream: on Linux the bridge then ended with 0, and the
+// client read a short answer as a whole one. Each round must end with 1.
+func TestAResetThatTheWayToThePortTakesIsACut(t *testing.T) {
+	for round := 1; round <= 8; round++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeNow := make(chan struct{})
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				piece := make([]byte, 64<<10)
+				for {
+					if _, err := c.Write(piece); err != nil {
+						return
+					}
+				}
+			}()
+			<-closeNow
+			c.Close()
+		}()
+		_, port, err := net.SplitHostPort(ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := startBridge(t, port)
+		if line := b.answer(t); line != "OK\n" {
+			t.Fatalf("the bridge answered %q, want \"OK\\n\"", line)
+		}
+		go func() {
+			piece := make([]byte, 64<<10)
+			for {
+				if _, err := b.in.Write(piece); err != nil {
+					return
+				}
+			}
+		}()
+		// The buffers on both ways fill up, the program closes, and its
+		// reset reaches the write that waits.
+		time.Sleep(150 * time.Millisecond)
+		close(closeNow)
+		time.Sleep(150 * time.Millisecond)
+		go io.Copy(io.Discard, b.out)
+		if code := b.ended(t, "after the program reset its connection"); code != 1 {
+			t.Fatalf("round %d: the bridge of a program that reset its connection ended with %d, want 1 for a cut", round, code)
+		}
+		ln.Close()
+	}
+}
+
 // A port that nothing listens on is one line that says so, and no bridge.
 // The daemon reads that line and tells its client; it does not leave the
 // client with a connection that answers nothing.

@@ -83,6 +83,7 @@ func TestServeFlags(t *testing.T) {
 	}{
 		{[]string{"extra"}, "takes flags only"},
 		{[]string{"--wait", "0s"}, "--wait must be more than zero"},
+		{[]string{"--max-sessions", "0"}, "--max-sessions must be more than zero"},
 		{[]string{"--tls-cert", "c.pem"}, "go together"},
 		{[]string{"--tls-cert", "nope.pem", "--tls-key", "nope.key"}, "reading the TLS certificate"},
 	} {

@@ -23,11 +23,13 @@ on:
       - "scripts/proof/k8s-*.sh"
       - "scripts/proof/control-k8s.sh"
       - "scripts/proof/sdk_cli.py"
-      # k8s-sessions.sh runs these two against the API service.
+      # k8s-sessions.sh runs these against the API service, and through a
+      # control service.
       - "scripts/proof/ports.sh"
       - "scripts/proof/ports_sdk.py"
       - "scripts/proof/shell.sh"
       - "scripts/proof/shell_pty.py"
+      - "scripts/proof/control-cuts.sh"
       - ".github/workflows/k8s-e2e.yml"
 
 permissions:
@@ -121,6 +123,45 @@ jobs:
         if: ${{ failure() }}
         with:
           name: k8s-phases-logs
+          path: proof-logs/
+
+  # The port bridge and terminal sessions through boxfork-control, on a
+  # cluster: k8s-sessions.sh with CONTROL=yes puts a control service in the
+  # container of its client, the API service joins it over HTTPS, and
+  # ports.sh, shell.sh and control-cuts.sh get only the address and the key
+  # of the control service.
+  sessions-control:
+    name: a port bridge and a terminal through a control service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LOGS: ${{ github.workspace }}/proof-logs
+      KUBECONFIG: /home/runner/.kube/kind-boxfork
+      CLUSTER: boxfork
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            control/go.sum
+      - *tools
+      - name: "a kind cluster with gVisor (scripts/kind-gvisor.sh)"
+        run: |
+          mkdir -p "$LOGS"
+          WORKERS=2 KUBECONFIG_OUT="$KUBECONFIG" sh scripts/kind-gvisor.sh 2>&1 | tee "$LOGS/kind-gvisor.log"
+      - name: "through a control service (CONTROL=yes scripts/proof/k8s-sessions.sh)"
+        run: CONTROL=yes sh scripts/proof/k8s-sessions.sh 2>&1 | tee "$LOGS/k8s-sessions-control.log"
+      - name: collect the state of the cluster
+        if: ${{ failure() }}
+        run: |
+          kubectl get all,sandboxes,events -A -o wide >"$LOGS/cluster.txt" 2>&1 || true
+          kubectl -n boxfork logs deploy/bf-api --tail=-1 >"$LOGS/api.log" 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: k8s-sessions-control-logs
           path: proof-logs/
 
   # Two clusters join one boxfork-control on the runner. The control service

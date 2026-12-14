@@ -181,10 +181,15 @@ class PortStream:
         :data:`._api.BRIDGE_CUT_ERRORS`.
         """
         try:
-            return self._sock.recv(size)
-        except _api.BRIDGE_CUT_ERRORS as e:
+            piece = self._sock.recv(size)
+        except _api.READ_CUT_ERRORS as e:
             self._cut_said = True
             raise _api.bridge_cut(e) from None
+        if not piece and not self._ended and _api.reset_seen(self._sock):
+            # A sendall in another thread took the reset: see reset_seen.
+            self._cut_said = True
+            raise _api.bridge_cut(ConnectionResetError("a send took the reset of the connection"))
+        return piece
 
     def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
@@ -343,7 +348,11 @@ class PortForward(PortForwardFields):
                 local.close()
                 return
             self._open.append((local, bridge))
-        to_port = threading.Thread(target=self._to_port, args=(local, bridge), name="boxfork-to-port", daemon=True)
+        # Set once the end of the input of the local client went on to the
+        # bridge: until then the state of the bridge says whether a send took
+        # its reset (see _api.reset_seen).
+        input_ended = threading.Event()
+        to_port = threading.Thread(target=self._to_port, args=(local, bridge, input_ended), name="boxfork-to-port", daemon=True)
         try:
             to_port.start()
         except RuntimeError as e:
@@ -366,11 +375,13 @@ class PortForward(PortForwardFields):
         try:
             # What the port sent, to the local client.
             ended = _pour(bridge, local)
+            if ended is None and not input_ended.is_set() and _api.reset_seen(bridge):
+                ended = ConnectionResetError("a send took the reset of the connection")
             # A forward that is closing ended this bridge itself, so the
             # end of it says nothing about the sandbox: the local client
             # gets the end of its stream, and the bytes it did not read
             # yet reach it.
-            cut = isinstance(ended, _api.BRIDGE_CUT_ERRORS) and not self._closed
+            cut = isinstance(ended, _api.READ_CUT_ERRORS) and not self._closed
             if cut:
                 # The bridge did not end on its own, so what the local
                 # client has is not a whole answer: it gets a reset, which
@@ -406,11 +417,11 @@ class PortForward(PortForwardFields):
             end_read(local)
             local.close()
 
-    def _to_port(self, local: socket.socket, bridge: socket.socket) -> None:
+    def _to_port(self, local: socket.socket, bridge: socket.socket, input_ended: threading.Event) -> None:
         """What the local client sends, to the port in the sandbox. The end
         of its input is the end of the input of the program in the sandbox,
         which can still answer."""
-        _pour(local, bridge, end=bridge)
+        _pour(local, bridge, end=bridge, ended=input_ended)
 
     def close(self) -> None:
         """Stop listening and end the connections that are open."""
@@ -504,7 +515,8 @@ def _join(worker: threading.Thread, seconds: float) -> None:
         worker.join(seconds)
 
 
-def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket] = None) -> Optional[OSError]:
+def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket] = None,
+          ended: Optional[threading.Event] = None) -> Optional[OSError]:
     """Bytes from one socket to the other, until the first one ends.
 
     What comes back is the failure of the first socket, or None where it
@@ -540,6 +552,8 @@ def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket
     except OSError as e:
         return e
     if end is not None and not gone:
+        if ended is not None:
+            ended.set()
         with contextlib.suppress(OSError):
             end_write(end)
     return None

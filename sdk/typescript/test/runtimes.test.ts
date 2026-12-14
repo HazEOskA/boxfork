@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import {
-  aPartThenAReset, aPartThenSilence, countsWhatItGot, countsWhileItAnswers, countThisManyThenAnswer, echo, type Program, program, readAllThenAnswer,
+  aBigPartThenReadsAll, aPartThenAReset, aPartThenSilence, countsWhatItGot, countsWhileItAnswers, countThisManyThenAnswer, echo, type Program, program, readAllThenAnswer,
 } from "./programs.ts";
 import { startServer, type TestServer, until } from "./server.ts";
 
@@ -46,6 +46,7 @@ beforeAll(async () => {
   start("answers", countsWhileItAnswers(counted));
   start("held", aPartThenSilence);
   start("resets", aPartThenAReset);
+  start("bigPart", aBigPartThenReadsAll);
 }, 120_000);
 
 afterAll(() => {
@@ -105,6 +106,8 @@ describe("the port bridge", () => {
       // A bridge that the sandbox ended, and a program that reset its connection, are not an end.
       expect([seen.cut.kind, seen.cut.message.includes("not a whole answer")]).toEqual(["BridgeCut", true]);
       expect(seen.reset.kind).toBe("BridgeCut");
+      // A kill whose reset a send takes is a cut as well: the read after it gets an end of the stream.
+      expect(seen.sendTakesTheReset).toEqual(Array(Number(process.env.ROUNDS || 2)).fill("BridgeCut"));
       // A forward carries every byte a local client sends. The program answers at the count, so it needs
       // no end of its input: under Bun over HTTPS the forward does not pass that on.
       expect(seen.forwardEvery).toEqual({ how: "end", got: `read ${8 << 20} bytes`, lastError: null });

@@ -17,7 +17,7 @@ RELEASE ?=
 SOURCE_DATE ?= $(shell TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-typescript-linux test-install test-openenv testserver docs-check clean tree-check
+.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-typescript-linux test-install test-openenv test-behind-control testserver docs-check clean tree-check
 
 all: build
 
@@ -138,6 +138,15 @@ test-openenv: testserver
 # A fresh clone has no node_modules: install the locked packages one time.
 test-typescript: testserver
 	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run typecheck && bun test
+
+# The tests of the port bridges of both SDKs, with each call through a
+# control service, over HTTP and HTTPS: scripts/proof/behind-control acts
+# as the test server. It is not a part of "make test"; the job "control
+# service with two daemons" of e2e.yml runs it.
+test-behind-control: testserver control
+	cd sdk/python && BOXFORK_TESTSERVER=$(CURDIR)/scripts/proof/behind-control python3 -W error -m unittest discover -s tests -k Ports
+	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && \
+		BOXFORK_TESTSERVER=$(CURDIR)/scripts/proof/behind-control bun test test/ports.test.ts test/runtimes.test.ts
 
 # The same tests on Linux, in a container of Docker, with the Node of CI and
 # its Bun. Linux and macOS end a socket in different ways (issue #176), so

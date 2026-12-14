@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"boxfork/internal/engine"
 	"boxfork/internal/sandbox"
 )
 
@@ -158,11 +159,11 @@ const shellStatus = 5 * time.Second
 // the exit frame, before it closes. See endStream.
 const shellLinger = 10 * time.Second
 
-// upgraded reports whether a request asks for the connection of a session
+// Upgraded reports whether a request asks for the connection of a session
 // of the kind that token names. The HTTP rules have it that Connection
 // carries a list of tokens and that the case of neither header matters, so
 // a proxy that adds its own token is still a request for the upgrade.
-func upgraded(r *http.Request, token string) bool {
+func Upgraded(r *http.Request, token string) bool {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), token) {
 		return false
 	}
@@ -179,7 +180,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	// this route is the upgrade, and a client that did not ask for it cannot
 	// read the frames that follow. Such a client must not be left with a
 	// program in the sandbox that it cannot reach.
-	if !upgraded(r, ShellUpgrade) {
+	if !Upgraded(r, ShellUpgrade) {
 		WriteError(w, http.StatusBadRequest, "upgrade_required",
 			"a terminal session needs the headers \"Connection: Upgrade\" and \"Upgrade: "+ShellUpgrade+
 				"\": the daemon answers 101 and the connection then carries the frames of the session in both directions")
@@ -266,14 +267,17 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	//
 	// It ends when the program ends, when the sandbox goes, or when the
 	// connection does.
-	rerr, broke := relay(sh, send)
+	rerr, werr := relay(sh, send)
+	if werr != nil {
+		s.clientBroke("a terminal session", id, werr)
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
 
 	// The person is what ended when the connection broke under what the
 	// terminal showed, or when their side of it ended.
-	if broke || clientLeft.Load() {
+	if werr != nil || clientLeft.Load() {
 		// There is nobody to tell how the program ended, and the program is
 		// still in the sandbox. The engine keeps the terminal of the exec
 		// open after this connection closes, so nothing in the sandbox sees
@@ -343,24 +347,31 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 }
 
 // cutReason says to a person why a session ended without the exit status of
-// its program. An engine that cut the session, as Kubernetes does, gives
-// its own words.
+// its program. Each kind of cut has a fixed reason, and an engine that cut
+// the session for a reason of its own, as Kubernetes does, gives its own
+// words (engine.Said). The text of any other error can name the addresses
+// of the machines on the way, so it stays in the log of the daemon.
 func cutReason(why error) string {
+	var said engine.Said
 	switch {
 	case errors.Is(why, sandbox.ErrNotFound):
 		return "the sandbox was killed or reached its timeout"
 	case errors.Is(why, sandbox.ErrStopping):
 		return "the daemon stopped, and it ended the program of the session; the sandbox keeps running"
+	case errors.Is(why, sandbox.ErrReset):
+		return sandbox.ErrReset.Error()
 	case errors.Is(why, context.DeadlineExceeded):
 		return fmt.Sprintf("the engine gave no exit status of the program in %s, so the program was ended", shellStatus)
+	case errors.As(why, &said):
+		return said.Text
 	}
-	return why.Error()
+	return "the connection between the daemon and the program of the session broke, so the program was ended"
 }
 
 // relay reads what the program writes and sends it on as frames, each of
 // the kind of the output it came from. It gives the error that ended the
-// reading, and whether the sending is what broke.
-func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke bool) {
+// reading, and the error of the sending where the sending is what broke.
+func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr, werr error) {
 	out := make([]byte, 32<<10)
 	for {
 		n, stderr, err := sh.Next(out)
@@ -369,12 +380,12 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 			if stderr {
 				typ = ShellErr
 			}
-			if send(typ, out[:n]) != nil {
-				return err, true
+			if werr := send(typ, out[:n]); werr != nil {
+				return err, werr
 			}
 		}
 		if err != nil {
-			return err, false
+			return err, nil
 		}
 	}
 }
@@ -388,15 +399,13 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 //
 // session is the session itself: a terminal session or a port bridge.
 func (s *Server) endStream(conn net.Conn, session io.Closer, reader <-chan struct{}) {
-	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-		if err := cw.CloseWrite(); err != nil {
-			// Over TLS this write is the goodbye of TLS, and a client that
-			// does not get it reads the end of the stream as a reset: it
-			// cannot tell this end from a daemon that was killed. The write
-			// has 5 seconds in crypto/tls, so a client that reads nothing
-			// for longer at the very end can miss it.
-			s.Log.Info("the end of a stream could not be written", "error", err)
-		}
+	if err := CloseWrite(conn); err != nil {
+		// Over TLS this write is the goodbye of TLS, and a client that does
+		// not get it reads the end of the stream as a reset: it cannot tell
+		// this end from a daemon that was killed. The write has 5 seconds
+		// in crypto/tls, so a client that reads nothing for longer at the
+		// very end can miss it.
+		s.Log.Info("the end of a stream could not be written", "error", err)
 	}
 	// The program has ended and the last of what it sent is out, so nothing
 	// waits for what the client still sends. The session is closed first: a
@@ -447,7 +456,7 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			// before the linger of endStream ran out, are ordinary ends of
 			// a session. The log says what is wrong, and not that.
 			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
-				s.Log.Info("the connection of a terminal session ended", "id", id, "error", err)
+				s.clientBroke("a terminal session", id, err)
 			}
 			return
 		}

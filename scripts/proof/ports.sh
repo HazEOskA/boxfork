@@ -10,7 +10,8 @@
 # sandbox with no network, a client that goes away, a kill under open
 # connections, a program that resets its connection, the wait for a port of
 # the examples of the documentation, a suspended sandbox that wakes, what
-# the route refuses, and the time of one small request. The docker command
+# the route refuses, the time of one small request, and a client, a program
+# and a paused sandbox that take nothing for minutes. The docker command
 # then makes sure of the state from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh ports.sh
@@ -57,13 +58,17 @@ lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
+# authed runs curl with the API key in a header that curl reads from its
+# standard input, and not from its command line, so that no list of
+# processes shows the key.
+authed() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - "$@"; }
 # api <method> <path> [body]: prints the body; the status is in $T/status.
 api() {
 	if [ $# -ge 3 ]; then
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" \
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" \
 			-H 'Content-Type: application/json' -d "$3" "$URL$2" >"$T/status"
 	else
-		curl -sS -o "$T/body" -w '%{http_code}' -X "$1" -H "Authorization: Bearer $KEY" "$URL$2" >"$T/status"
+		authed -sS -o "$T/body" -w '%{http_code}' -X "$1" "$URL$2" >"$T/status"
 	fi
 	cat "$T/body"
 }
@@ -73,7 +78,7 @@ api() {
 apiport() {
 	path="$1"
 	shift
-	curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+	authed -sS -o "$T/body" -w '%{http_code}' -X POST \
 		-H 'Connection: Upgrade' -H 'Upgrade: boxfork-port' "$@" "$URL$path" >"$T/status"
 	cat "$T/body"
 }
@@ -110,6 +115,8 @@ inside() {
 	fi
 }
 state() { api GET "/v1/sandboxes/$1" | field state; }
+# state_is <id> <state>: whether the sandbox is in that state.
+state_is() { [ "$(state "$1")" = "$2" ]; }
 # until_true <tenths of a second> <command...>
 until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
 # procs_with <container> <text>: how many processes of it hold the text in
@@ -404,12 +411,12 @@ fi
 echo "== 10. a suspended sandbox wakes for a connection"
 sleeper="$(bx create --image "$IMAGE" --timeout 15m --suspend-after 10s)"
 check "a sandbox with a suspend was created" [ -n "$sleeper" ]
-check "it suspends while it sits idle" until_true 900 sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/sandboxes/$sleeper | sed -n 's/.*\"state\":\"\\([a-z]*\\)\".*/\\1/p')\" = suspended ]"
+check "it suspends while it sits idle" until_true 900 state_is "$sleeper" suspended
 free2="$(local_port)"
 body="$(apiport "/v1/sandboxes/$sleeper/ports/$free2")"
 same "a bridge to the suspended sandbox answers 502" "$(cat "$T/status")" "502"
 has "because its program did not survive the suspend" "$body" "port_closed"
-check "and the sandbox is awake" until_true 600 sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/sandboxes/$sleeper | sed -n 's/.*\"state\":\"\\([a-z]*\\)\".*/\\1/p')\" = running ]"
+check "and the sandbox is awake" until_true 600 state_is "$sleeper" running
 if sdk serve "$sleeper" "$HTTP" && sdk forward "$sleeper" "$HTTP"; then
 	same "the woken sandbox serves its port through a bridge" "$(sdkfield body)" "hello from the sandbox"
 else
@@ -431,7 +438,7 @@ curl -sS -o "$T/nokey" -w '%{http_code}' -X POST -H 'Connection: Upgrade' -H 'Up
 	"$URL/v1/sandboxes/$sb/ports/$HTTP" >"$T/status"
 same "a request without the API key is refused" "$(cat "$T/status")" "401"
 has "with the code unauthorized" "$(cat "$T/nokey")" "unauthorized"
-curl -sS -o "$T/noupgrade" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+authed -sS -o "$T/noupgrade" -w '%{http_code}' -X POST \
 	"$URL/v1/sandboxes/$sb/ports/$HTTP" >"$T/status"
 same "a request without the headers of the upgrade is refused" "$(cat "$T/status")" "400"
 has "with the code upgrade_required" "$(cat "$T/noupgrade")" "upgrade_required"
@@ -511,6 +518,33 @@ if [ -n "${conns_before:-}" ]; then
 	sleep 12
 	pings="$(kubectl -n "$NS" logs "deploy/${API_DEPLOY:-bf-api}" --since=10s 2>/dev/null | grep -c 'Websocket Ping failed')"
 	same "and no heartbeat of a cut WebSocket is left in its log $(( $(date +%s) - stall_at ))s after the stall began" "$pings" 0
+fi
+
+echo "== 13b. a program that reads nothing for 90 seconds, and a sandbox paused for 2 minutes, while the client sends"
+# A peer that is slow is not a peer that is gone, in the other direction as
+# well: no timer of a daemon or of a control service cuts it. Each sends
+# far more than the buffers on the way hold, and each must give every byte
+# and an ordinary end. A user timeout of TCP cut both at 60 seconds through
+# the control service. On Kubernetes the API service cuts bytes that waited
+# 45 seconds, as in 13, so these checks are for a daemon.
+counter="$((HTTP + 6))"
+if [ "$PLATFORM" = kubernetes ]; then
+	echo "      (on Kubernetes the stall of 45 seconds is a cut, as in 13: not checked here)"
+else
+	if sdk idle "$sb" "$counter" 90; then
+		same "a program that read nothing for 90 seconds counts every byte, and the stream ends in the ordinary way" \
+			"$(sdkfield end) $(sdkfield whole)" "clean yes"
+	else
+		bad "a program that reads nothing for 90 seconds"
+	fi
+	if sdk paused "$sb" "$counter" 120; then
+		echo "      $(sdkfield sent) bytes sent, $(sdkfield sent_while_paused) of them while the sandbox was paused"
+		same "a sandbox paused for 2 minutes while the client sent counts every byte after its resume, and the stream ends in the ordinary way" \
+			"$(sdkfield end) $(sdkfield whole)" "clean yes"
+	else
+		bad "a sandbox paused for 2 minutes while the client sends"
+	fi
+	same "and the sandbox runs again" "$(state "$sb")" "running"
 fi
 
 echo "== 14. a sandbox at its limit of sessions still runs, and refuses the next one"

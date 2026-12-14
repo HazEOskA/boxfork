@@ -42,6 +42,11 @@ import (
 type BridgeError struct {
 	Code    string
 	Message string
+	// Detail is what the helper said of the failure, such as the error of
+	// its dial with the address of the loopback of the sandbox. It is for
+	// the log of the daemon and never for the client: the client's text
+	// names the port and nothing of the network.
+	Detail string
 }
 
 func (e *BridgeError) Error() string { return e.Message }
@@ -186,8 +191,8 @@ func (b *Bridge) says(line string, rerr error) error {
 	case word == guest.BridgeOK:
 		return nil
 	case word == guest.BridgeErr:
-		return &BridgeError{Code: CodePortClosed, Message: fmt.Sprintf(
-			"the sandbox could not reach port %d of its own loopback (%s); start the program that serves that port, and then open the bridge again", b.port, detail)}
+		return &BridgeError{Code: CodePortClosed, Detail: detail, Message: fmt.Sprintf(
+			"the sandbox could not reach port %d of its own loopback; start the program that serves that port, and then open the bridge again", b.port)}
 	case line == "":
 		// No answer line at all. A helper that knows the command answers
 		// one, OK or ERR; a helper of a build before the bridge does not

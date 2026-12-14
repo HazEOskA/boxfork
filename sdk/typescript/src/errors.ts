@@ -47,7 +47,7 @@ export class SandboxReset extends APIError {}
  * A connection to a port of a sandbox ended before the program in the
  * sandbox closed its side. The daemon resets the connection for that, which
  * is the one thing it can say in a stream of raw bytes: the sandbox was
- * killed or reset, it reached its timeout, or the daemon stopped. What was
+ * killed or reset, it reached its timeout, or the daemon or a control service on the way stopped. What was
  * read is not a whole answer.
  */
 export class BridgeCut extends BoxforkError {}

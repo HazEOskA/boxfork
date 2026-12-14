@@ -18,6 +18,7 @@ import secrets
 import socket
 import ssl
 import struct
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -989,7 +990,7 @@ CLOSE_LINGER = 2.0
 #: What close() raises as BridgeCut for a bridge that was cut while it waited.
 CLOSE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
              "so bytes that sendall took can be lost: the sandbox was killed or reset, it reached its timeout, "
-             "the daemon stopped, or the program reset its connection")
+             "the daemon or a control service on the way stopped, or the program reset its connection")
 
 #: What close() raises when the program did not close its side in time.
 CLOSE_NOT_KNOWN = (f"the program in the sandbox did not close its side of the connection in {CLOSE_LINGER:g} seconds "
@@ -1013,7 +1014,7 @@ CLOSE_NOT_KNOWN_ASYNC_TLS = (
 #: the whole of it.
 BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
               "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
-              "the daemon stopped, or, on Kubernetes, this client took no bytes for 45 seconds")
+              "the daemon or a control service on the way stopped, or, on Kubernetes, this client took no bytes for 45 seconds")
 
 
 #: What a bridge that did not end on its own looks like to a client.
@@ -1027,9 +1028,65 @@ BRIDGE_CUT = ("the connection to the port of the sandbox ended before the progra
 #: end of the TLS stream where 3.9, 3.13 and later give the reset.
 BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
 
+#: What the read of a bridge of the sync client takes as a cut: the list
+#: above, each other failure of TLS, and a broken pipe. A send in another
+#: thread that takes the reset leaves the TLS session broken, and the next
+#: read then fails with a plain ssl.SSLError. A read of TLS can also write,
+#: and on a connection that was reset that write fails with a broken pipe.
+#: The stream did not end on its own in either case. The async client keeps
+#: the list above, where such a failure of its own close says something
+#: else (CLOSE_NOT_KNOWN_ASYNC_TLS).
+READ_CUT_ERRORS = (ConnectionResetError, BrokenPipeError, ssl.SSLError)
+
+#: What the read of a bridge of the async client takes as a cut: the first
+#: list and a broken pipe. asyncio gives the failure of a send to the reader
+#: of the same connection, so a send that took the reset makes the next read
+#: fail with that error: a reset on Linux, and a broken pipe on macOS, where
+#: a send after a reset fails with one. The stream did not end on its own.
+ASYNC_READ_CUT_ERRORS = (ConnectionResetError, BrokenPipeError, ssl.SSLEOFError)
+
 
 def bridge_cut(why: BaseException) -> BridgeCut:
     return BridgeCut(f"{BRIDGE_CUT} ({why})")
+
+
+#: The option that gives the state of a TCP connection in its first byte,
+#: and the state of a connection that the system reset: TCP_INFO and
+#: TCP_CLOSE on Linux, TCP_CONNECTION_INFO and TCPS_CLOSED on macOS.
+_TCP_STATE = {"linux": (getattr(socket, "TCP_INFO", 11), 7), "darwin": (0x106, 0)}
+
+
+def reset_seen(sock: Any) -> bool:
+    """Whether the system reset the TCP connection under a socket, of TLS
+    or not.
+
+    The system gives the reset of a connection to the first call after it,
+    a read or a write, and the reads after that get the end of the stream.
+    So a thread that sends while the bridge is cut can take the reset, and
+    a recv then reads an ordinary end of a stream that was cut short. The
+    state of the connection still says it: a connection that the other side
+    reset is closed, and one that it ended in the ordinary way waits for
+    this side to close it.
+
+    It holds only while this side did not end its own write half: a
+    connection whose two halves ended in the ordinary way is closed too. A
+    side that ended its input sends nothing more, so its recv gets the reset
+    itself.
+
+    A socket of TLS is asked as well. A TLS stream without its goodbye is
+    an error of TLS on most versions of Python, but on 3.9 a read after a
+    send that took the reset gives an empty read: the end of the stream.
+    The state of the connection under TLS says the same there as without.
+    """
+    platform = "linux" if sys.platform.startswith("linux") else sys.platform
+    if platform not in _TCP_STATE:
+        return False
+    option, closed = _TCP_STATE[platform]
+    try:
+        state = socket.socket.getsockopt(sock, socket.IPPROTO_TCP, option, 1)
+    except (OSError, ValueError):
+        return False
+    return len(state) == 1 and state[0] == closed
 
 
 def reset_on_close(sock: socket.socket) -> None:
