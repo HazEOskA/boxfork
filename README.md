@@ -337,7 +337,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 
 | When | What |
 |---|---|
-| **Now** | Reinforcement learning: the provider of OpenEnv is built. The port bridge works on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). Next are a few hundred environments on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) |
+| **Now** | Reinforcement learning: the provider of OpenEnv is built. The port bridge works on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). The Python SDK has environments with `reset()` and `step()`, one or N at the same time ([#15](https://github.com/mvplab-ai/boxfork/issues/15)). Next are a few hundred environments on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) |
 | **Now** | Security hardening: people try to break a sandbox, and they do not get through ([#124](https://github.com/mvplab-ai/boxfork/issues/124)). It starts with a plain statement of the isolation ([#105](https://github.com/mvplab-ai/boxfork/issues/105)), safe defaults ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) and an attack suite in CI ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) |
 | **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |

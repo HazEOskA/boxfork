@@ -1034,6 +1034,7 @@ console.log(await kit.runCodeBlocks("Run this:\n```python\nprint(6 * 7)\n```\n",
 | `boxfork.__version__` | A release sets the version in `package.json` only. Read it there. |
 | `boxfork.toolkit.FORMATS` | The type `ToolFormat` gives the five names. |
 | `run_steps` stops after Ctrl-C | A program cannot catch a Ctrl-C for one call. `runSteps` takes an `AbortSignal` instead. |
+| The environments `Env`, `VecEnv`, `AsyncEnv` and `AsyncVecEnv` ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Not built in this SDK yet. They are new in the Python SDK, which gets new features first. |
 | The end of an input over HTTPS, under Bun | Bun cannot end the write side of a TLS socket and go on reading it. Node can. See [The end of an input over HTTPS](#the-end-of-an-input-over-https). |
 
 The tests of this SDK hold the rest of the calls of the Python SDK against the same test server.

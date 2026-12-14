@@ -15,6 +15,16 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
   A test makes the file from the code and fails when the two differ. A second test holds it against the answers of a test daemon, and `make docs-check` holds it against the reference page.
 
+- Environments for reinforcement learning and evaluation in the Python SDK: `Env` with `reset()` and `step(action)` on a sandbox, and `VecEnv` for N environments at the same time ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
+  You give a function that brings a fresh sandbox to the start state, and a function that runs one action and returns a `Step`.
+  `Step` has the order of Gymnasium: observation, reward, terminated, truncated, info. `AsyncEnv` and `AsyncVecEnv` are the same for `asyncio`.
+  A reset creates a new sandbox, or with `reuse=True` it resets the sandbox to a snapshot with the daemon.
+
+  A vector does not raise for one environment. A failure truncates the episode of that environment, with the error in `info["error"]`, and a reset brings it back.
+  `close()`, the end of a `with` block and Ctrl-C kill each sandbox of the environments. The SDK keeps no dependency.
+  [sdk/python/examples/env_eval.py](sdk/python/examples/env_eval.py) evaluates 32 environments at the same time, and [sdk/python/examples/gymnasium_env.py](sdk/python/examples/gymnasium_env.py) is an adapter for Gymnasium.
+  See [the Python SDK reference](docs/reference/python-sdk.md#environments-for-reinforcement-learning-and-evaluation).
+- `LeftBehind` takes the keyword arguments `by` and `marked`, so that `close()` of an environment raises it too. The message of `run_steps` is the same.
 - The client for macOS in each release: `boxfork-darwin-arm64.tar.gz` for an Apple chip and `boxfork-darwin-amd64.tar.gz` for an Intel chip ([#150](https://github.com/mvplab-ai/boxfork/issues/150)).
   The program is the CLI and the MCP server `boxfork mcp`. A coding agent on a Mac can now use a daemon on a Linux machine with no build from the source.
   This command puts it in `~/.local/bin`, without `sudo`, and installs no daemon:

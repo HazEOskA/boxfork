@@ -15,14 +15,16 @@ from .errors import (BoxforkError, APIError, BridgeCut, CloseNotConfirmed, Comma
 from .sandbox import (GPU, CommandResult, Entry, Mount, Pool, PortForward, PortStream, Sandbox, SandboxInfo, Snapshot, Volume,
                       gpus, host_info, run_steps, StepsResult)
 from .aio import AsyncPool, AsyncPortForward, AsyncPortStream, AsyncSandbox, AsyncSnapshot, AsyncVolume
+from .env import AsyncEnv, AsyncVecEnv, Env, ResetFailed, Step, VecEnv
 from .toolkit import Toolkit, ToolResult
 
 __all__ = [
     "Sandbox", "SandboxInfo", "Snapshot", "Volume", "Pool", "Mount", "CommandResult", "Entry", "GPU", "gpus", "host_info",
     "PortForward", "PortStream", "run_steps", "StepsResult",
     "AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncPortForward", "AsyncPortStream",
+    "Env", "VecEnv", "AsyncEnv", "AsyncVecEnv", "Step",
     "Toolkit", "ToolResult",
     "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "GPUCheckFailed", "SandboxReset", "DaemonUnreachable",
-    "CommandError", "BridgeCut", "CloseNotConfirmed", "StepFailed", "TooManyRestarts", "LeftBehind",
+    "CommandError", "BridgeCut", "CloseNotConfirmed", "StepFailed", "TooManyRestarts", "LeftBehind", "ResetFailed",
 ]
 __version__ = "0.4.1"
