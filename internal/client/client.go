@@ -591,7 +591,19 @@ type File struct {
 
 // ReadFile opens a file of a sandbox. The caller closes it.
 func (c *Client) ReadFile(ctx context.Context, id, path string) (*File, error) {
-	res, err := c.request(ctx, "GET", sb(id)+"/files", url.Values{"path": {path}}, nil, "")
+	return c.ReadFileWithin(ctx, id, path, "")
+}
+
+// ReadFileWithin is ReadFile for a file below the directory within of the
+// sandbox. The helper then follows no link at within or below it, so a name
+// that became a link brings nothing from outside within. A daemon or a
+// helper of an earlier build follows each link, as ReadFile does.
+func (c *Client) ReadFileWithin(ctx context.Context, id, path, within string) (*File, error) {
+	q := url.Values{"path": {path}}
+	if within != "" {
+		q.Set("within", within)
+	}
+	res, err := c.request(ctx, "GET", sb(id)+"/files", q, nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -634,10 +646,20 @@ type Entry struct {
 }
 
 func (c *Client) ListDir(ctx context.Context, id, path string) ([]Entry, error) {
+	return c.ListDirWithin(ctx, id, path, "")
+}
+
+// ListDirWithin is ListDir for a directory at or below the directory within
+// of the sandbox, with the rule of ReadFileWithin.
+func (c *Client) ListDirWithin(ctx context.Context, id, path, within string) ([]Entry, error) {
 	var out struct {
 		Entries []Entry `json:"entries"`
 	}
-	return out.Entries, c.call(ctx, "GET", sb(id)+"/files/list", url.Values{"path": {path}}, nil, &out)
+	q := url.Values{"path": {path}}
+	if within != "" {
+		q.Set("within", within)
+	}
+	return out.Entries, c.call(ctx, "GET", sb(id)+"/files/list", q, nil, &out)
 }
 
 // Stat is one entry of a sandbox, by its path. A link is not followed: the

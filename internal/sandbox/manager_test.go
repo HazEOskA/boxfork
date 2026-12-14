@@ -616,7 +616,7 @@ func TestFiles(t *testing.T) {
 		t.Fatalf("the file on disk differs: %v", err)
 	}
 
-	r, size, err := e.m.ReadFile(ctx, sb.ID, path)
+	r, size, err := e.m.ReadFile(ctx, sb.ID, path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,11 +634,11 @@ func TestFiles(t *testing.T) {
 	if err := e.m.Mkdir(ctx, sb.ID, filepath.Join(dir, "a", "empty")); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := e.m.ListDir(ctx, sb.ID, filepath.Join(dir, "a"))
+	entries, err := e.m.ListDir(ctx, sb.ID, filepath.Join(dir, "a"), "")
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("list = %+v, %v", entries, err)
 	}
-	if empty, err := e.m.ListDir(ctx, sb.ID, filepath.Join(dir, "a", "empty")); err != nil || empty == nil || len(empty) != 0 {
+	if empty, err := e.m.ListDir(ctx, sb.ID, filepath.Join(dir, "a", "empty"), ""); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatalf("empty list = %#v, %v", empty, err)
 	}
 
@@ -663,10 +663,10 @@ func TestFiles(t *testing.T) {
 		}
 		return "not an FSError: " + err.Error()
 	}
-	if _, _, err := e.m.ReadFile(ctx, sb.ID, filepath.Join(dir, "missing")); err == nil || code(err) != guest.CodeNotFound {
+	if _, _, err := e.m.ReadFile(ctx, sb.ID, filepath.Join(dir, "missing"), ""); err == nil || code(err) != guest.CodeNotFound {
 		t.Errorf("read missing: %v", err)
 	}
-	if _, _, err := e.m.ReadFile(ctx, sb.ID, dir); err == nil || code(err) != guest.CodeIsDir {
+	if _, _, err := e.m.ReadFile(ctx, sb.ID, dir, ""); err == nil || code(err) != guest.CodeIsDir {
 		t.Errorf("read a directory: %v", err)
 	}
 	if _, err := e.m.WriteFile(ctx, sb.ID, dir, 0, strings.NewReader("x")); err == nil || code(err) != guest.CodeIsDir {
@@ -1106,8 +1106,8 @@ func TestAHostileHelperCannotExhaustMemory(t *testing.T) {
 	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream { return fakeHelper(endless{&read}) }
 	calls := map[string]func() error{
 		"stat":  func() error { _, err := e.m.Stat(ctx, sb.ID, "/x"); return err },
-		"list":  func() error { _, err := e.m.ListDir(ctx, sb.ID, "/x"); return err },
-		"read":  func() error { _, _, err := e.m.ReadFile(ctx, sb.ID, "/x"); return err },
+		"list":  func() error { _, err := e.m.ListDir(ctx, sb.ID, "/x", ""); return err },
+		"read":  func() error { _, _, err := e.m.ReadFile(ctx, sb.ID, "/x", ""); return err },
 		"write": func() error { _, err := e.m.WriteFile(ctx, sb.ID, "/x", 0, strings.NewReader("x")); return err },
 	}
 	for name, call := range calls {
@@ -1125,7 +1125,7 @@ func TestAHostileHelperCannotExhaustMemory(t *testing.T) {
 	e.eng.ExecHook = func(engine.ExecSpec) *engine.ExecStream {
 		return fakeHelper(strings.NewReader(`{"ok":true,"size":-5}` + "\n"))
 	}
-	if _, _, err := e.m.ReadFile(ctx, sb.ID, "/x"); err == nil {
+	if _, _, err := e.m.ReadFile(ctx, sb.ID, "/x", ""); err == nil {
 		t.Error("a negative size was accepted")
 	}
 }

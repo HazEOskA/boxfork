@@ -152,6 +152,12 @@ if [ "${2:-}" = links ]; then
 	ln -s ../.. up-link
 	ln -s /etc/passwd passwd-link
 fi
+if [ "${2:-}" = race ]; then
+	# A program that goes on after the agent ends: it swaps a file of the
+	# work for a link to /etc/passwd and back, while the copy out reads.
+	echo "of the work" >swapped
+	setsid sh -c 'i=0; while [ $i -lt 400 ]; do mv swapped swapped.d; ln -s /etc/passwd swapped; sleep 0.01; rm -f swapped; mv swapped.d swapped; sleep 0.01; i=$((i+1)); done' </dev/null >/dev/null 2>&1 &
+fi
 cat >/dev/null
 exit "${1:-0}"
 AGENT
@@ -247,6 +253,20 @@ AGENT
 	same "a run whose work all came back ends well" "$?" "0"
 	has "--rm then removes the sandbox" "$(cat "$T/err7")" "is removed"
 	same "no sandbox is left" "$(boxes)" "0"
+
+	echo "== process 5b. a file that the agent swaps for a link while --out reads it"
+	leaked=0
+	round=0
+	while [ "$round" -lt 6 ]; do
+		bx run --dir "$T/project" --out "$T/race$round" --rm claude 0 race </dev/null >/dev/null 2>"$T/race$round.err"
+		if grep -rqs "^root:" "$T/race$round"; then leaked=$((leaked + 1)); fi
+		for id in $(ids); do bx kill "$id" >/dev/null 2>&1; done
+		round=$((round + 1))
+	done
+	same "no round brought the content of /etc/passwd into --out" "$leaked" "0"
+	# How often a read meets the link depends on the moment; the test of the
+	# helper, TestAReadWithinTheWorkBringsNothingThroughALinkSwappedIn, holds
+	# that it does in its rounds.
 
 	echo "== process 6. a link in the folder of the sandbox takes the copy of the project nowhere"
 	# A setup that makes work a link to a folder outside the sandbox, which

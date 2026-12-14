@@ -375,6 +375,28 @@ func TestRunInTheProcessModeNamesADaemonOfAnEarlierBuild(t *testing.T) {
 	}
 }
 
+// A file whose name holds a control character stays in the sandbox, so it
+// is work that only the sandbox holds, and --rm does not remove it.
+func TestRunKeepsTheSandboxWhereANameWithAControlCharacterStayed(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{"/work/kept.txt": "a\n", "/work/x\x1b]0;title\x07": "b\n"}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--no-copy", "--out", out, "--rm", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if got := s.kills(); len(got) != 0 {
+		t.Errorf("--rm removed %v, and a file of the work was only in it", got)
+	}
+	if !strings.Contains(o.stderr, "1 entries did not come back") || strings.Contains(o.stderr, "\x1b]0;") {
+		t.Errorf("the run does not say what stayed, escaped: %q", o.stderr)
+	}
+	if names := entriesOf(t, out); !reflect.DeepEqual(names, []string{"kept.txt"}) {
+		t.Errorf("the work on the disk is %v, want kept.txt alone", names)
+	}
+}
+
 // --out reads the work where it is in such a sandbox, and --rm then removes
 // the sandbox, as on a daemon with images.
 func TestRunInTheProcessModeBringsTheWorkOutOfTheFolder(t *testing.T) {

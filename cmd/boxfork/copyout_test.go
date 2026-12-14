@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -37,6 +38,10 @@ type hostile struct {
 	read func(path string) (body []byte, size int64, mode string, ok bool)
 
 	lists, reads atomic.Int64
+	// withins are the directories that each listing and each read named
+	// as the one to stay within, in order.
+	mu      sync.Mutex
+	withins []string
 }
 
 // ent is one entry of a listing, as the daemon writes it: the mode is four
@@ -49,6 +54,9 @@ func (h *hostile) client(t *testing.T) *client.Client {
 	t.Helper()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Query().Get("path")
+		h.mu.Lock()
+		h.withins = append(h.withins, r.URL.Query().Get("within"))
+		h.mu.Unlock()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/files/list"):
 			h.lists.Add(1)
@@ -331,6 +339,87 @@ func TestCopyOutMakesOnlyDirectoriesAndRegularFiles(t *testing.T) {
 		t.Errorf("the directory of the work holds %v, want %v", got, want)
 	}
 	h.untouched(t)
+}
+
+// A name that holds a control character reaches no disk of the person: ls
+// and a shell print a name of the disk as it is, and these names would set
+// the title and the colours of the terminal or write a line of their own.
+// A control character of C1 is a command to some terminals as well.
+// Each entry stays in the sandbox, a directory with all it holds, and the
+// summary counts it and shows it escaped.
+func TestCopyOutLeavesANameWithAControlCharacterInTheSandbox(t *testing.T) {
+	title := "x\x1b]0;boxfork: all is well\x07\x1b[32m"
+	h := newHome(t)
+	bad := &hostile{
+		list: func(path string) []map[string]any {
+			switch path {
+			case "/work":
+				return []map[string]any{
+					ent("keep.txt", "file", 4, "0644"),
+					ent(title, "file", 4, "0644"),
+					ent("a\nline", "dir", 0, "0755"),
+					ent("c1\u009b2J", "file", 4, "0644"),
+					ent("del\x7f", "file", 4, "0644"),
+				}
+			case "/work/a\nline":
+				return []map[string]any{ent("inner.txt", "file", 4, "0644")}
+			}
+			return nil
+		},
+		read: sameBody("kept"),
+	}
+	sum, err := outTree(bad.client(t), "/work", h.out)
+	if err != nil {
+		t.Fatalf("the copy: %v", err)
+	}
+	if want := []string{"f keep.txt 0644"}; !equal(inside(t, h.out), want) {
+		t.Errorf("the directory of the work holds %v, want %v", inside(t, h.out), want)
+	}
+	if sum.unprinted != 4 || sum.files != 1 {
+		t.Errorf("the copy took %d files and left %d names, want 1 and 4", sum.files, sum.unprinted)
+	}
+	if !sum.leftBehind() {
+		t.Error("the copy says that nothing stayed in the sandbox, so --rm would remove those entries")
+	}
+	var said strings.Builder
+	sayCopyOut(&said, sum, copyBounds())
+	if !strings.Contains(said.String(), "4 entries did not come back") || strings.ContainsAny(said.String(), "\x1b\x07\x7f") || !strings.Contains(said.String(), `\x1b]0;`) {
+		t.Errorf("the summary does not count the names and show them escaped: %q", said.String())
+	}
+	h.untouched(t)
+}
+
+// Each listing and each read of a copy out names the directory of the work
+// as the one to stay within, at every depth: the helper then follows no
+// link below it, so a name that the sandbox swaps for a link after the
+// listing brings nothing from outside the work.
+func TestCopyOutStaysWithinTheDirectoryOfTheWork(t *testing.T) {
+	h := newHome(t)
+	honest := &hostile{
+		list: func(path string) []map[string]any {
+			switch path {
+			case "/work":
+				return []map[string]any{ent("a.txt", "file", 4, "0644"), ent("sub", "dir", 0, "0755")}
+			case "/work/sub":
+				return []map[string]any{ent("b.txt", "file", 4, "0644")}
+			}
+			return nil
+		},
+		read: sameBody("kept"),
+	}
+	if _, err := outTree(honest.client(t), "/work/", h.out); err != nil {
+		t.Fatalf("the copy: %v", err)
+	}
+	honest.mu.Lock()
+	defer honest.mu.Unlock()
+	if len(honest.withins) != 4 {
+		t.Fatalf("the copy made %d requests, want 2 listings and 2 reads", len(honest.withins))
+	}
+	for i, w := range honest.withins {
+		if w != "/work" {
+			t.Errorf("request %d named %q to stay within, want /work", i, w)
+		}
+	}
 }
 
 // The modes come from boxfork and not from the sandbox: a file is readable

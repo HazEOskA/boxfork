@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"boxfork/internal/client"
 )
@@ -53,6 +54,15 @@ import (
 //   - A name of the sandbox that goes into a message is printed with its
 //     control characters shown. Raw, it would move the cursor of the person
 //     or write a line that reads as a line of boxfork.
+//   - No file and no directory whose name holds a control character comes
+//     out. ls and a shell of the person print a name of
+//     their disk as it is, and such a name then sets the title of their
+//     terminal, its colours or a line of its own. The entry stays in the
+//     sandbox, and the summary counts it and shows its name escaped.
+//   - Each read and each listing names the directory of the work as the
+//     place that it must stay within (client.Within). The helper then
+//     follows no link below that directory, so an entry that the sandbox
+//     swaps for a link after the listing brings nothing from outside it.
 
 // The bounds of one copy out of a sandbox. They are bounds of the whole
 // copy and not of one directory, so that a tree of many small directories
@@ -174,6 +184,10 @@ type copySummary struct {
 	// git needs to use a directory as a repository.
 	head   int
 	headAt []string
+	// unprinted is each file and directory whose name holds a control
+	// character, and unprintedAt shows the first few of them escaped.
+	unprinted   int
+	unprintedAt []string
 	// gitBack says that --with-git brought at least one repository out. A
 	// copy that met none must not warn about one.
 	gitBack bool
@@ -184,13 +198,17 @@ type copySummary struct {
 // sandbox, and the command that gets the rest needs --with-git.
 func (s copySummary) gitStayed() bool { return s.git > 0 || s.head > 0 }
 
+// leftBehind says that something of the work stayed in the sandbox: what
+// the copy makes no file of, the shape of git, or a name it does not write.
+func (s copySummary) leftBehind() bool { return s.gitStayed() || s.skipped > 0 || s.unprinted > 0 }
+
 // copyOut copies a directory of a sandbox into a directory of this machine.
 //
 // The directory of the work must not exist or must hold nothing. A caller
 // that spends an hour between its own check and this call gets the check
 // again here, through the same handle that every write goes through.
 func copyOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) (copySummary, error) {
-	t := &treeOut{c: c, id: id, lim: lim}
+	t := &treeOut{c: c, id: id, lim: lim, within: path.Clean(from)}
 	// The directory that the person named is the person's own, so a link
 	// that the person made to it is followed one time, here.
 	if err := os.MkdirAll(to, dirMode); err != nil {
@@ -239,6 +257,9 @@ type treeOut struct {
 	root *os.Root
 	lim  copyLimits
 	sum  copySummary
+	// within is the directory of the sandbox that the copy started at. Each
+	// listing and each read stays within it.
+	within string
 	// seen is each entry of each listing, and used is each byte that was
 	// written. The bounds are on these two and not on the summary, which
 	// counts what came out whole.
@@ -260,7 +281,7 @@ func (t *treeOut) dir(ctx context.Context, from, at string, depth int) error {
 		return t.stop("%s is more than %d directories deep", shown(from), t.lim.depth)
 	}
 	one, p := pace(ctx, t.lim.stall)
-	entries, err := t.c.ListDir(one, t.id, from)
+	entries, err := t.c.ListDirWithin(one, t.id, from, t.within)
 	p.done()
 	if err != nil {
 		if p.late.Load() {
@@ -336,6 +357,14 @@ func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e clien
 			return nil
 		}
 	}
+	if (e.Type == "dir" || e.Type == "file") && unprintable(e.Name) {
+		// The name would reach the disk of the person as it is, and a later
+		// ls or shell prints it raw. A directory stays with all it holds.
+		// Each other type stays in the sandbox in any case.
+		t.sum.unprinted++
+		t.note(&t.sum.unprintedAt, below)
+		return nil
+	}
 	switch e.Type {
 	case "dir":
 		return t.dir(ctx, path.Join(from, e.Name), below, depth+1)
@@ -354,7 +383,7 @@ func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e clien
 func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) error {
 	one, p := pace(ctx, t.lim.stall)
 	defer p.done()
-	body, err := t.c.ReadFile(one, t.id, from)
+	body, err := t.c.ReadFileWithin(one, t.id, from, t.within)
 	if err != nil {
 		if p.late.Load() {
 			return t.stop("nothing of %s arrived for %v", shown(from), t.lim.stall)
@@ -477,6 +506,14 @@ func (t *treeOut) note(list *[]string, name string) {
 	}
 }
 
+// unprintable reports whether a name holds a control character: one of C0,
+// DEL, or one of C1, which some terminals read as a command as well. A byte
+// that is no character of UTF-8 does not arrive: the JSON of a listing
+// carries each such byte as U+FFFD, which a terminal prints.
+func unprintable(name string) bool {
+	return strings.IndexFunc(name, unicode.IsControl) >= 0
+}
+
 // oneName reports whether a name of a listing is the name of one file in one
 // directory. Everything else is the sandbox naming a place of its own
 // choosing: ".." is the directory above the work, "a/b" is a path and not a
@@ -539,6 +576,10 @@ func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
 	if sum.skipped > 0 {
 		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: a symlink, a device, a pipe and a socket go nowhere\n",
 			sum.skipped, named(sum.left))
+	}
+	if sum.unprinted > 0 {
+		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: each name holds a control character, which a terminal of this machine would read as a command; boxfork cp does not bring them out either\n",
+			sum.unprinted, named(sum.unprintedAt))
 	}
 	if sum.git > 0 {
 		fmt.Fprintf(w, "boxfork: %d git repositories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",

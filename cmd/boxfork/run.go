@@ -840,7 +840,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		sayCopyOut(os.Stderr, sum, lim)
 		// The copy read the directory of the work, so it is there whatever
 		// --no-copy says.
-		stayed, withGit, inWork = sum.gitStayed() || sum.skipped > 0, sum.gitStayed(), true
+		stayed, withGit, inWork = sum.leftBehind(), sum.gitStayed(), true
 	}
 	if opt.rm && !stayed {
 		// The kill is here, and not in the cleanup above, because a kill
