@@ -112,8 +112,7 @@ func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, erro
 		select {
 		case <-ctx.Done():
 			mv := sb.Status.Move
-			e.log().Info("a command waited for a move of its sandbox past the time of a start", "sandbox", id, "from", mv.From, "message", mv.Message)
-			return nil, fmt.Errorf("the sandbox moves to another node and is not there yet after %s; try the command again later", e.cfg.StartTimeout)
+			return nil, fmt.Errorf("the sandbox moves from node %s to another node and is not there yet: %s", mv.From, mv.Message)
 		case <-tick.C:
 		}
 	}
