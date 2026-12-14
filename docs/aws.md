@@ -163,7 +163,8 @@ Other instances in the same VPC can use the API over the private network:
 2. Add a security group rule that permits that port only from those instances.
 
 For all use outside a private network, serve the API over HTTPS.
-HTTPS also needs port 80 open to the internet, for the issue and the renewal of the certificate.
+Point a domain name to the public address of the machine, and run the installer with `--tls-domain <name>`.
+Then port 443 must be open to the clients. Port 80 must be open to the internet for the issue and the renewal of the certificate.
 [install.md](install.md#serving-the-api-to-other-machines) describes the two ways.
 
 ## Cost

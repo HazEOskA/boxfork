@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -157,9 +158,10 @@ func serve(args []string) error {
 	if fl.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q: boxfork serve takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
 	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	// Read before anything is started: a daemon told to use HTTPS must not
 	// come up on plain HTTP because of a wrong path.
-	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
+	tlsConf, err := tlsConfig(*tlsCert, *tlsKey, log)
 	if err != nil {
 		return err
 	}
@@ -186,7 +188,6 @@ func serve(args []string) error {
 		return err
 	}
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -417,6 +418,12 @@ func serve(args []string) error {
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
 		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from, AllowTrusted: *allowTrusted, Mark: mgr.Mark()},
 	}
+	if tlsConf != nil {
+		srv.CertificateEnds = func() time.Time {
+			c, _ := tlsConf.GetCertificate(nil)
+			return c.Leaf.NotAfter
+		}
+	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -508,17 +515,146 @@ func serveOn(srv *http.Server, ln net.Listener) error {
 }
 
 // tlsConfig reads the certificate the API is served with. Both files or
-// neither: neither means plain HTTP.
-func tlsConfig(certFile, keyFile string) (*tls.Config, error) {
+// neither: neither means plain HTTP. A certificate that is renewed in its
+// files is served from the next connection on, with no restart: see
+// tlsFiles.
+func tlsConfig(certFile, keyFile string, log *slog.Logger) (*tls.Config, error) {
 	if certFile == "" && keyFile == "" {
 		return nil, nil
 	}
 	if certFile == "" || keyFile == "" {
 		return nil, errors.New("--tls-cert and --tls-key go together: give both, or neither for plain HTTP")
 	}
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
+	c := &tlsFiles{certFile: certFile, keyFile: keyFile, log: log, grace: 10 * time.Second}
+	if err := c.read(); err != nil {
 		return nil, fmt.Errorf("reading the TLS certificate: %w", err)
 	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+	c.sayEnd(time.Now())
+	return &tls.Config{GetCertificate: c.get, MinVersion: tls.VersionTLS12}, nil
+}
+
+// tlsFiles is the certificate of the API and the two files it was read
+// from. A renewal, such as certbot's, puts new files where the old ones
+// were; the first handshake after either file changed reads them again. A
+// restart would end every terminal session and port bridge, and the
+// sandboxes would gain nothing from it.
+//
+// While the two files do not make a pair, as when certbot has replaced the
+// key and not yet the certificate, the certificate from before stays in
+// use, and the next change is read again. That is worth a warning only
+// when it lasts longer than a swap does.
+//
+// A renewal that did not happen shows nowhere a person looks, so the log
+// says so when the certificate ends within endNear, and once a day after.
+type tlsFiles struct {
+	certFile, keyFile string
+	log               *slog.Logger
+	// grace is how long the two files may disagree before the log says so.
+	grace time.Duration
+
+	mu       sync.Mutex
+	pair     *tls.Certificate
+	seen     [2]fileStamp // the files when pair was read
+	failed   [2]fileStamp // the files when a read last failed
+	err      error        // why the files cannot be read; nil when they can
+	errSince time.Time    // since when err holds
+	errSaid  bool         // whether the log has err
+	endSaid  time.Time    // when the log last said that pair ends soon
+}
+
+// endNear is how close the end of the certificate is when the log starts
+// to say so. certbot renews 30 days before the end: a certificate this
+// close missed some renewals.
+const endNear = 14 * 24 * time.Hour
+
+// fileStamp tells a file from the one it replaced. A file written over in
+// place can keep its size and its time of change (cp -p does), but not the
+// time at which its inode changed.
+type fileStamp struct {
+	info  os.FileInfo
+	inode time.Time
+}
+
+func stampOf(name string) (fileStamp, error) {
+	fi, err := os.Stat(name)
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{fi, inodeChanged(fi)}, nil
+}
+
+func (a fileStamp) same(b fileStamp) bool {
+	return a.info != nil && b.info != nil && os.SameFile(a.info, b.info) && a.info.ModTime().Equal(b.info.ModTime()) &&
+		a.info.Size() == b.info.Size() && a.inode.Equal(b.inode)
+}
+
+// read reads the two files into pair. The files are looked at before they
+// are read: a change in between is then read again at the next handshake,
+// and never missed.
+func (c *tlsFiles) read() error {
+	var now [2]fileStamp
+	for i, name := range []string{c.certFile, c.keyFile} {
+		st, err := stampOf(name)
+		if err != nil {
+			return err
+		}
+		now[i] = st
+	}
+	pair, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
+	if err != nil {
+		c.failed = now
+		return err
+	}
+	c.pair, c.seen, c.failed, c.endSaid = &pair, now, [2]fileStamp{}, time.Time{}
+	return nil
+}
+
+func (c *tlsFiles) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if !c.unchanged(c.seen) && !c.unchanged(c.failed) {
+		if err := c.read(); err != nil {
+			if c.err == nil {
+				c.errSince, c.errSaid = now, false
+			}
+			c.err = err
+		} else {
+			c.err = nil
+			c.log.Info("serving the TLS certificate from its files again, as they changed", "cert", c.certFile, "not_after", c.pair.Leaf.NotAfter.UTC().Format(time.RFC3339))
+		}
+	}
+	if c.err != nil && !c.errSaid && now.Sub(c.errSince) >= c.grace {
+		c.errSaid = true
+		c.log.Warn("the TLS certificate in its files changed and cannot be read; the one from before is still served", "cert", c.certFile, "key", c.keyFile, "since", c.errSince.UTC().Format(time.RFC3339), "error", c.err)
+	}
+	c.sayEnd(now)
+	return c.pair, nil
+}
+
+// sayEnd writes to the log that the certificate ends soon or has ended, at
+// most once a day for one certificate.
+func (c *tlsFiles) sayEnd(now time.Time) {
+	end := c.pair.Leaf.NotAfter
+	left := end.Sub(now)
+	if left > endNear || (!c.endSaid.IsZero() && now.Sub(c.endSaid) < 24*time.Hour) {
+		return
+	}
+	c.endSaid = now
+	if left <= 0 {
+		c.log.Error("the TLS certificate of the API has ended, and clients refuse it: renew it (with certbot: certbot renew), or put new files in place", "cert", c.certFile, "not_after", end.UTC().Format(time.RFC3339))
+		return
+	}
+	c.log.Warn("the TLS certificate of the API ends soon and was not renewed: see why (with certbot: journalctl -u certbot.service)", "cert", c.certFile, "not_after", end.UTC().Format(time.RFC3339), "days_left", int(left.Hours()/24))
+}
+
+// unchanged reports whether both files are the ones in was.
+func (c *tlsFiles) unchanged(was [2]fileStamp) bool {
+	for i, name := range []string{c.certFile, c.keyFile} {
+		st, err := stampOf(name)
+		if err != nil || !st.same(was[i]) {
+			return false
+		}
+	}
+	return true
 }

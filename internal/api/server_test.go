@@ -269,6 +269,22 @@ func TestSandboxLifecycle(t *testing.T) {
 	if info.MetadataBlocked {
 		t.Fatalf("info with the rules gone = %+v", info)
 	}
+	// On plain HTTP there is no certificate to name. Over HTTPS its end is
+	// asked anew each time, as a renewal changes it.
+	if raw := c.want(http.StatusOK, "GET", "/v1/info", nil); strings.Contains(string(raw), "certificate_not_after") {
+		t.Fatalf("info names a certificate on plain HTTP: %s", raw)
+	}
+	end := time.Date(2027, 3, 14, 10, 2, 9, 0, time.UTC)
+	srv.CertificateEnds = func() time.Time { return end }
+	json.Unmarshal(c.want(http.StatusOK, "GET", "/v1/info", nil), &info)
+	if info.CertificateNotAfter != "2027-03-14T10:02:09Z" {
+		t.Fatalf("info over HTTPS = %+v", info)
+	}
+	end = end.AddDate(0, 0, 60)
+	json.Unmarshal(c.want(http.StatusOK, "GET", "/v1/info", nil), &info)
+	if info.CertificateNotAfter != "2027-05-13T10:02:09Z" {
+		t.Fatalf("info after a renewal = %+v", info)
+	}
 
 	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
 	for _, ep := range []string{"GET /v1/sandboxes/" + sb.ID, "DELETE /v1/sandboxes/" + sb.ID, "POST /v1/sandboxes/" + sb.ID + "/pause"} {

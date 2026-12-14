@@ -47,6 +47,7 @@ If the client works and your tools do not include `sandbox_exec`, give the perso
 - a command that needs `sudo`
 - a command that installs software on a machine of the person, and not in a sandbox
 - a command that opens a port, changes a firewall, or makes the API of the daemon open to a network
+- a command that asks a certificate authority for a certificate, for example `install.sh --tls-domain`. It accepts the terms of the authority, and the authority limits the requests for one name. It also opens the API on port 443.
 - the installation of boxfork itself
 
 **Never print, log or write the API key.** Never put the API key or a different secret into a sandbox.

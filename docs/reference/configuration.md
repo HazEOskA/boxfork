@@ -407,8 +407,11 @@ If the state file is not valid JSON, the daemon does not start.
 Without `--tls-cert` and `--tls-key`, the daemon serves plain HTTP.
 With the two flags, the daemon serves HTTPS on the same `--listen` address. The minimum version is TLS 1.2.
 
-- The daemon reads the two files one time, before it starts a sandbox. A wrong path stops the daemon.
-- To use a new certificate, restart the daemon.
+- The daemon reads the two files before it starts a sandbox. A wrong path stops the daemon.
+- The daemon reads the two files again at the first connection after one of them changes: a different file, time or size. It does not restart.
+  Until the key and the certificate agree, it serves the certificate from before.
+- `install.sh --tls-domain <name>` gives the two flags the files of certbot. See [Over HTTPS](../install.md#over-https).
+- The daemon writes a warning when the certificate ends within 14 days, and an error when it ended, at its start and each day after. `GET /v1/info` gives the end as `certificate_not_after`.
 - A client then uses an address that starts with `https://`.
 - If the daemon serves plain HTTP on an address that is not a loopback address, it writes a warning to the log.
 
@@ -502,7 +505,7 @@ The daemon does this work while it runs. The intervals are in the code.
 
 ### Environment file
 
-The installer writes five settings to `/etc/boxfork/boxfork.env`:
+The installer writes five settings of the service and two lines for itself to `/etc/boxfork/boxfork.env`:
 
 | Setting | Installer option | Default | Meaning |
 |---|---|---|---|
@@ -511,6 +514,8 @@ The installer writes five settings to `/etc/boxfork/boxfork.env`:
 | `BOXFORK_TLS_CERT` | `--tls-cert` | empty | The certificate file. Empty means plain HTTP. |
 | `BOXFORK_TLS_KEY` | `--tls-key` | empty | The private key file. Empty means plain HTTP. |
 | `BOXFORK_EXTRA_ARGS` | `--extra-args` | empty | More flags for `boxfork serve`, written as on a command line. |
+| `BOXFORK_TLS_DOMAIN` | `--tls-domain` | empty | For the installer only: the name of the certificate of certbot that the service uses. |
+| `BOXFORK_TLS_MOVED_FROM` | none | empty | For the installer only: the address that `--tls-domain` moved the API from. `--no-tls` puts the API back on it. |
 
 The file that a first installation writes:
 
@@ -518,15 +523,21 @@ The file that a first installation writes:
 #boxfork# Settings for the boxfork service. After a change: systemctl restart boxfork
 #boxfork# Sandboxes keep running across a restart. The installer rewrites the lines
 #boxfork# below when it is given new values, and keeps any other line in this file.
-#boxfork# A line further down that sets one of these five again is taken as the
+#boxfork# A line further down that sets one of these again is taken as the
 #boxfork# value in force and folded into its line here at the next install.
 BOXFORK_LISTEN=127.0.0.1:7070
 BOXFORK_ISOLATION=auto
 #boxfork# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
+#boxfork# The daemon reads them again when they change, as when certbot renews them.
 BOXFORK_TLS_CERT=
 BOXFORK_TLS_KEY=
 #boxfork# More flags for "boxfork serve", as on a command line. See: boxfork serve --help
 BOXFORK_EXTRA_ARGS=
+#boxfork# For the installer only: the name that certbot keeps the certificate for
+#boxfork# (--tls-domain), and the address that --tls-domain moved the API from, which
+#boxfork# --no-tls goes back to. Empty when they do not apply.
+BOXFORK_TLS_DOMAIN=
+BOXFORK_TLS_MOVED_FROM=
 ```
 
 Rules for the file:

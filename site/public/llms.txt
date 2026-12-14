@@ -8,6 +8,8 @@
 
 - Ask the person before a command that needs `sudo`, and wait for a yes.
 - Ask the person before a command that installs software on a machine of the person, or that opens a port. Wait for a yes.
+- Ask the person before a command that asks a certificate authority for a certificate, for example `install.sh --tls-domain`. Wait for a yes.
+  It accepts the terms of the authority, and the authority limits the requests for one name.
 - Never print, log or write the API key. Never put the API key or a different secret into a sandbox.
 - Kill each sandbox that you created. Over MCP or a tool kit, the session shows and accepts only its own sandboxes.
   It gives each other ID the answer for an ID that does not exist.

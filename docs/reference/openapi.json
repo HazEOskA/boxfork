@@ -2444,6 +2444,9 @@
           },
           "mark": {
             "type": "string"
+          },
+          "certificate_not_after": {
+            "type": "string"
           }
         },
         "required": [

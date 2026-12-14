@@ -40,7 +40,7 @@ GitHub Actions runs the first and the third level for each push and each pull re
 | Tests of the Kubernetes operator | [operator/](../operator) | Fake clients of Kubernetes, a containerd in memory and a registry in memory. No cluster. | `make test-operator` |
 | Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
 | TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
-| Installer tests | [scripts/install_test.sh](../scripts/install_test.sh), [scripts/install_client_test.sh](../scripts/install_client_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network. For the client: a stand-in Mac with `uname`, `sysctl` and `curl` as stand-ins. | `make test-install` |
+| Installer tests | [scripts/install_test.sh](../scripts/install_test.sh), [scripts/install_client_test.sh](../scripts/install_client_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd, certbot, DNS and the network. For the client: a stand-in Mac with `uname`, `sysctl` and `curl` as stand-ins. | `make test-install` |
 | Proof scripts | [scripts/proof](../scripts/proof) | A real daemon on a real engine | See "Proof scripts" below |
 
 `make test` runs all rows but the last row.

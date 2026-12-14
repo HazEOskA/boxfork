@@ -31,13 +31,28 @@ ARCHIVE_SHA256_ARM64="${ARCHIVE_SHA256_ARM64:-}"
 # The API listens on the machine itself only, which is the safe start: reach
 # it through an SSH tunnel. To serve it to other machines, change the address
 # and read the guide for the cloud first; it then needs the firewall opened.
-# HTTPS cannot be set here: it needs a certificate on the machine, which a
-# new machine does not have. Turn it on afterwards, with "install.sh
+#
+# HTTPS for a domain name: set BOXFORK_TLS_DOMAIN, and certbot gets a
+# certificate for it at the first boot. The name must point at the address
+# the machine has when it boots, and ports 80 and 443 must be open to the
+# internet; the API then listens on 0.0.0.0:443. Otherwise the install
+# fails, and the log says why. A certificate of your own cannot be set here,
+# as a new machine does not have it: give it afterwards, with "install.sh
 # --tls-cert ... --tls-key ..." (docs/install.md).
 #
 # These are for the first install only. Where boxfork is on the machine
 # already, the settings its service has are the ones kept.
-export BOXFORK_LISTEN="${BOXFORK_LISTEN:-127.0.0.1:7070}"
+export BOXFORK_TLS_DOMAIN="${BOXFORK_TLS_DOMAIN:-}"
+export BOXFORK_TLS_EMAIL="${BOXFORK_TLS_EMAIL:-}"
+export BOXFORK_TLS_ACME_SERVER="${BOXFORK_TLS_ACME_SERVER:-}"
+# With a domain and no address of the person's, the installer itself moves
+# the API to 0.0.0.0:443 and records the address before, which --no-tls
+# then goes back to.
+if [ -n "$BOXFORK_TLS_DOMAIN" ]; then
+	export BOXFORK_LISTEN="${BOXFORK_LISTEN:-}"
+else
+	export BOXFORK_LISTEN="${BOXFORK_LISTEN:-127.0.0.1:7070}"
+fi
 export BOXFORK_ISOLATION="${BOXFORK_ISOLATION:-auto}"
 export BOXFORK_EXTRA_ARGS="${BOXFORK_EXTRA_ARGS:-}"
 
@@ -122,7 +137,8 @@ if [ "$existing" = yes ]; then
 	# since they were written, and the build it has, which may be a newer
 	# one than this script's release: the installer is given none of its
 	# own, and the binary that is here to install.
-	unset BOXFORK_LISTEN BOXFORK_ISOLATION BOXFORK_EXTRA_ARGS BOXFORK_TLS_CERT BOXFORK_TLS_KEY BOXFORK_NO_TLS BOXFORK_SHA256
+	unset BOXFORK_LISTEN BOXFORK_ISOLATION BOXFORK_EXTRA_ARGS BOXFORK_TLS_CERT BOXFORK_TLS_KEY BOXFORK_NO_TLS BOXFORK_SHA256 \
+		BOXFORK_TLS_DOMAIN BOXFORK_TLS_EMAIL BOXFORK_TLS_ACME_SERVER
 	BOXFORK_FROM="$BIN"
 	export BOXFORK_FROM
 fi

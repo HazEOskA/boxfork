@@ -234,6 +234,12 @@ func pinned(file string) (*tls.Config, error) {
 			if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, want) {
 				return fmt.Errorf("the daemon's certificate is not the one in %s", file)
 			}
+			// The same certificate is still refused outside its dates,
+			// as every client of the daemon refuses it then.
+			leaf := cs.PeerCertificates[0]
+			if now := time.Now(); now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
+				return fmt.Errorf("the daemon's certificate, the one in %s, is valid from %s to %s only", file, leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
+			}
 			return nil
 		},
 	}, nil

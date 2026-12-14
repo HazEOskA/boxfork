@@ -67,6 +67,11 @@ type Info struct {
 	// container only when it has this mark. It is not a secret. A daemon of
 	// a build before this field leaves it out.
 	Mark string `json:"mark,omitempty"`
+	// CertificateNotAfter is when the certificate that the API is served
+	// with ends, in RFC 3339, where the daemon serves HTTPS: a renewal that
+	// did not happen shows here before clients refuse the certificate. A
+	// daemon on plain HTTP, or of a build before this field, leaves it out.
+	CertificateNotAfter string `json:"certificate_not_after,omitempty"`
 }
 
 // KernelInfo is what the kernel of the machine enforces, as it answered
@@ -109,6 +114,9 @@ type Server struct {
 	// MetadataBlocked, when set, answers Info's field of that name anew for
 	// each request: the rules behind it are checked as the daemon runs.
 	MetadataBlocked func() bool
+	// CertificateEnds, when set, gives Info's CertificateNotAfter anew for
+	// each request: the certificate is read again when it is renewed.
+	CertificateEnds func() time.Time
 	Log             *slog.Logger
 	// MaxOutput caps each of stdout and stderr in a non-streaming exec.
 	MaxOutput int
@@ -811,6 +819,9 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) error {
 	info.Sandboxes = len(s.Manager.List())
 	if s.MetadataBlocked != nil {
 		info.MetadataBlocked = s.MetadataBlocked()
+	}
+	if s.CertificateEnds != nil {
+		info.CertificateNotAfter = s.CertificateEnds().UTC().Format(time.RFC3339)
 	}
 	writeJSON(w, http.StatusOK, info)
 	return nil

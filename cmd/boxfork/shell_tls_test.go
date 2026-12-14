@@ -66,7 +66,7 @@ func certFiles(t *testing.T) (certPath, keyPath string) {
 // every other call of the same client keeps HTTP/2.
 func TestAShellSessionOnADaemonThatServesHTTPS(t *testing.T) {
 	certPath, keyPath := certFiles(t)
-	conf, err := tlsConfig(certPath, keyPath)
+	conf, err := tlsConfig(certPath, keyPath, discard)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -434,18 +434,17 @@ On Linux, the archive of a release has it. Elsewhere, `make build` puts it in `b
 
 ### Serve the API over HTTPS
 
-For clients outside a private network, give the daemon a certificate.
-You need a domain name that points to the machine, and certbot on the machine:
+For clients outside a private network, serve the API over HTTPS.
+You need a domain name that points to the machine. The installer gets a certificate for it with certbot, and certbot renews it:
 
 ```sh
-sudo certbot certonly --standalone -d box.example.com \
-  --deploy-hook "systemctl restart boxfork || true"
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh -s -- \
-  --listen 0.0.0.0:443 \
-  --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
-  --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
+  --tls-domain box.example.com \
+  --tls-acme-server https://acme-staging-v02.api.letsencrypt.org/directory
 ```
 
+That command gets a test certificate from the staging service of Let’s Encrypt, which has high limits.
+When it ends with success, run it again with `--tls-acme-server https://acme-v02.api.letsencrypt.org/directory` for the real certificate.
 Then set `BOXFORK_URL=https://box.example.com` on each client.
 Port 80 must be open for certbot, and port 443 must be open to each client.
 [Serving the API to other machines](docs/install.md#serving-the-api-to-other-machines) also gives the way for a private network.
@@ -461,6 +460,7 @@ The settings stay in `/etc/boxfork/boxfork.env`.
 | `--listen` | `127.0.0.1:7070` | The address of the API. The default address is open only to the machine itself. |
 | `--isolation` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. `process` is for a container that you rent, for your own code only. |
 | `--tls-cert`, `--tls-key` | none: plain HTTP | The certificate and its key, to serve the API over HTTPS. |
+| `--tls-domain` | none | Get a certificate for this domain name with certbot, and serve the API over HTTPS on port 443. |
 | `--extra-args` | empty | The other flags of `boxfork serve`. A new value replaces the old one. |
 | `--max-sandboxes` | `0`: no limit | The maximum number of sandboxes at one time. |
 | `--default-timeout` | `5m` | The life of a sandbox that sets none. |

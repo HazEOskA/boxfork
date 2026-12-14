@@ -31,6 +31,13 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 - The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
 
+- HTTPS for a domain with one option of the installer: `install.sh --tls-domain box.example.com` ([#63](https://github.com/mvplab-ai/boxfork/issues/63)).
+  The installer installs certbot of the distribution, gets a certificate through port 80 and turns on `certbot.timer`, which renews it.
+  The API then listens on `0.0.0.0:443`, unless you give `--listen`. `--tls-email` gives an e-mail for the account at the authority.
+  `--tls-acme-server` gives a different ACME directory, for example the staging service of Let’s Encrypt, which has high limits.
+
+  Before it asks the authority, the installer does a check of the name and of port 80. If the check fails, it gives the cause and changes nothing of boxfork.
+  The first-boot script takes `BOXFORK_TLS_DOMAIN`. [Over HTTPS](docs/install.md#over-https) gives the steps, and [decision 42](docs/decisions.md#42-https-for-a-domain-certbot-of-the-distribution-gets-the-certificate-and-the-daemon-reads-a-renewed-certificate-with-no-restart) gives the reason.
 - A plugin for Claude Code ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). This command gives Claude Code the MCP server `boxfork mcp` and the skill for the agent:
 
   ```sh
@@ -162,6 +169,13 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Changed
 
+- The daemon reads the files of `--tls-cert` and `--tls-key` again at the first connection after they change, and serves the new certificate with no restart.
+  A renewal thus keeps the terminal sessions, the port bridges and the commands that stream. Until the key and the certificate agree, the daemon serves the certificate from before.
+  The hook `systemctl restart boxfork` after a renewal is no longer necessary. An uninstall says which certificate of certbot stays, and how to remove it.
+  The daemon also sees a copy in place with `cp -p`, and it warns of a key and a certificate that disagree only after 10 seconds.
+- The daemon writes a warning when its certificate ends within 14 days, and an error when it ended. It writes the line again each day.
+  `GET /v1/info` gives `certificate_not_after`, and `boxfork info` gives the line `certificate of the API`.
+  A client that pins a certificate with `BOXFORK_PIN_CERT` refuses it outside its dates.
 - `boxfork mcp` starts also when it finds no API key ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). Before, it stopped with status 1, and an agent showed only that the server closed.
   Now `tools/list` works, and each tool call gives the error and the variable to set. The log has the same text.
 - When no `--url` and no `BOXFORK_URL` give an address, the error of a missing key or of a daemon that does not answer names `BOXFORK_URL`.

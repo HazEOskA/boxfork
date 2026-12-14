@@ -773,6 +773,9 @@ func init() {
 				fmt.Fprintf(w, "snapshot and fork\t%s\n", yes[info.Snapshots])
 				fmt.Fprintf(w, "GPUs\t%d\n", info.GPUs)
 				fmt.Fprintf(w, "sandboxes\t%d\n", info.Sandboxes)
+				if line := certificateLine(info.CertificateNotAfter, time.Now()); line != "" {
+					fmt.Fprintf(w, "certificate of the API\t%s\n", line)
+				}
 			})
 			return nil
 		},
@@ -1139,3 +1142,21 @@ func (u unready) SetTimeout(context.Context, string, time.Duration) (sandbox.San
 	return sandbox.Sandbox{}, u.err
 }
 func (u unready) Tools(context.Context) ([]tools.Tool, error) { return nil, u.err }
+
+// certificateLine says when the certificate of the API ends, from the
+// field of the info: plainly when it has ended or ends within endNear.
+func certificateLine(notAfter string, now time.Time) string {
+	end, err := time.Parse(time.RFC3339, notAfter)
+	if err != nil {
+		return ""
+	}
+	day := end.UTC().Format("2006-01-02")
+	switch left := end.Sub(now); {
+	case left <= 0:
+		return "ENDED on " + day + ": clients refuse it until it is renewed"
+	case left < endNear:
+		return fmt.Sprintf("ends on %s, in %d days: renew it", day, int(left.Hours()/24))
+	default:
+		return "ends on " + day
+	}
+}
