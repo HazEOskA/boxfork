@@ -776,6 +776,9 @@ func forged(n uint32, some int) sessionFunc {
 		if _, err := guest.SessionHandshake(s.Stdin, s.Stdout); err != nil {
 			return err
 		}
+		// A helper takes its input all the time, the beats of the engine
+		// too. Only the frame of the program is what waits here.
+		go io.Copy(io.Discard, s.Stdin)
 		hdr := []byte{guest.FrameStdout, byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
 		go func() {
 			s.Stdout.Write(hdr)
