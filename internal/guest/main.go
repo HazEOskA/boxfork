@@ -51,12 +51,16 @@ import (
 // starts an agent of the container that way, in the copy of a project. The
 // mode puts the daemon's own launcher on the machine at its start, so no
 // earlier launcher gets such a spec.
-const Version = "8"
+//
+// 9 adds KILL to the signal command, with which the process isolation mode
+// ends every process of a sandbox in one step, and the ipcrm command, which
+// removes the System V IPC objects of a sandbox's user as that user.
+const Version = "9"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT | confine -- <command> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT|KILL | ipcrm | confine -- <command> [argument...] | version")
 		return 2
 	}
 	loadStartRule()
@@ -105,6 +109,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runDNS(args[1:], out)
 	case "own":
 		return runOwn(args[1:], out)
+	case "ipcrm":
+		return runIPCRemove(args[1:], errOut)
 	case "signal":
 		return runSignal(args[1:], errOut)
 	case "version":

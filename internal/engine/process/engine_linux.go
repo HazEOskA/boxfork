@@ -153,6 +153,12 @@ func New(cfg Config) (Mode, error) {
 		// asks for the sandbox to be removed, as it does for a container
 		// that is gone: that is where the user and the folder go.
 		cfg.Log.Info("a sandbox of an earlier daemon is no longer running", "sandbox", b.Name, "user", b.UID)
+		// A sandbox that does not run has no process, as a container that
+		// does not run has none. What its other processes left running
+		// ends here; where that fails, the record still holds the user.
+		if err := e.killAll(b.UID, 30*time.Second); err != nil {
+			cfg.Log.Error("could not end the processes left running by a sandbox of an earlier daemon", "sandbox", b.Name, "error", err)
+		}
 	}
 	if err := e.sweep(); err != nil {
 		return nil, err
@@ -221,7 +227,7 @@ func (e *Engine) sweep() error {
 		}
 		e.cfg.Log.Warn("deleting the folder of a sandbox that was never recorded; a daemon was killed while it was being made", "folder", dir, "user", uid)
 		if uid > 0 {
-			if err := killUser(uid, 30*time.Second, tick); err != nil {
+			if err := e.killAll(uid, 30*time.Second); err != nil {
 				return fmt.Errorf("ending the processes left over from a sandbox that was never recorded: %w", err)
 			}
 			if err := delUser(userName(uid)); err != nil {
@@ -396,16 +402,10 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	e.mu.Unlock()
 
 	if err := e.make(b); err != nil {
-		e.mu.Lock()
-		delete(e.boxes, b.ID)
-		e.mu.Unlock()
 		e.unmake(b)
 		return "", err
 	}
 	if err := e.root.save(b); err != nil {
-		e.mu.Lock()
-		delete(e.boxes, b.ID)
-		e.mu.Unlock()
 		e.unmake(b)
 		return "", fmt.Errorf("recording the sandbox: %w", err)
 	}
@@ -501,14 +501,24 @@ func (e *Engine) make(b *Box) error {
 	return nil
 }
 
-// unmake takes back what make gave, for a box that is not to be used. It
-// reports nothing: it is the second half of a failure that is already
-// being reported.
+// unmake takes back what make gave, for a box that is not to be used, and
+// takes it out of the list. It reports nothing: it is the second half of a
+// failure that is already being reported.
+//
+// Where a process of its user may still run, the box stays in the list,
+// so that its user and its folder go to no other sandbox; the next start
+// of the daemon removes it as a container that is left over.
 func (e *Engine) unmake(b *Box) {
-	if err := killUser(b.UID, 10*time.Second, tick); err != nil {
-		e.cfg.Log.Error("could not end the processes of a sandbox that was not made", "sandbox", b.Name, "error", err)
+	if err := e.killAll(b.UID, 10*time.Second); err != nil {
+		e.cfg.Log.Error("could not end the processes of a sandbox that was not made; its user and its folder are kept until the daemon starts again", "sandbox", b.Name, "error", err)
+		if err := e.root.save(b); err != nil {
+			e.cfg.Log.Error("could not record a sandbox that was not made", "sandbox", b.Name, "error", err)
+		}
 		return
 	}
+	e.mu.Lock()
+	delete(e.boxes, b.ID)
+	e.mu.Unlock()
 	if err := os.RemoveAll(b.Dir); err != nil {
 		e.cfg.Log.Error("could not delete the folder of a sandbox that was not made", "sandbox", b.Name, "error", err)
 	}
@@ -722,8 +732,10 @@ func (e *Engine) Remove(_ context.Context, id string) error {
 		return err
 	}
 	// Every process of the user first, and only then the folder: a process
-	// that ran on would write into the folder of a later sandbox.
-	if err := killUser(b.UID, 30*time.Second, tick); err != nil {
+	// that ran on would write into the folder of a later sandbox. Where one
+	// runs on, the removal fails, and the record keeps the user and the
+	// folder from the next sandbox.
+	if err := e.killAll(b.UID, 30*time.Second); err != nil {
 		return fmt.Errorf("removing sandbox %s: %w", b.Name, err)
 	}
 	e.unmount(b)
@@ -752,7 +764,7 @@ func (e *Engine) Kill(_ context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := killUser(b.UID, 30*time.Second, tick); err != nil {
+	if err := e.killAll(b.UID, 30*time.Second); err != nil {
 		return err
 	}
 	b.mu.Lock()
@@ -778,11 +790,15 @@ func (e *Engine) setPaused(id string, pause bool) error {
 		// when it is done, which would undo a pause made meanwhile.
 		return fmt.Errorf("sandbox %s cannot be paused or resumed while its files are being saved", b.Name)
 	}
-	sig := syscall.SIGCONT
 	if pause {
-		sig = syscall.SIGSTOP
-	}
-	if _, err := signalUser(b.UID, sig); err != nil {
+		// In one step, as for a snapshot: a list of the processes and a
+		// stop to each one is a step behind a program that starts a new
+		// process at each step.
+		if err := e.signalAs(b.UID, "STOP"); err != nil {
+			return err
+		}
+	} else if _, err := signalUser(b.UID, syscall.SIGCONT); err != nil {
+		// A stopped process starts none, so a list of them is whole.
 		return err
 	}
 	b.mu.Lock()
@@ -911,13 +927,26 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 	return nil
 }
 
-// holdStill stops every process of a sandbox in one step (signalAll), and
+// killAll ends every process of a user and waits until none of them runs,
+// within wait (killUser): with one kill in one step (signalAs) at each pass.
+// Then it removes the System V IPC objects of the user (dropIPC), which
+// outlive its processes. Each place that ends a sandbox's processes uses
+// it: a kill, a removal, a create that failed, and the start of a daemon
+// that finds what an earlier one left.
+func (e *Engine) killAll(uid int, wait time.Duration) error {
+	if err := killUser(uid, wait, tick, func() error { return e.signalAs(uid, "KILL") }); err != nil {
+		return err
+	}
+	return dropIPC(uid)
+}
+
+// holdStill stops every process of a sandbox in one step (signalAs), and
 // waits until the kernel says that each one is stopped. A process that does
 // not stop within stopWithin, such as one that waits for a disk, refuses
 // the copy: a snapshot, a fork or a reset of a sandbox whose programs ran on
 // while its files were read would hold two moments of its work, not one.
 func (e *Engine) holdStill(b *Box) error {
-	if err := e.signalAll(b, "STOP"); err != nil {
+	if err := e.signalAs(b.UID, "STOP"); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(stopWithin)

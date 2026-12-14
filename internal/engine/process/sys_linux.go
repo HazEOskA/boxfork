@@ -181,7 +181,13 @@ func procsOf(uid int) ([]proc, error) {
 // the new sandbox's files and signals.
 func userBusy(uid int) (bool, error) {
 	ps, err := procsOf(uid)
-	return len(ps) > 0, err
+	if err != nil || len(ps) > 0 {
+		return len(ps) > 0, err
+	}
+	// An object of System V IPC that its last sandbox left holds the user
+	// too: see dropIPC.
+	objs, err := guest.IPCOf(uid)
+	return len(objs) > 0, err
 }
 
 // alive reports whether the box's first process is the one that was
@@ -293,6 +299,15 @@ func procNameState(pid int) (name, state string) {
 // run. The folder of a sandbox is only deleted once this has answered: a
 // process that ran on would write into the next sandbox's folder.
 //
+// The kill is killAll: one kill to every process of the user in one step
+// that a fork cannot race (signalAs). A list of the processes and a kill to
+// each one is a step behind a program that starts a new process at each
+// step and lets the old one end. The list then holds the old one, which has
+// ended, and the new one runs on. So a pass that sees no process running is
+// only an answer after a killAll that worked. Where killAll cannot start,
+// as where the table of processes is full, each pass also kills what the
+// list shows, and the wait ends with an error.
+//
 // A process that has ended and only waits to be collected may remain, and
 // this does not wait for it: its parent collects it, and where that parent
 // is this daemon the collecting is a moment away. Such a process cannot
@@ -304,11 +319,14 @@ func procNameState(pid int) (name, state string) {
 // that it did start is left to the wait where it was started, which reads
 // its exit status: a reset kills a sandbox's processes while its commands
 // are still waited for, and each of them has to be told it was killed.
-func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
+func killUser(uid int, wait time.Duration, tick func() <-chan time.Time, killAll func() error) error {
 	deadline := time.Now().Add(wait)
 	for {
-		if _, err := signalUser(uid, syscall.SIGKILL); err != nil {
-			return err
+		failed := killAll()
+		if failed != nil {
+			if _, err := signalUser(uid, syscall.SIGKILL); err != nil {
+				return err
+			}
 		}
 		ps, err := procsOf(uid)
 		if err != nil {
@@ -322,10 +340,13 @@ func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 			}
 			collect(p.pid)
 		}
-		if live == 0 {
+		if live == 0 && failed == nil {
 			return nil
 		}
 		if time.Now().After(deadline) {
+			if failed != nil {
+				return fmt.Errorf("the processes of user %d could not be ended in one step, so a process of it may still run: %w", uid, failed)
+			}
 			return fmt.Errorf("%d processes of user %d would not end", live, uid)
 		}
 		<-tick()

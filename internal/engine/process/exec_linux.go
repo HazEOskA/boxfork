@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -233,17 +234,33 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	return r, nil
 }
 
-// signalAll sends a signal to every process of a sandbox in one step: the
-// helper's signal command, started through the launcher as the sandbox's
-// own user and with its confinement, calls kill(-1), which the kernel gives
-// to each process of that user in one pass that a fork cannot race (see
-// runSignal in internal/guest/signal.go). sig is STOP or CONT.
-//
-// It is started while the sandbox takes no command (frozen), so it is not
-// one of the sandbox's processes in procs: it ends before the call returns,
-// and nothing else waits for it.
-func (e *Engine) signalAll(b *Box, sig string) error {
-	cmd, specR, specW, err := launcher([]string{guest.Path, "signal", sig})
+// signalAs sends a signal to every process of a user in one step: the
+// helper's signal command, as that user, calls kill(-1), which the kernel
+// gives to each process of that user in one pass that a fork cannot race
+// (see runSignal in internal/guest/signal.go). sig is STOP, CONT or KILL.
+func (e *Engine) signalAs(uid int, sig string) error {
+	return runAs(uid, []string{"signal", sig}, nil)
+}
+
+// dropIPC removes every System V IPC object that a user owns or made: the
+// helper's ipcrm command, as that user. Such an object is not a process's,
+// so it outlives the processes of its sandbox. On Docker each container has
+// an IPC namespace of its own, which goes with the container; here the next
+// sandbox of the same user would own what the last one left. The kernel
+// lets the owner remove an object, and root only with CAP_SYS_ADMIN, which
+// a container of Docker's default rights does not have.
+func dropIPC(uid int) error {
+	return runAs(uid, []string{"ipcrm"}, []string{"/proc/sysvipc"})
+}
+
+// runAs runs a command of the helper as a user and waits for it, through
+// the launcher, which refuses root. The command is confined more than a
+// sandbox: it reads the helper and what read names and nothing else, it
+// has no network, and it starts in /. So the user of a sandbox whose record
+// is gone can be reached as well. It is not one of the processes of a
+// sandbox in procs: it ends before the call returns.
+func runAs(uid int, argv, read []string) error {
+	cmd, specR, specW, err := launcher(append([]string{guest.Path}, argv...))
 	if err != nil {
 		return err
 	}
@@ -259,14 +276,15 @@ func (e *Engine) signalAll(b *Box, sig string) error {
 	started.starting.Unlock()
 	specR.Close()
 	if err != nil {
-		return fmt.Errorf("starting the signal to sandbox %s: %w", b.Name, err)
+		return fmt.Errorf("starting `guest %s` as user %d: %w", strings.Join(argv, " "), uid, err)
 	}
-	specW.Write(guest.EncodeConfineSpec(b.confine(nil, false)))
+	spec := guest.ConfineSpec{UID: uid, GID: uid, Dir: "/", Read: append([]string{filepath.Dir(guest.Path)}, read...)}
+	specW.Write(guest.EncodeConfineSpec(spec))
 	specW.Close()
 	err = cmd.Wait()
 	started.drop(cmd.Process.Pid)
 	if err != nil {
-		return fmt.Errorf("signalling the processes of sandbox %s: %w: %s", b.Name, err, strings.TrimSpace(said.text()))
+		return fmt.Errorf("`guest %s` as user %d: %w: %s", strings.Join(argv, " "), uid, err, strings.TrimSpace(said.text()))
 	}
 	return nil
 }
