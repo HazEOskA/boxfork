@@ -283,14 +283,16 @@ while pgrep -f 'boxfork-control serve' >/dev/null; do sleep 0.1; done
 setsid /opt/proof/boxfork-control serve --listen 0.0.0.0:7443 --data-dir /tmp/control --tls-cert /opt/proof/tls.pem --tls-key /opt/proof/tls.key >>/tmp/control.log 2>&1 </dev/null &
 exec joined
 EOF
-	# join-cut: for two seconds a firewall in the network of the API pod
-	# resets each packet of the join connections, as a network that breaks
-	# them; the API service and the control service run on.
+	# join-cut: the join connections break, as in a network that breaks
+	# them, while the API service and the control service run on. The
+	# system destroys the API service's end of each (ss -K in the network
+	# of its pod), which resets the end of the control service. A firewall
+	# that rejected their packets for two seconds was no cut: the rejects of
+	# the two directions dropped each other's resets, and the connections
+	# went on after the two seconds.
 	cat >"$T/bin/join-cut" <<'EOF'
 #!/bin/sh
-rules='-p tcp --dport 7443 -j REJECT --reject-with tcp-reset'
-back='-p tcp --sport 7443 -j REJECT --reject-with tcp-reset'
-api-node "nsenter -t \$API -n sh -c 'iptables -I OUTPUT $rules && iptables -I INPUT $back && sleep 2; iptables -D OUTPUT $rules; iptables -D INPUT $back'" || exit 1
+api-node "nsenter -t \$API -n ss -K '( dport = :7443 )'" >/dev/null || exit 1
 exec joined
 EOF
 	chmod +x "$T/bin/joined" "$T/bin/control-restart" "$T/bin/join-cut"
