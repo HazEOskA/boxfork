@@ -42,6 +42,24 @@ func TestReadConfineSpecRefusesRubbish(t *testing.T) {
 	}
 }
 
+// A spec with a field that this launcher does not know is refused, and not
+// read without it: a field of a later build can tighten the confinement,
+// and a launcher that dropped it would confine less than it was asked to.
+func TestReadConfineSpecRefusesAFieldItDoesNotKnow(t *testing.T) {
+	raw := EncodeConfineSpec(aSpec())
+	later := append(bytes.TrimSuffix(raw, []byte("}")), []byte(`,"read_only_home":true}`)...)
+	_, err := readConfineSpec(bytes.NewReader(later))
+	if err == nil {
+		t.Fatal("a spec with a field of a later build was read without that field")
+	}
+	if !strings.Contains(err.Error(), "read_only_home") {
+		t.Errorf("the refusal does not name the field: %v", err)
+	}
+	if _, err := readConfineSpec(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("the spec without it was refused: %v", err)
+	}
+}
+
 // TestTheLaunchersCommandLineHoldsTheTargetAndNothingElse is what keeps one
 // sandbox's environment from every other: the command line of a process is
 // there for every user of the machine to read, and the launcher's runs as

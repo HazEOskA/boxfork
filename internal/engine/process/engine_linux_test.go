@@ -1223,6 +1223,40 @@ func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
 	if !strings.Contains(out, "permission denied") || strings.Contains(out, dirB+"\n") {
 		t.Errorf("a session asked to start in the folder of another sandbox said %q, want the kernel's refusal and nothing of that folder", out)
 	}
+	// The same where the other sandbox opened its folder to every user:
+	// its mode lets the user in, and Landlock gives the sandbox no access.
+	if out, code := session(b, "", "chmod 777 ."); code != 0 {
+		t.Fatalf("opening the folder of the other sandbox: %d, %q", code, out)
+	}
+	out, code = session(a, dirB, "pwd; ls")
+	if code == 0 || !strings.Contains(out, "permission denied") || strings.Contains(out, dirB+"\n") {
+		t.Errorf("a session asked to start in a folder of another sandbox that is open to every user ended with %d and said %q, want no start and the kernel's refusal", code, out)
+	}
+
+	// A program of that name in the open folder comes first on the PATH.
+	// Its mode lets the user run it and Landlock does not, so the next one
+	// on the PATH runs, as execvp has it.
+	if out, code := session(b, "", `printf '#!/bin/sh\necho from-the-other-sandbox\n' >sh && chmod 755 sh`); code != 0 {
+		t.Fatalf("writing a program in the other sandbox: %d, %q", code, out)
+	}
+	stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"sh", "-c", "echo the-next-one"}, Env: []string{"PATH=" + dirB + ":/usr/bin:/bin"}})
+	if err != nil {
+		t.Fatalf("starting sh with the other folder first on the PATH: %v", err)
+	}
+	var got []byte
+	buf := make([]byte, 4096)
+	for {
+		n, _, err := stream.Next(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	code, err = stream.Wait(ctx)
+	stream.Close()
+	if err != nil || code != 0 || string(got) != "the-next-one\n" {
+		t.Errorf("sh with the other folder first on the PATH ended with %d (%v) and said %q, want the next sh on the PATH", code, err, got)
+	}
 	if _, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", "pwd"}, WorkingDir: "work"}); !errors.Is(err, engine.ErrUnsupported) {
 		t.Errorf("a directory that is not a path was taken, or refused as %v", err)
 	}
@@ -1239,6 +1273,69 @@ func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
 	}
 	if out, code := started(a, work, "./tool"); code != 0 || out != "from-the-folder\n" {
 		t.Errorf("./tool in %s ended with %d and said %q", work, code, out)
+	}
+}
+
+// The launcher uses what a client chose, the directory to start in and the
+// name and the PATH of the program, only after it is the sandbox: its user,
+// no new privileges, Landlock and the seccomp filter. Two uses show it.
+// The look-up runs as the user of the sandbox: a program in a directory
+// that only root can enter is not found, where root would find it and the
+// exec would then fail. And the directory to start in is opened under
+// Landlock: a directory that its mode opens to every user and Landlock
+// does not is no place to start.
+func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	a := createSandbox(t, e, "boxfork-sbx_ordera")
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_orderb")
+	startSandbox(t, e, b)
+
+	run := func(id, cwd string, env []string, argv ...string) (string, int) {
+		t.Helper()
+		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, Env: env, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting %q: %v", argv, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", argv, err)
+		}
+		return string(out), code
+	}
+
+	rootOnly := filepath.Join(t.TempDir(), "root-only")
+	if err := os.Mkdir(rootOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rootOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootOnly, "held-by-root"), []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, code := run(a, "", []string{"PATH=" + rootOnly}, "held-by-root")
+	if code == 0 || !strings.Contains(out, "no directory of the PATH of the sandbox") || strings.Contains(out, "permission denied") {
+		t.Errorf("a program that only root can reach ended with %d and said %q, want the look-up of the user of the sandbox, which finds nothing", code, out)
+	}
+
+	if out, code := run(b, "", nil, "sh", "-c", "chmod 777 ."); code != 0 {
+		t.Fatalf("opening the folder of the other sandbox: %d, %q", code, out)
+	}
+	out, code = run(a, boxOf(t, e, b).Dir, nil, "sh", "-c", "echo started")
+	if code == 0 || strings.Contains(out, "started") || !strings.Contains(out, "permission denied") {
+		t.Errorf("a session in a folder that its mode opens and Landlock does not ended with %d and said %q, want no start", code, out)
 	}
 }
 

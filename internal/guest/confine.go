@@ -1,7 +1,9 @@
 package guest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -108,10 +110,24 @@ func EncodeConfineSpec(spec ConfineSpec) []byte {
 }
 
 // DecodeConfineSpec unpacks what EncodeConfineSpec wrote.
+//
+// A field that this launcher does not know is refused, and the launcher
+// then starts nothing. A later field can tighten the confinement, as cwd
+// changed where a program starts, and a launcher of an earlier build that
+// dropped it would run the program with less than the daemon asked for.
+// The daemon puts its own launcher on the machine before it starts a
+// process, so the two are one build; a refusal here is a launcher that
+// some other hand put there.
 func DecodeConfineSpec(raw []byte) (ConfineSpec, error) {
 	var spec ConfineSpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&spec); err != nil {
 		return ConfineSpec{}, fmt.Errorf("the confinement spec cannot be read: %w", err)
+	}
+	// One spec and nothing after it, as json.Unmarshal had it.
+	if _, err := d.Token(); err != io.EOF {
+		return ConfineSpec{}, errors.New("the confinement spec cannot be read: it holds more than one spec")
 	}
 	return spec, nil
 }
