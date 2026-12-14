@@ -1907,15 +1907,19 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
   The engine now refuses only a `cwd` that is not an absolute path, and a process with no program. The helper is version 8.
 - The launcher uses the `cwd`, the name and the `PATH` only after all of its steps.
   These are the user, no new privileges, Landlock and the seccomp filter.
-  It opens the `cwd` to read it, under Landlock, and starts nothing where that open fails.
   It tries each program of that name on the `PATH` in turn, as `execvp` does.
   It refuses a spec with a field that it does not know.
+- A session and a command keep to one rule for the directory to start in, after each link of its path.
+  Below the folder of the engine, only the folder of the sandbox and its volumes are permitted. Each other directory is permitted.
 - The command takes an answer of `command -v` only where the answer is an absolute path.
 - Each copy of a folder of this mode follows no link: a snapshot, a fork, a reset, a wake and a copy that `Tag` makes.
-  The copy opens each name through the descriptor of its directory, with `O_NOFOLLOW`. The stop before a snapshot repeats until no process runs.
+  The copy opens each name through the descriptor of its directory, with `O_NOFOLLOW`, and it keeps the times of each entry.
+- The daemon stops a sandbox for a copy in one step: a process of its user calls `kill(-1, SIGSTOP)`.
+  A sandbox with a process that does not stop within 1 second is not copied, and each way out lets the sandbox carry on.
 - The copy out of a sandbox, for `--out` and for `boxfork cp` of a directory, gives the directory of the work as `within`.
   It gives it to each listing and each read.
-  The helper then follows no link at that directory or below it. In each mode, the copy leaves a file or a directory whose name holds a control character in the sandbox.
+  The helper then follows no link at that directory or below it. A volume of this mode is the one link that it follows, at the top only.
+  In each mode, the copy leaves a file or a directory in the sandbox whose name holds a control character or is not UTF-8.
 - Each flag of a run works the same, or the daemon refuses it and says why: `--image` other than `process:local`, `--cpus` and `--memory-mb`.
   [reference/cli.md](reference/cli.md#a-run-in-the-process-isolation-mode) gives the table.
 
@@ -1932,12 +1936,18 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - **The check in the sandbox.** The session finds the program there, with the `PATH` of the sandbox and its rules, and not on the machine of the person.
 - **The line one time, and first.** The person reads it before the agent can do anything. A daemon with gVisor needs no such line.
 - **The order of the launcher.** A value that a client chose reaches the program only after the sandbox has all of its limits.
-  The look-up then reaches no file that the sandbox cannot reach. Landlock does not govern a change of directory, so the open of the directory is the check.
+  The look-up then reaches no file that the sandbox cannot reach.
+- **A rule for the directory, and not a read of it.** Landlock does not govern a change of directory, so a check is needed.
+  A read under Landlock refused `/` and `/tmp`, which are on the way to the folder of the engine, and which a command can use.
+  The rule keeps a program only out of the folders of the engine that are not the sandbox's own.
 - **A strict spec.** A later field can make the confinement stronger, as `cwd` did. A launcher that dropped such a field without a word confines less than the daemon asked.
-- **A copy that does not depend on the stop.** A process can run past one pass of `SIGSTOP`, for example a child that a process starts in that moment.
+- **A stop in one step.** A list of the processes and a signal to each one is a step behind a program that starts a new process at each step.
+  The kill to -1 of the kernel reaches each process of the user in one pass, and it undoes a fork that is under way.
+  It runs as the user of the sandbox, so it reaches no other process.
+- **A copy that does not depend on the stop.** A process can still run past the stop, for example one that waits for a disk.
   A copy by path then follows a link that such a process put in.
   So the API key of the daemon can get into a snapshot.
-  A copy by descriptor holds whatever the processes do. The repeated stop only makes the copy a copy of one moment.
+  A copy by descriptor holds whatever the processes do. The stop makes the copy a copy of one moment.
 - **`within`, and not a read that never follows a link.** A client that reads `/etc/os-release` of an image gets the file that the link names, and many images have such links.
   So only the copy out asks for the rule, with a new parameter that an earlier daemon ignores.
 - **A name with a control character stays.** `ls` and a shell print a name of the disk as it is.
@@ -1963,7 +1973,10 @@ So a terminal session with another `cwd`, or with a program by its name, was ref
 - `within` needs the helper and the daemon of this build. A sandbox that an earlier build made keeps its helper, which follows each link.
 - The cache of a setup line is shared. Each client with the API key can list it and remove it.
   Such a client can also make a snapshot with its mark, and the next run starts from that snapshot.
-- A file whose name holds a control character does not come out, also where the person wants it. `boxfork shell` and `boxfork exec` can rename it.
+- A file whose name holds a control character or is not UTF-8 does not come out, also where the person wants it. `boxfork shell` and `boxfork exec` can rename it.
+  A name that holds U+FFFD itself stays as well, because a listing gives a byte that is not UTF-8 as U+FFFD.
+- A sandbox with a process in a long wait of the kernel cannot be copied until that wait ends.
+- The copy keeps no extended attribute and no access control list.
 
 **Other choices.**
 

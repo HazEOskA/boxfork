@@ -168,11 +168,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   A sandbox that an earlier build made keeps its helper, which follows such a link.
 - `boxfork run --out` and `boxfork cp` of a directory leave a file or a directory whose name holds a control character in the sandbox.
   Before, `ls` printed such a name on your terminal as it was, and the name set the title and the colors of the terminal.
+- `boxfork run --out` and `boxfork cp` of a directory leave a name that is not UTF-8 in the sandbox, and go on.
+  Before, such a name stopped the copy, and the printed command that gets the work stopped the same way.
+- `boxfork cp` copies a volume of a sandbox of the process isolation mode from the path of its mount.
+- In the process isolation mode, the daemon stops a sandbox for a copy of its folder in one step that a fork cannot race.
+  Before, a program that started a new process at each step ran on through the copy. A sandbox that does not stop within 1 second is not copied.
+  The copy keeps the time of each file, directory and link.
 - In the process isolation mode, a snapshot, a fork, a reset and a wake copy the folder of a sandbox without a link.
   Before, a process that ran past the stop changed a directory to a link in the middle of the copy.
   The copy then followed the link as root.
 - In the process isolation mode, the launcher refuses a spec with a field that it does not know, and starts nothing.
-  It starts a session only in a directory that the sandbox can read.
+  A session and a command start in no folder of the engine that is not the folder of the sandbox or one of its volumes.
   It tries the next program on the `PATH` where Landlock refuses one.
 - A signal sometimes made `boxfork shell` print `boxfork: context canceled`, when it came before the answer of the daemon.
   `boxfork exec` and `boxfork run` printed the same after a signal.

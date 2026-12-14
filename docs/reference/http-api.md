@@ -2067,7 +2067,10 @@ These requests are the exceptions, and each message says why:
 A terminal session starts in its `cwd`, and it finds a program without a `/` in its name on the `PATH` of the sandbox.
 The launcher enters that directory and finds that program as the user of the sandbox, under Landlock.
 Thus the `cwd` gives the sandbox no access that it did not have.
-A `cwd` that the user of the sandbox cannot enter, and a program that no directory of the `PATH` holds, start nothing.
+
+A `cwd` below the folder of the engine starts nothing, except below the folder of the sandbox and its volumes.
+A command of `POST /v1/sandboxes/{id}/exec` keeps to the same rule. A `cwd` that the user of the sandbox cannot enter starts nothing.
+A program that no directory of the `PATH` holds starts nothing as well.
 The session then ends with the status 1, and its error output gives the reason.
 The launcher is `lookPath` and `confine` in [../../internal/guest/confine_linux.go](../../internal/guest/confine_linux.go).
 

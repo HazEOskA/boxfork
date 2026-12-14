@@ -601,6 +601,9 @@ These are the facts that the script shows:
 - One sandbox cannot send a signal to the other, and it cannot read the environment of the other.
 - A write outside the folder of a sandbox is refused. A copy to `/tmp` is refused with the folder in the message.
   `boxfork run` with an image other than `process:local` is refused. `run.sh` with `ISOLATION=process` proves a run in the mode.
+- A command and a session start in `/`, in `/tmp` and in a volume.
+  Neither starts in the folder of another sandbox at the mode 0777.
+  `boxfork cp` copies a volume from the path of its mount, which is a link that the daemon made.
 - The seccomp filter refuses `ptrace` and `io_uring`. A fork, a thread, `subprocess` and `posix_spawn` work, and `clone3` gets `ENOSYS`.
 - The filter refuses the sockets of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`, each with the answer of the kernel.
 - The report of the daemon about the ports is honest in both directions.

@@ -493,15 +493,20 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
 - The command makes directories and regular files only.
   A symlink, a device, a named pipe and a socket stay in the sandbox.
   The summary counts them and names the first few.
-- **A name with a control character does not come out.** `ls` and a shell on your machine show a name as it is.
+- **A name with a control character, or a name that is not UTF-8, does not come out.** `ls` and a shell on your machine show a name as it is.
   Such a name can set the title and the colors of your terminal, or write a line of its own.
   So a file or a directory whose name holds a control character stays in the sandbox, a directory with all that it holds.
+
+  The listing carries a byte of a name that is not UTF-8 as U+FFFD, so no read finds that file. Such a name stays as well, and the copy goes on.
+  A name that holds U+FFFD itself stays for that reason. A name of each script in UTF-8 comes out.
   The summary counts each one and shows the first few with the control characters escaped.
   `--rm` then keeps the sandbox, because that work is in the sandbox only.
 - **The copy follows no link of the sandbox.** Each listing and each read of the copy stays within the directory that the copy started at.
   A file that a program in the sandbox changes to a link after the listing thus brings nothing from outside that directory.
   The copy stops and names the file.
-  A daemon or a helper of an earlier build follows such a link.
+  The helper opens the directory that the copy started at without following a link at its last name, and it follows each link above it.
+- **The rule of the links needs a daemon and a helper of the release after 0.4.1, or later.** A daemon of an earlier release does not give `within` to the helper.
+  A helper of an earlier release does not know it. Both then follow each link of the sandbox, and the copy says nothing about it.
   A sandbox that an earlier build made keeps its helper, so make the sandbox again to get this rule.
 - A file is `0644`, or `0755` where the sandbox says that the file is a program. A directory is `0755`.
   No set-uid bit, no set-gid bit and no sticky bit come out.
@@ -724,7 +729,10 @@ Rules:
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
 - On a daemon with `--isolation process`, `--cwd` must be an absolute path. The sandbox enters it as its own user.
-  A directory that the sandbox cannot enter starts nothing, and the session ends with status 1.
+  A directory below the folder of the engine starts nothing, except below the folder of the sandbox and its volumes.
+  The session then ends with status 1.
+
+  `boxfork exec --cwd` keeps to the same rule. `/`, `/tmp` and each other directory are permitted.
   See [http-api.md](http-api.md#the-process-isolation-mode).
 
 #### The two kinds of session
@@ -1021,6 +1029,8 @@ A directory out of a sandbox:
 - That directory must not exist, or it must hold nothing.
 - The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox).
   They give the types, the modes, the bounds, the git repositories, the names with a control character and the links.
+- A volume of a sandbox of the process isolation mode is a link at the path of its mount, which the daemon made.
+  `boxfork cp <id>:<path of the mount> ./out` follows that one link and copies the volume.
 - The rule of a git repository holds for the directory that you named as well.
   `boxfork cp <id>:/work/.git ./out` without `--with-git` thus writes nothing, and it says so.
   A program in the sandbox gives a directory its shape, also the shape of the directory that you ask for.

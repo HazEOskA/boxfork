@@ -515,8 +515,15 @@ The launcher uses the directory, the name and the `PATH` only after all of its s
 These steps are the user, no new privileges, Landlock and the seccomp filter.
 Thus a session gets no access from them.
 
-Landlock does not govern a change of directory, so the launcher also opens the directory to read it, under Landlock.
-A directory that the sandbox cannot read starts nothing, also a folder of another sandbox that its mode opens to each user.
+Landlock does not govern a change of directory. So a session and a command keep to one rule for the directory that they start in.
+After the change of directory, the launcher, or the helper for a command, finds the directory that the path names after each link.
+A directory below the folder of the engine starts nothing, except below the folder of the sandbox and below its volumes.
+Thus a folder of another sandbox that its mode opens to each user is no place to start. Each other directory, `/` and `/tmp` too, is one.
+
+`StartRule` in [internal/guest/confine.go](../internal/guest/confine.go) is the rule.
+For a command, the helper checks the path before the start.
+So a link that the sandbox changes in that moment can take the command to another directory, where the sandbox has no access either.
+
 A file on the `PATH` can have a mode that lets the sandbox run it, where Landlock does not.
 The launcher then tries the next one, as `execvp` does.
 
@@ -527,7 +534,9 @@ The daemon puts its own launcher on the machine before it starts a process, so t
 Sections 1 and 2 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure this.
 The `workdir` of a sandbox is the directory in which its commands start.
 A copy to `/tmp` is refused with the folder in the message, and a copy into the folder works.
-Two tests in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) start a session in the folder of another sandbox, at the mode 0700 and at the mode 0777.
+
+Tests in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) start a session and a command in the folder of another sandbox.
+They do it at the mode 0700 and at the mode 0777, and in `/`, `/tmp` and a volume.
 The program does not start in either case. The tests also show that the look-up runs as the user of the sandbox.
 
 ### `boxfork run` in this mode
@@ -574,22 +583,41 @@ The copy keeps the content of each file and each directory, but not each propert
 
 - The permission bits go through the umask of the daemon, so the copy does not always have the same bits.
 - The set-user-id bit, the set-group-id bit and the sticky bit are not in the copy.
-- A sparse file gets its full size in the copy.
+- A sparse file stays sparse where the filesystem copies the holes. On overlayfs over xfs, a file of 100 MiB with no data took no space in the copy.
+  On tmpfs, the same file took 100 MiB in the copy. These two are measured.
+- The copy keeps the time of the last change and the time of the last access of each file, directory and link.
+- Extended attributes and access control lists are not in the copy.
 - Two hard links to one file become two separate files.
 - A socket, a named pipe and a device file are not in the copy.
 - A symbolic link is copied as a link. The copy does not follow it.
 - Each file of the copy belongs to the user of the sandbox that gets the copy.
 
-The copy reads nothing outside the folder, also where a program of the sandbox changes the folder while the copy runs.
-The daemon stops the processes of the sandbox first.
-It sends the stop again until no process of the sandbox runs, for a maximum of 0.1 seconds.
-A process can still run past the stop, for example one that waits for a disk.
+The daemon stops each process of the sandbox before the copy, in one step.
+A process of the user of the sandbox, which the launcher starts with the confinement of the sandbox, calls `kill(-1, SIGSTOP)`.
+The kernel gives that signal to each process of the user in one pass.
+A fork that is under way at that moment is undone and made again later.
+So a program that starts a new process at each step and lets the old one end cannot run past the stop.
+A list of the processes and a signal to each one is always one step behind such a program.
 
-So the copy does not depend on the stop: it opens each name through the descriptor of its directory, with `O_NOFOLLOW`.
+The daemon then waits until the kernel says that each process is stopped.
+A process in an uninterruptible wait of the kernel counts as stopped where the stop waits for it.
+Such a process runs no code of its own before it stops.
+A process that does not stop within 1 second refuses the snapshot, the fork or the reset.
+The error says that a program of the sandbox did not stop, and it names the first few.
+
+Each way out, a refusal and a failure of the copy too, lets each process of the sandbox carry on.
+A daemon that was killed during a copy lets each sandbox carry on at its next start.
+It continues each sandbox whose record says that the user did not pause it.
+
+The copy also reads nothing outside the folder where a process runs on, so the copy does not depend on the stop.
+It opens each name through the descriptor of its directory, with `O_NOFOLLOW`.
 A directory or a file that a program changes to a link is thus a link when the copy opens it.
 The copy copies a link as a link.
 Thus a file of the daemon, for example its API key, cannot get into a snapshot, a fork, a reset or a wake.
+
 `TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt` holds this over 3000 copies.
+`TestASnapshotHoldsASandboxThatChangesItsProcessAtEachStep` takes 20 snapshots of a sandbox whose program starts a new process about 3000 times a second.
+Each one is of a sandbox that stands still, and the program goes on after it.
 
 A writable volume is not in a snapshot.
 A volume is a folder of the machine that outlives the sandbox, and other sandboxes mount the same folder.
