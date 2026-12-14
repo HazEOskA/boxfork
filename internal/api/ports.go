@@ -111,7 +111,6 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	// reset. Without it the client, or the control service between, would
 	// read the end of a killed daemon as the end of the program's stream.
 	s.linger(conn, id, port, 0)
-	userTimeout(conn)
 	// From here the connection is ours, so every failure is a closed
 	// connection and a line in the log, never an answer.
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + PortUpgrade + "\r\nConnection: Upgrade\r\n\r\n")

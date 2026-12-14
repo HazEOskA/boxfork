@@ -1989,7 +1989,7 @@ The page [internals/control.md](../internals/control.md#port-bridges-and-termina
 - A control service that stops gives 503 `control_stopping` to a new session.
   It ends each terminal session with a cut frame that says that the control service stopped, and each port bridge with a reset.
 - If the connection to the cluster ends before the last frame of a terminal session, the control service sends a cut frame. The reason names the cluster, and no address.
-- A connection of a session whose bytes get no answer for 60 seconds ends, and the session is cut. The control service, the daemon and the API service set this time (`TCP_USER_TIMEOUT`) on Linux.
+- No timer of the control service cuts a client that takes no bytes: a slow reader keeps its session, as on a daemon. A path that drops each packet while output waits holds the session for about 15 minutes, as in the table of [the terminal sessions](#post-v1sandboxesidshell).
 - A control service that is killed resets the connections of each session, so the client reads a cut.
 
 Over HTTPS the control service speaks HTTP/1.1 only, because a session is an upgrade of HTTP/1.1.

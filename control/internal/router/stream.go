@@ -35,12 +35,10 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"boxfork/control/internal/store"
 	"boxfork/internal/api"
-	"boxfork/internal/tcpstate"
 )
 
 // DefaultMaxSessions bounds the port bridges and terminal sessions open
@@ -193,10 +191,6 @@ func (s *Server) openSession(framed bool) http.HandlerFunc {
 		// The same for the client: a control service that is killed now is
 		// a reset, never the end of the program's stream.
 		lingerZero(client, true)
-		// A leg whose peer is gone while bytes wait for it ends in a minute,
-		// and not after the 15 minutes of the system.
-		userTimeout(client)
-		userTimeout(tunnel)
 		cbuf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + upgrade + "\r\nConnection: Upgrade\r\n\r\n")
 		if err := cbuf.Flush(); err != nil {
 			reset(tunnel)
@@ -500,7 +494,7 @@ func (s *Server) splice(ss *session) {
 	case ss.framed:
 		why := ss.reason()
 		if why == "" {
-			why = tunnelCut(ss.cluster, err)
+			why = tunnelCut(ss.cluster)
 		}
 		s.Log.Info("a terminal session was cut", "id", ss.id, "cluster", ss.cluster, "reason", why, "error", err)
 		reset(ss.tunnel)
@@ -523,21 +517,11 @@ func (s *Server) splice(ss *session) {
 }
 
 // tunnelCut is the reason that the client of a terminal session gets for a
-// tunnel that ended before the session. Each kind of end has a fixed one:
-// the error itself names the addresses of the machines on the way, and it
-// goes to the log alone.
-func tunnelCut(cluster string, err error) string {
-	if errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, os.ErrDeadlineExceeded) {
-		return fmt.Sprintf("the cluster %s took no bytes of the session for %d seconds, so the connection to it ended; the program of the session was ended", cluster, int(tcpstate.UserTimeout/time.Second))
-	}
+// tunnel that ended before the session. It is a fixed one: the error itself
+// names the addresses of the machines on the way, and it goes to the log
+// alone.
+func tunnelCut(cluster string) string {
 	return fmt.Sprintf("the connection between the control service and the cluster %s ended before the session did; the program of the session was ended", cluster)
-}
-
-// userTimeout puts the user timeout of TCP on the connection under conn.
-func userTimeout(conn net.Conn) {
-	if sc, ok := api.Under(conn).(syscall.Conn); ok {
-		tcpstate.SetUserTimeout(sc)
-	}
 }
 
 // endClient ends the client's side in an order that is not a reset: the

@@ -223,7 +223,6 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.Close()
-	userTimeout(conn)
 	// From here the connection is ours, so every failure is a closed
 	// connection and a line in the log, never an answer.
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")

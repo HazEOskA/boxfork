@@ -522,6 +522,43 @@ func TestACutThatTheClientsWriteTakesIsACutThroughTheControlService(t *testing.T
 	}
 }
 
+// A client that reads nothing for a long time is slow, and not gone: no
+// timer of the daemon or of the control service cuts it. Here it takes
+// nothing for 90 seconds while megabytes wait, directly on a daemon and
+// through the control service, and then reads all: every byte, and an
+// ordinary end. With TCP_USER_TIMEOUT of 60 seconds on the connections of
+// a session, Linux ended each of them at 60 seconds: a window of the reader
+// that stays shut counts as bytes with no answer.
+func TestAReaderThatTakesNothingFor90SecondsGetsEveryByte(t *testing.T) {
+	ctl, a, _ := two(t, options{})
+	direct := httptest.NewServer(a.Server.Handler())
+	t.Cleanup(direct.Close)
+	const size = 8 << 20
+	port := servePort(t, func(c net.Conn) {
+		c.Write(make([]byte, size))
+		c.Close()
+	})
+	id := ctl.create(t, map[string]any{"placement": map[string]string{"cloud": "aws"}})
+	for name, c := range map[string]*client.Client{
+		"directly":                    {URL: direct.URL, Key: apitest.Key, HTTP: &http.Client{}},
+		"through the control service": ctl.api,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, err := c.Bridge(bg, id, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			time.Sleep(90 * time.Second)
+			got, err := readAll(t, b)
+			if err != nil || len(got) != size {
+				t.Fatalf("after 90 seconds of no read the client got %d of %d bytes and %v, want each byte and an ordinary end", len(got), size, err)
+			}
+		})
+	}
+}
+
 // A client that goes away ends the bridge in the sandbox: the daemon reads
 // a client that is gone, not the end of an input, and ends the helper. Its
 // place in the sandbox and in the control service comes back.

@@ -25,14 +25,3 @@ func ResetSeen(conn net.Conn) bool {
 	sc, ok := Under(conn).(syscall.Conn)
 	return ok && tcpstate.Reset(sc)
 }
-
-// userTimeout puts the user timeout of TCP (tcpstate.UserTimeout) on the
-// connection under conn, the connection of a session: a client, a tunnel of
-// a control service or the path to them that is gone while bytes wait for
-// it then ends the session in a minute, and not after the 15 minutes of the
-// system.
-func userTimeout(conn net.Conn) {
-	if sc, ok := Under(conn).(syscall.Conn); ok {
-		tcpstate.SetUserTimeout(sc)
-	}
-}

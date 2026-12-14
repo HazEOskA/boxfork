@@ -275,7 +275,7 @@ Decision 37 in [decisions.md](../decisions.md) gives the reasons.
 7. If the `Hello` of that tunnel does not have `sessions`, the answer is 501 `unsupported`.
 8. The control service sets a linger of 0 on the tunnel, and writes the request on it.
 9. It reads the answer of the daemon, for a maximum of 10 seconds (`answerWait`). After that time the answer is 504 `cluster_not_answering`. An answer that is not 101 goes to the client.
-10. On 101, the control service takes over the connection of the client and sets a linger of 0 on it. It puts the user timeout of TCP on both legs.
+10. On 101, the control service takes over the connection of the client and sets a linger of 0 on it. No timer ends a leg whose peer takes no bytes.
 11. It writes its own 101 to the client, with only the headers `Upgrade` and `Connection`.
 12. `splice` copies the bytes in both directions until both directions end.
 
@@ -410,15 +410,14 @@ So a burst of sessions took each idle tunnel and each new one. A create or a get
 Now a session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` in [internal/join/hub.go](../../internal/join/hub.go)).
 An ordinary request thus waits only when no tunnel of the cluster is idle at all, and the next tunnel that arrives is its own.
 
-**A path that drops each packet ends the session in about a minute.**
-TCP sends unanswered bytes again for about 15 minutes before it gives up, and keep-alive does nothing while bytes wait.
-So the control service, the daemon and the API service set a user timeout of 60 seconds (`TCP_USER_TIMEOUT` of Linux).
-They set it on each connection that carries a session: the connection of the client and the tunnel.
-A connection whose bytes get no answer for that time ends, and the session is cut. The log gives the error of the system, for example `connection timed out`.
+**No timer cuts a slow reader.**
+A client that takes no bytes for a long time keeps its session. The control service, the daemon and the API service put no deadline and no user timeout of TCP on a connection of a session.
+A user timeout (`TCP_USER_TIMEOUT` of Linux) also ends a connection whose reader keeps its window closed, so it cut a reader that paused for 60 seconds. Decision 37 gives what was measured.
+TCP keep-alive finds a peer that is gone. A path that drops each packet while output waits holds the session for about 15 minutes, because TCP sends unanswered bytes again for that long. The log then gives the error of the system, for example `connection timed out`.
 
 **The reason of a cut names no address.**
 The client of a terminal session gets a fixed reason for each kind of cut from the control service.
-The kinds are the end of the tunnel, and a tunnel that took no bytes for 60 seconds.
+The kind is the end of the tunnel.
 The error itself, with the addresses of the computers on the way, goes to the log of the control service. A daemon and an API service do the same (`cutReason` in [internal/api/shell.go](../../internal/api/shell.go)).
 The Kubernetes engine gives its own reasons as `engine.Said`, for example the stall of 45 seconds, and the client gets those words.
 

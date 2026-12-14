@@ -72,9 +72,6 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   One more gets 503 `cluster_busy` with `Retry-After: 5`. A cluster that does not answer the opening in 10 seconds gives 504 `cluster_not_answering`.
   So a cluster that stalls holds at most 32 places of `--max-sessions`, for 10 seconds each. The sessions to the other clusters keep the rest.
 - A port bridge and a terminal session leave one idle connection of their cluster for the ordinary calls. So a burst of sessions does not hold up a create or a get of the same cluster.
-- Each connection that carries a session ends when its bytes get no answer for 60 seconds (`TCP_USER_TIMEOUT` of Linux).
-  That is the connection of the client and the connection of the cluster.
-  The control service, the daemon and the API service set it. Before, a path that dropped each packet held the session for about 15 minutes.
 - The reason of a cut terminal session names no address of a computer.
   The control service, the daemon and the API service give a fixed reason for each kind of cut.
   The error itself goes to their log.

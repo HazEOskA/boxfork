@@ -1738,8 +1738,8 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - `--max-opening`, 32 by default, is the most sessions that wait at one time for the answer of one cluster. One more gets 503 `cluster_busy` with `Retry-After: 5`.
   The wait for that answer has a maximum of 10 seconds, then 504 `cluster_not_answering`. `GET /v1/clusters` gives the waiting sessions of each cluster in `opening`.
 - A session leaves one idle tunnel of its cluster for the ordinary requests (`sessionReserve` of the hub).
-- Each connection that carries a session has a user timeout of TCP of 60 seconds, beside its keep-alive.
-  The control service, the daemon and the API service set it on the connection of the client and on the tunnel.
+- No timer of the control service or of the daemon ends a connection of a session whose peer takes no bytes. A slow reader is not a reader that is gone.
+  TCP keep-alive finds a peer that is gone, as in decision 24. The only cut of a stall is the 45 seconds of the Kubernetes engine, and it gives its reason.
 - The client of a terminal session gets a fixed reason for each kind of cut, with no address. The error goes to the log. An engine gives its own reasons as `engine.Said`.
 - A control service that stops ends its sessions as a daemon does.
   A terminal session gets `ShellCut` with the reason, and a bridge gets a reset.
@@ -1781,12 +1781,6 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   All the while we timed a get of that sandbox.
   Before, the worst get took 2.46 seconds. With one tunnel left idle for the ordinary requests, it took 0.10 seconds, and the bridges took 19.7 seconds in place of 13.7.
   With `--max-opening` at its default as well, the worst get took 0.15 seconds: 35 bridges opened and 465 got 503 within 1.9 seconds.
-- **A user timeout of TCP.** TCP sends unanswered bytes again for about 15 minutes, and keep-alive does nothing while bytes wait.
-  A path that dropped each packet held a session and its place for 948 seconds before.
-
-  Then we dropped each packet of the join with the user timeout in place.
-  A bridge got `BridgeCut` 60 seconds later, and a terminal session ended after 61 seconds with its reason.
-  The log of the control service gave the error of the system, `connection timed out`.
 - **What a hostile cluster can do.** A program with the join token of one cluster sees and answers the sessions of the sandboxes of that cluster.
   It can report labels that it does not have and so get new sandboxes; `--label` on `token` stops that.
   It cannot join as another cluster, and it gets no session of a sandbox of another cluster.
@@ -1806,6 +1800,9 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
 - The check of the state of a connection is on Linux and macOS only.
   Under Bun, a reset can come after the SDK gave Bun each byte of a write. Bun then gives no sign, and the read after it can end in the ordinary way. No round of the tests did that.
   A program on the local port of a forward learns of a cut from the reset on its own connection. If it sends while it reads, its own write can take that reset, as with any peer of TCP.
+- A path that drops each packet while output waits holds a session and its place for about 15 minutes. We measured 948 seconds.
+  TCP sends unanswered bytes again for that long, and keep-alive does nothing while bytes wait.
+  The log of the control service then gives the true error of the system. An exact detector is an open issue: see "Other choices".
 - On macOS, a reset that arrives on a loopback connection while its reader reads can be lost. The end then comes with TCP keep-alive, 15 seconds later.
   The tests of the control service on macOS kill a sandbox while the bridge is quiet for that reason.
 
@@ -1821,4 +1818,12 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   A connection whose two halves ended in the ordinary way is closed as well, so the state then says nothing.
 - An ordinary request first, for each tunnel that arrives, while it waits. Not selected: the reserve of one idle tunnel gives the same.
   With the reserve, an ordinary request waits only where no tunnel is idle, and no session takes the next one. The test of the hub passed without the priority.
+- A user timeout of TCP of 60 seconds (`TCP_USER_TIMEOUT`) on each connection of a session. Built, and then taken out.
+  A path that dropped each packet then cut a bridge after 60 seconds and a terminal session after 61 seconds, in place of 948 seconds.
+  But Linux also applies the user timeout to bytes that a closed window of the reader holds back, also when the reader answers each probe (tcp(7)).
+  So it cut a reader that took nothing for 60 seconds: decision 24 rejected it for that reason.
+  On the runners of CI, a client of a daemon that read nothing for 75 seconds got a reset after 133120 of 268435456 bytes.
+  On Kubernetes, the reason of the stall cut of 45 seconds waited behind the closed window, and the reset of the user timeout came first.
+  A test now has a reader take nothing for 90 seconds while 8 MiB wait, on a daemon and through the control service. Each byte and an ordinary end come in each case; with the user timeout, Linux reset both.
+  A detector that is exact is the open choice: a connection with bytes not acknowledged and no acknowledgement of any kind for 60 seconds, from `TCP_INFO`. A reader with a closed window still answers each probe.
 - More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.
