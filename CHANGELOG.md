@@ -14,6 +14,8 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
   **Change your scripts:** find the container of a sandbox with `docker ps --filter label=boxfork.id=<sandbox ID>`, not by its name.
   At its start, the daemon renames each container of 0.4.1 or earlier that has the ID of its sandbox in its name. The sandboxes continue to run.
+
+  On Kubernetes, the API service gives its new Sandbox objects and their pods such names too. The ID of the sandbox is in `spec.labels` of the Sandbox object.
 - At its start, the daemon removes a container without a record only when the container has the mark of this daemon. The mark is in the new label `boxfork.daemon`.
   It leaves a container of a different daemon, or of 0.4.1 or earlier, and writes a warning with its ID. Before, it removed each such container, also those of a second daemon on the same engine.
   The state file keeps the mark. Without the state file, the next start removes none of the containers of before: remove them by hand.
