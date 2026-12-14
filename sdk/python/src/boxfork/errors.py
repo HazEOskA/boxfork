@@ -125,7 +125,8 @@ class TooManyRestarts(BoxforkError):
 
 
 class LeftBehind(BoxforkError):
-    """What a :func:`boxfork.run_steps` task could not remove.
+    """What a :func:`boxfork.run_steps` task, or ``close()`` of an
+    environment of :mod:`boxfork.env`, could not remove.
 
     After a task that completed, the caller gets this in place of the result,
     and ``result`` holds what the task did. So the work of the task is not
@@ -133,20 +134,23 @@ class LeftBehind(BoxforkError):
 
     After a task that failed, the error of the task reaches the caller and
     this one is the context of that error. An interrupt and a cancel reach the
-    caller the same way.
+    caller the same way. The end of a ``with`` block of an environment does
+    the same.
 
     A sandbox stays until its timeout, and a snapshot stays. Remove them with
     ``Sandbox.connect(id).kill()`` and ``Snapshot.list()``, and delete each
-    snapshot whose ``metadata`` holds ``mark``.
+    snapshot whose ``metadata`` holds ``mark``. Each sandbox of an
+    environment carries ``mark`` in its ``metadata``.
     """
 
-    def __init__(self, sandboxes, snapshots, reason: BoxforkError, mark, result=None):
+    def __init__(self, sandboxes, snapshots, reason: BoxforkError, mark, result=None, *,
+                 by: str = "run_steps", marked: str = "snapshot of the task"):
         stays = " and ".join(what for what in (
             "the sandboxes " + ", ".join(sandboxes) if sandboxes else "",
             "the snapshots " + ", ".join(snapshots) if snapshots else "") if what)
-        super().__init__("run_steps could not remove everything that it made: %s; the reason: %s. "
-                         "Each snapshot of the task has the metadata %s."
-                         % (stays or "it cannot say what stays", reason, mark))
+        super().__init__("%s could not remove everything that it made: %s; the reason: %s. "
+                         "Each %s has the metadata %s."
+                         % (by, stays or "it cannot say what stays", reason, marked, mark))
         #: The ids of the sandboxes that the helper could not kill.
         self.sandboxes = tuple(sandboxes)
         #: The ids of the snapshots that the helper could not delete.

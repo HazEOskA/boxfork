@@ -46,6 +46,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
+| 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1875,3 +1876,57 @@ The module of the daemon has no dependency outside the standard library, and mus
 - A change to the words of the file is a change to the table in the test, not to the file.
 
 Source: [internal/api/openapi_test.go](../internal/api/openapi_test.go), [internal/api/openapi_answers_test.go](../internal/api/openapi_answers_test.go) and [scripts/openapi_check.py](../scripts/openapi_check.py).
+## 39. Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment
+
+**Context.** Trainers and evaluations expect an environment with `reset()` and `step(action)`, and a vector form for many environments.
+Each user of boxfork wrote that wrapper on the SDK ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
+On 8 December 2026, the provider of OpenEnv became the main path of reinforcement learning. This issue stayed for a user who does not use OpenEnv.
+
+An environment of OpenEnv is a server on port 8000 in the image. Here, the environment is Python code of the user that drives a sandbox from the outside.
+
+**Decision.**
+
+- [sdk/python/src/boxfork/env.py](../sdk/python/src/boxfork/env.py) has `Env`, `VecEnv`, `AsyncEnv`, `AsyncVecEnv`, `Step` and `ResetFailed`. It uses only the SDK and the standard library.
+  The classes are on the SDK, and not on the provider of OpenEnv: the provider needs a server in the image and the package `openenv`.
+- The user gives two functions: `start(sandbox)` gives the first observation, and `act(sandbox, action)` gives a `Step`.
+- `Step` is a named tuple in the order of Gymnasium: observation, reward, terminated, truncated, info. `act` can return a plain tuple of 3 to 5 items.
+- A reset kills the sandbox and creates a new one with the options of `Sandbox.create`. `reuse=True` resets the sandbox to a snapshot with the daemon.
+  A sandbox that is gone gets a new one in both modes.
+- An `Env` raises each error of `start`, of `act` or of the daemon, and the episode ends. A reset starts a new one.
+- A vector steps the environments at the same time, with a maximum of `max_parallel` calls at one time.
+  `VecEnv` uses threads, and `AsyncVecEnv` uses a semaphore on one event loop.
+  It steps only an environment whose episode runs, and gives `None` for each other one.
+- A vector does not raise for one environment. A failed step gives a `Step` that truncates the episode at the last observation, with the error in `info["error"]`.
+  A failed reset raises `ResetFailed` after the other environments reset. It holds the error of each one that failed and the observations of the others.
+- Each sandbox carries the metadata `boxfork.env` with the identifier of its environment, or of its vector.
+  `close()` kills the sandbox of each environment, and then each sandbox with that mark. A failed kill gives `LeftBehind`.
+- `VecEnv.close()` kills first, then waits for its threads, then kills again. `AsyncVecEnv` starts no task of its own.
+
+**Reason.**
+
+- The order of Gymnasium is the interface that most trainers read now. A named tuple in that order needs no package of Gymnasium.
+  An adapter returns the `Step` as it is. The checker of Gymnasium 1.4.0 passed on the adapter in [sdk/python/examples/gymnasium_env.py](../sdk/python/examples/gymnasium_env.py).
+- The two modes of a reset took the same time on gVisor. Without a pool, the medians were 222.5 ms and 225.3 ms. With a pool, they were 125.6 ms and 123.9 ms.
+  Both wait for the removal of a gVisor container ([performance.md](performance.md#environments-of-the-python-sdk)). So time does not decide.
+- A new sandbox needs no snapshot, it gives each episode the full timeout, and it works on Kubernetes, where the API service refuses a reset.
+- A truncated episode is what a trainer handles already, for example at a limit of steps. A trainer that resets each ended episode thus brings a failed environment back with no code of its own.
+  An exception from a vector loses the results of the other environments of that step.
+- A sandbox has the mark before the client knows its identifier. Thus `close()` finds a sandbox whose create answer never arrived, for example after Ctrl-C.
+- `VecEnv.close()` kills before it waits, so a call that waits in its sandbox ends at once. Ctrl-C during a step of 8 environments with `sleep 120` ended the program in 0.3 s.
+
+**Other choices.**
+
+- A layer on the provider of OpenEnv, as the comment of 8 December 2026 on #15 said. Not selected: a user without OpenEnv has no server in the image, and the provider needs `openenv` and Python 3.10.
+- The reset of the daemon as the default. Not selected: it needs a snapshot, it keeps the timeout of the sandbox, and Kubernetes refuses it. It is the same speed. It stays the choice for a sandbox with a GPU, with `reuse=True`.
+- A vector that raises an exception that holds all results. Not selected: each trainer then needs a branch to get its results back.
+- An automatic reset in the vector, as the vector environments of Gymnasium do. Not selected now: its rules for the last observation differ between versions, and a trainer can reset the ended environments with one call.
+- A handler for SIGTERM in the SDK. Not selected: a library does not change the signal handlers of a program. The reference gives the one line for it.
+
+**Cost.**
+
+- The module has the sync and the async loop beside each other, about 200 lines each. A change of a rule must go in both, and the tests of both forms find a drift.
+- The sync vector uses one thread for each call that runs. 32 threads used about 8 s of CPU in a run of 10 s, where the async form used 0.15 s. The steps a second were the same.
+- The slowest environment sets the time of each step of a vector.
+- `close()` waits for each call of `start` and `act` in progress. A call that does not use its sandbox, for example a call to a model, delays `close()`.
+- A create whose answer never arrived can make its sandbox after `close()` read the list. That sandbox stays until its timeout.
+- Each `close()` lists all sandboxes of the daemon one time.
