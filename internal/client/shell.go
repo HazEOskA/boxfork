@@ -101,7 +101,7 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+		return nil, c.unreachable(err)
 	}
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		defer res.Body.Close()

@@ -290,6 +290,51 @@ func TestWhereTheClientLooks(t *testing.T) {
 	}
 }
 
+// A person whose daemon is on another machine and who never set BOXFORK_URL
+// meets the default address. The error then names the variable to set; with
+// an address that the person gave, it does not.
+func TestAnErrorAtTheDefaultAddressNamesBOXFORK_URL(t *testing.T) {
+	t.Setenv("BOXFORK_DATA_DIR", t.TempDir())
+	t.Setenv("BOXFORK_URL", "")
+	t.Setenv("BOXFORK_API_KEY", "")
+
+	_, err := client.New("", "")
+	if err == nil || !strings.Contains(err.Error(), "BOXFORK_API_KEY") || !strings.Contains(err.Error(), "BOXFORK_URL") || !strings.Contains(err.Error(), client.DefaultURL) {
+		t.Fatalf("no key and no address gave %v", err)
+	}
+	_, err = client.New("https://sandboxes.example.com", "")
+	if err == nil || !strings.Contains(err.Error(), "BOXFORK_API_KEY") || strings.Contains(err.Error(), "BOXFORK_URL") {
+		t.Fatalf("no key for a given address gave %v", err)
+	}
+
+	// No daemon answers. The transport fails every request, so that no
+	// daemon of this machine at the default port can answer in its place.
+	noDaemon := &http.Client{Transport: refuse{}}
+	guessed, err := client.New("", "abx_some_key_0000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guessed.HTTP = noDaemon
+	if _, err = guessed.List(ctx); err == nil || !strings.Contains(err.Error(), "could not be reached") || !strings.Contains(err.Error(), "BOXFORK_URL") {
+		t.Fatalf("no daemon at the default address gave %v", err)
+	}
+	given, err := client.New(client.DefaultURL, "abx_some_key_0000000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	given.HTTP = noDaemon
+	if _, err = given.List(ctx); err == nil || !strings.Contains(err.Error(), "could not be reached") || strings.Contains(err.Error(), "BOXFORK_URL") {
+		t.Fatalf("no daemon at an address that was given gave %v", err)
+	}
+}
+
+// refuse is a transport that reaches no daemon.
+type refuse struct{}
+
+func (refuse) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connect: connection refused")
+}
+
 // The daemon never redirects. Whatever answers with one is not the daemon,
 // and the key must not follow it to wherever it points, not even to another
 // port of the same machine.
