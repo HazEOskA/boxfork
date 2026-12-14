@@ -394,6 +394,9 @@ func (m *Manager) dropSnapshot(ctx context.Context, snap *snapRecord, limit time
 		snap.dying = false
 		m.mu.Unlock()
 		if errors.Is(err, engine.ErrInUse) {
+			if who := m.heldBy(func(s stranger) bool { return s.image == snapshotRef(snap.ID) }); who != "" {
+				return &InUseError{fmt.Sprintf("snapshot %s is in use: %s", snap.ID, who)}
+			}
 			return &InUseError{fmt.Sprintf("snapshot %s is still in use by a container", snap.ID)}
 		}
 		return fmt.Errorf("deleting the snapshot's files: %w", err)
@@ -553,7 +556,7 @@ func (m *Manager) checkSnapshots(ctx context.Context) string {
 			Image:      image,
 			Entrypoint: []string{guest.Path, "init"},
 			Env:        map[string]string{gpuEnv: "void"},
-			Labels:     map[string]string{LabelManaged: "true", LabelID: "check", LabelGPUs: ""},
+			Labels:     map[string]string{LabelManaged: "true", LabelID: "check", LabelGPUs: "", LabelDaemon: m.daemon},
 			CPUs:       1,
 			MemoryMB:   256,
 			PidsLimit:  64,

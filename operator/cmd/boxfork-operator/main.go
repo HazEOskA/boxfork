@@ -358,7 +358,16 @@ func runAPI(args []string) error {
 	// container: the engine copies nothing, so it is given nothing to copy.
 	helper := func(string) ([]byte, error) { return []byte{}, nil }
 
-	det, err := sandbox.Detect(ctx, kubeengine.Trial{Engine: eng}, *isolation, *image, helper)
+	// The trial Sandbox has the mark of this API service, as each of its
+	// Sandboxes, so that a start removes it if it is left over.
+	mark, copiedFrom, err := sandbox.Mark(filepath.Join(*stateDir, "state.json"))
+	if err != nil {
+		return err
+	}
+	if copiedFrom != "" {
+		log.Warn(sandbox.CopiedWarning, "mark", mark, "mark_of_the_original", copiedFrom)
+	}
+	det, err := sandbox.Detect(ctx, kubeengine.Trial{Engine: eng}, *isolation, *image, mark, helper)
 	if err != nil {
 		return err
 	}
@@ -418,7 +427,7 @@ func runAPI(args []string) error {
 		MetadataBlocked: func() bool { return isolated },
 		Info: api.Info{
 			Version: version, Isolation: det.Isolation, NetworkIsolated: isolated, Snapshots: noSnapshots == "",
-			Engine: "kubernetes", EngineVersion: kubeVersion,
+			Engine: "kubernetes", EngineVersion: kubeVersion, Mark: mgr.Mark(),
 		},
 	}
 	ln, err := net.Listen("tcp", *listen)

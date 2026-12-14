@@ -62,6 +62,11 @@ type Info struct {
 	// with --allow-trusted. A daemon of a build before this field leaves it
 	// out, and has no such level.
 	AllowTrusted bool `json:"allow_trusted"`
+	// Mark is the mark of the daemon: the label boxfork.daemon of each
+	// container it makes. At its start the daemon removes a leftover
+	// container only when it has this mark. It is not a secret. A daemon of
+	// a build before this field leaves it out.
+	Mark string `json:"mark,omitempty"`
 	// CertificateNotAfter is when the certificate that the API is served
 	// with ends, in RFC 3339, where the daemon serves HTTPS: a renewal that
 	// did not happen shows here before clients refuse the certificate. A

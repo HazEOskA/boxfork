@@ -305,7 +305,11 @@ func (m *Manager) DeleteVolume(ctx context.Context, name string) error {
 	case errors.Is(err, engine.ErrNotFound):
 		return fmt.Errorf("%w: %s", ErrVolumeNotFound, name)
 	case errors.Is(err, engine.ErrInUse):
-		// No sandbox has it, so this is a container on its way out.
+		// No sandbox has it. A container that the start left alone holds
+		// it for good; otherwise this is a container on its way out.
+		if who := m.heldBy(func(s stranger) bool { return slices.Contains(s.volumes, volumePrefix+name) }); who != "" {
+			return &InUseError{fmt.Sprintf("volume %s is in use: %s", name, who)}
+		}
 		return &InUseError{fmt.Sprintf("volume %s is still held by a container that is being removed; try again in a moment", name)}
 	case err != nil:
 		return fmt.Errorf("deleting volume %s: %w", name, err)

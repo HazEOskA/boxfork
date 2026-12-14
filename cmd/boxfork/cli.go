@@ -757,6 +757,9 @@ func init() {
 				fmt.Fprintf(w, "engine\t%s %s\n", info.Engine, info.EngineVersion)
 				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
 				fmt.Fprintf(w, "trusted sandboxes, without gVisor\t%s\n", map[bool]string{true: "permitted (--allow-trusted)", false: "not permitted"}[info.AllowTrusted])
+				if info.Mark != "" {
+					fmt.Fprintf(w, "mark on its containers (label boxfork.daemon)\t%s\n", info.Mark)
+				}
 				if k := info.Kernel; k != nil {
 					fmt.Fprintf(w, "kernel\t%s (Landlock ABI %d)\n", k.Release, k.LandlockABI)
 					fmt.Fprintf(w, "sandboxes held to their own ports\t%s\n", yes[k.Ports])

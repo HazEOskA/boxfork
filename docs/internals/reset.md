@@ -57,7 +57,7 @@ The snapshot can be a snapshot of a different sandbox. The reset uses the files 
 5. Under `m.mu`, it refuses a paused sandbox with `ErrPaused`, and it adds a reference to the snapshot (`refSnapshot`).
    It sets `resetDone`. A new command or file operation now waits in `use` until the reset ends.
 6. It tries to take a container from a pool. See "A reset from a pool" below.
-7. If no pool has a container, `boot` makes a new container from the snapshot. The name is `boxfork-<id>-<6 random characters>`, because the old container still has the name `boxfork-<id>`.
+7. If no pool has a container, `boot` makes a new container from the snapshot, with a new random name.
    A sandbox that runs gives its GPUs to `boot` (`bootSpec.held`). `boot` does not allocate them again, and runs the GPU check in the new container.
    A suspended sandbox has no GPU. `boot` allocates GPUs for its request (`Want`), as `wake` does.
 8. `moveInto` does the move under `m.mu`:
@@ -126,8 +126,8 @@ A pool of the snapshot can have a container ready. `resetFromPool` takes it when
 The reset takes only the container. The sandbox keeps its own settings, and the waiting sandbox goes away. The pool then starts a new one.
 `resetFromPool` asks the engine if the container runs, as `fromPool` does. A container that stopped is drained, and the next waiting sandbox is tried.
 
-The container keeps the name `boxfork-<id of the waiting sandbox>`. The state file has its ID in the record of the sandbox, so the start of the daemon finds it.
-Thus do not use the name of a container to find the container of a sandbox after a reset. Use the state file.
+The container keeps its name and the label `boxfork.id=<id of the waiting sandbox>`. The state file has its ID in the record of the sandbox, so the start of the daemon finds it.
+Thus do not use the label of a container to find the container of a sandbox after a reset. Use the state file.
 
 ## Restart of the daemon in the middle of a reset
 

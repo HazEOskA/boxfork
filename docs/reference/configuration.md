@@ -139,7 +139,8 @@ The daemon makes these objects in the engine:
 
 The daemon puts the label `boxfork.managed=true` on each container and each volume that it makes.
 
-**Caution:** Use one daemon for one engine. At start, a daemon removes each sandbox container that is not in its state file. A second daemon on the same engine removes the sandboxes of the first one.
+**Caution:** Use one daemon for one engine. Two daemons on one engine share the volumes and the network `boxfork`.
+At start, a daemon removes each sandbox container with its own mark that is not in its state file. A daemon of 0.4.1 or earlier removes such containers without a mark, also those of a different daemon.
 
 ## Isolation
 

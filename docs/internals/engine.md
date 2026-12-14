@@ -274,7 +274,7 @@ The driver only sends them and reads them.
 | Label with the sandbox ID | `boxfork.id` | `LabelID` |
 | Label with the GPU identifiers, or empty | `boxfork.gpus` | `LabelGPUs` |
 | Label on each volume | `boxfork.volume` | `LabelVolume` |
-| Container name | `boxfork-<sandbox ID>` | in `Manager.boot` |
+| Container name | `boxfork-<16 random characters>`, which holds no ID of a sandbox | `containerName`, in `Manager.boot` |
 | Volume name | `boxfork-vol-<name>` | `volumePrefix` |
 | Network name | `boxfork` | `NetworkName` |
 

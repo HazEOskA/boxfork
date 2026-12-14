@@ -205,6 +205,16 @@ func serve(args []string) error {
 	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
 		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
 	}
+	// The mark of this daemon is on each container it makes, the trial ones
+	// of the checks below too, so that a start removes them if a daemon
+	// stopped before it did.
+	mark, copiedFrom, err := sandbox.Mark(filepath.Join(*dataDir, "state.json"))
+	if err != nil {
+		return err
+	}
+	if copiedFrom != "" {
+		log.Warn(sandbox.CopiedWarning, "mark", mark, "mark_of_the_original", copiedFrom)
+	}
 	if iso == sandbox.IsolationProcess {
 		// No container engine at all: the mode is for a machine where
 		// boxfork cannot make one.
@@ -260,7 +270,7 @@ func serve(args []string) error {
 		if einfo, err = dockerEng.Info(ctx); err != nil {
 			return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
 		}
-		det, err := sandbox.Detect(ctx, dockerEng, *isolation, *image, guestbin.For)
+		det, err := sandbox.Detect(ctx, dockerEng, *isolation, *image, mark, guestbin.For)
 		if err != nil {
 			return err
 		}
@@ -272,7 +282,7 @@ func serve(args []string) error {
 			log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
 		}
 		if *allowTrusted {
-			if trusted, err = sandbox.DetectTrusted(ctx, dockerEng, *image, guestbin.For); err != nil {
+			if trusted, err = sandbox.DetectTrusted(ctx, dockerEng, *image, mark, guestbin.For); err != nil {
 				return err
 			}
 			log.Warn("trusted sandboxes are permitted (--allow-trusted): a request, and a model that a client gives the tools, can ask for a sandbox without gVisor, and the kernel of this machine is open to the code in it. See docs/security.md.",
@@ -406,7 +416,7 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
-		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from, AllowTrusted: *allowTrusted},
+		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from, AllowTrusted: *allowTrusted, Mark: mgr.Mark()},
 	}
 	if tlsConf != nil {
 		srv.CertificateEnds = func() time.Time {
@@ -420,7 +430,7 @@ func serve(args []string) error {
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
-	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "allow_trusted", *allowTrusted, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
+	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "allow_trusted", *allowTrusted, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir, "mark", mgr.Mark())
 	if tlsConf == nil && !isLoopback(ln.Addr().String()) {
 		log.Warn("the API is reachable from other machines over plain HTTP: the key and everything sent travel unencrypted. Put it behind TLS or listen on 127.0.0.1.")
 	}

@@ -708,13 +708,16 @@ func TestRestartRecovery(t *testing.T) {
 	}
 
 	containerOf := map[string]string{}
+	var mark string
 	for _, c := range e.eng.Containers() {
 		containerOf[c.Spec.Labels[LabelID]] = c.ID
+		mark = c.Spec.Labels[LabelDaemon]
 	}
 	// While the daemon is down: one container dies, and a container appears
-	// that carries the label but that no record knows.
+	// that carries the label and the mark of this daemon but that no record
+	// knows.
 	e.eng.Stop(containerOf[died.ID])
-	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray"}})
+	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "boxfork-stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray", LabelDaemon: mark}})
 	e.eng.Start(ctx, stray)
 	// And one that is not boxfork's at all.
 	other, _ := e.eng.Create(ctx, engine.CreateSpec{Labels: map[string]string{"app": "db"}})
@@ -898,7 +901,7 @@ func TestTrialContainerHidesGPUs(t *testing.T) {
 			}
 		}
 	}
-	d, err := Detect(ctx, eng, "auto", image, helper)
+	d, err := Detect(ctx, eng, "auto", image, "", helper)
 	if err != nil || d.Runtime != "runsc" {
 		t.Fatalf("detect: %+v, %v", d, err)
 	}
@@ -925,10 +928,10 @@ func TestDetect(t *testing.T) {
 
 	t.Run("no gVisor", func(t *testing.T) {
 		eng := engineWith("runc")
-		if d, err := Detect(ctx, eng, "auto", image, helper); err != nil || d.Runtime != "" || d.Isolation != IsolationContainer || d.Note != "" {
+		if d, err := Detect(ctx, eng, "auto", image, "", helper); err != nil || d.Runtime != "" || d.Isolation != IsolationContainer || d.Note != "" {
 			t.Errorf("auto: %+v, %v", d, err)
 		}
-		if _, err := Detect(ctx, eng, "gvisor", image, helper); err == nil {
+		if _, err := Detect(ctx, eng, "gvisor", image, "", helper); err == nil {
 			t.Error("gvisor was required, is missing, and that was accepted")
 		}
 		if len(eng.Pulled) != 0 {
@@ -939,7 +942,7 @@ func TestDetect(t *testing.T) {
 	t.Run("gVisor works", func(t *testing.T) {
 		for _, want := range []string{"auto", "", "gvisor"} {
 			eng := engineWith("runc", "runsc")
-			d, err := Detect(ctx, eng, want, image, helper)
+			d, err := Detect(ctx, eng, want, image, "", helper)
 			if err != nil || d.Runtime != "runsc" || d.Isolation != IsolationGVisor || d.Note != "" {
 				t.Errorf("%q: %+v, %v", want, d, err)
 			}
@@ -951,12 +954,12 @@ func TestDetect(t *testing.T) {
 	t.Run("gVisor listed but not working", func(t *testing.T) {
 		eng := engineWith("runc", "runsc")
 		eng.BrokenRuntimes = map[string]bool{"runsc": true}
-		d, err := Detect(ctx, eng, "auto", image, helper)
+		d, err := Detect(ctx, eng, "auto", image, "", helper)
 		if err != nil || d.Runtime != "" || d.Isolation != IsolationContainer || !strings.Contains(d.Note, "not found") {
 			t.Errorf("auto: %+v, %v", d, err)
 		}
 		noTrace(t, eng)
-		if _, err := Detect(ctx, eng, "gvisor", image, helper); err == nil || !strings.Contains(err.Error(), "not found") {
+		if _, err := Detect(ctx, eng, "gvisor", image, "", helper); err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Errorf("gvisor required but broken: %v", err)
 		}
 		noTrace(t, eng)
@@ -967,12 +970,12 @@ func TestDetect(t *testing.T) {
 	t.Run("gVisor accepted but not used", func(t *testing.T) {
 		eng := engineWith("crun", "runsc")
 		eng.IgnoreRuntime = true
-		d, err := Detect(ctx, eng, "auto", image, helper)
+		d, err := Detect(ctx, eng, "auto", image, "", helper)
 		if err != nil || d.Runtime != "" || d.Isolation != IsolationContainer || !strings.Contains(d.Note, `"oci"`) {
 			t.Errorf("auto: %+v, %v", d, err)
 		}
 		noTrace(t, eng)
-		if _, err := Detect(ctx, eng, "gvisor", image, helper); err == nil || !strings.Contains(err.Error(), `"oci"`) {
+		if _, err := Detect(ctx, eng, "gvisor", image, "", helper); err == nil || !strings.Contains(err.Error(), `"oci"`) {
 			t.Errorf("gvisor required but not used: %v", err)
 		}
 		noTrace(t, eng)
@@ -984,14 +987,14 @@ func TestDetect(t *testing.T) {
 			eng := engineWith("runc", "runsc")
 			eng.SetFail(op, errors.New("boom"))
 			for _, want := range []string{"auto", "gvisor"} {
-				if d, err := Detect(ctx, eng, want, image, helper); err == nil {
+				if d, err := Detect(ctx, eng, want, image, "", helper); err == nil {
 					t.Errorf("%s failing, %q: no error, got %+v", op, want, d)
 				}
 			}
 		}
 		eng := engineWith("runc", "runsc")
 		noHelper := func(string) ([]byte, error) { return nil, errors.New("no helper for this machine") }
-		if d, err := Detect(ctx, eng, "auto", image, noHelper); err == nil {
+		if d, err := Detect(ctx, eng, "auto", image, "", noHelper); err == nil {
 			t.Errorf("no helper: no error, got %+v", d)
 		}
 	})
@@ -1005,7 +1008,7 @@ func TestDetect(t *testing.T) {
 		for _, runtimes := range [][]string{{"runc"}, {"runc", "runsc"}, {"crun"}, nil} {
 			for _, want := range []string{"", "auto"} {
 				eng := engineWith(runtimes...)
-				d, err := Detect(ctx, eng, want, image, helper)
+				d, err := Detect(ctx, eng, want, image, "", helper)
 				if err != nil {
 					t.Fatalf("%q with runtimes %v: %v", want, runtimes, err)
 				}
@@ -1014,14 +1017,14 @@ func TestDetect(t *testing.T) {
 				}
 			}
 		}
-		if _, err := Detect(ctx, engineWith("runc"), IsolationProcess, image, helper); err == nil || !strings.Contains(err.Error(), "sets up itself") {
+		if _, err := Detect(ctx, engineWith("runc"), IsolationProcess, image, "", helper); err == nil || !strings.Contains(err.Error(), "sets up itself") {
 			t.Errorf("asking Detect for the process isolation mode answered %v", err)
 		}
 	})
 
 	t.Run("container on request", func(t *testing.T) {
 		eng := engineWith("runc", "runsc")
-		d, err := Detect(ctx, eng, "container", image, helper)
+		d, err := Detect(ctx, eng, "container", image, "", helper)
 		if err != nil || d.Runtime != "" || d.Isolation != IsolationContainer {
 			t.Errorf("%+v, %v", d, err)
 		}
@@ -1031,7 +1034,7 @@ func TestDetect(t *testing.T) {
 	})
 
 	t.Run("unknown isolation", func(t *testing.T) {
-		if _, err := Detect(ctx, engineWith("runc", "runsc"), "vm", image, helper); err == nil {
+		if _, err := Detect(ctx, engineWith("runc", "runsc"), "vm", image, "", helper); err == nil {
 			t.Error("an unknown isolation was accepted")
 		}
 	})
@@ -1168,8 +1171,10 @@ func TestAGPUStaysHeldWhileItsContainerCannotBeRemoved(t *testing.T) {
 		if got := e.eng.Containers()[0].Spec.Labels[LabelGPUs]; got != "GPU-a" {
 			t.Fatalf("GPU label = %q", got)
 		}
-		// The record is lost; the container, with its GPU, is not.
-		if err := os.Remove(e.cfg.StatePath); err != nil {
+		// The record is lost, as when the daemon stops after it made the
+		// container and before it wrote the record. The container, with its
+		// GPU and the mark of this daemon, is not.
+		if err := forgetSandboxes(e.cfg.StatePath); err != nil {
 			t.Fatal(err)
 		}
 		alloc, err := gpu.NewAllocator(ctx, prober{{Index: 0, UUID: "GPU-a", Name: "NVIDIA A100", MemoryMB: 40960}}, 0)

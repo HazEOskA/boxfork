@@ -168,7 +168,7 @@ The daemon reaches the helper in a sandbox only through the exec of Docker, and 
 | The data directory, with the API key | The daemon, at its first start | `sudo cat /var/lib/boxfork/api-key` |
 | The Docker network `boxfork`. A sandbox on it cannot reach a different sandbox. | The daemon | `docker network inspect boxfork` |
 | The firewall chain `BOXFORK-METADATA`, which the chain `DOCKER-USER` of Docker goes to. It keeps sandboxes from the metadata service of the cloud. The daemon sets it again each 30 seconds. | The daemon | `sudo iptables -S BOXFORK-METADATA` |
-| The containers `boxfork-<sandbox ID>`, the images `boxfork-snapshot:<ID>` and the volumes `boxfork-vol-<name>` | The daemon | `docker images boxfork-snapshot`, `docker volume ls --filter label=boxfork.managed=true` |
+| The containers `boxfork-<random characters>`, with the label `boxfork.id=<sandbox ID>`, the images `boxfork-snapshot:<ID>` and the volumes `boxfork-vol-<name>` | The daemon | `docker ps --filter label=boxfork.managed=true`, `docker images boxfork-snapshot`, `docker volume ls --filter label=boxfork.managed=true` |
 
 The functions `install_docker`, `install_gvisor`, `reload_docker`, `install_nvidia_toolkit` and `install_service` in [scripts/install.sh](../scripts/install.sh) make the changes of the installer.
 [What the engine holds](architecture.md#what-the-engine-holds) and [The cloud's metadata service](install.md#the-clouds-metadata-service) give the objects of the daemon.
@@ -400,14 +400,15 @@ It also has the flags that a host changes seldom: `--data-dir`, `--docker-host`,
 | The API key | `/var/lib/boxfork/api-key`, mode `0600` | Kept | Kept | `sudo cat /var/lib/boxfork/api-key` |
 | The state file: the records of the sandboxes, the snapshots and the pools | `/var/lib/boxfork/state.json` | Kept | Kept | Do not edit it. The commands below show its records. |
 | The settings | `/etc/boxfork/boxfork.env` | Kept | Kept | |
-| Sandboxes, with their files and processes | Containers in Docker, with the name `boxfork-<sandbox ID>` | Kept. They continue to run. | Lost. Each sandbox ends. | `boxfork ls` |
+| Sandboxes, with their files and processes | Containers in Docker, with the label `boxfork.id=<sandbox ID>` | Kept. They continue to run. | Lost. Each sandbox ends. | `boxfork ls`, `docker ps --filter label=boxfork.id=<sandbox ID>` |
 | Snapshots | Images in Docker, with the name `boxfork-snapshot:<ID without snap_>` | Kept | Kept | `boxfork snapshots`, `docker images boxfork-snapshot` |
 | Volumes | Volumes in Docker, with the name `boxfork-vol-<name>` | Kept | Kept | `boxfork volumes`, `docker volume inspect boxfork-vol-<name>` |
 | Pools | Records in the state file | Kept | The record stays, and the daemon fills the pool again. | `boxfork pools` |
 
 [What a restart keeps](reference/configuration.md#what-a-restart-keeps) and [What the daemon does at its start](architecture.md#what-the-daemon-does-at-its-start) give the rules.
 
-**Caution:** Do not delete or edit the state file. Without its records, the daemon removes all sandbox containers at its next start.
+**Caution:** Do not delete or edit the state file. Without its records, the daemon does not know the sandboxes at its next start.
+Their containers continue to run, and you must remove them by hand. See [The containers of the sandboxes](troubleshooting.md#the-containers-of-the-sandboxes).
 
 > **Caution:** Before you move, rebuild or replace a machine, keep the items in the table below. Without them, the new machine loses what the table says.
 > No command of boxfork backs up a machine or moves it, and nobody tested a move.
@@ -447,11 +448,26 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 
 - The installer upgrades boxfork in place. The sandboxes continue to run, and the service keeps its settings.
 - For a specific release, use `download/<tag>` in place of `latest/download`.
+  To go back to 0.4.1 or earlier, read [Go back to 0.4.1 or earlier](#go-back-to-041-or-earlier) first.
 - After the upgrade, the line `daemon` of `boxfork info` shows the new version.
 - The daemon replaces the waiting sandboxes of the pools, because the build changed.
 - The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
 
 [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
+
+#### Go back to 0.4.1 or earlier
+
+A daemon of 0.4.1 or earlier keeps each sandbox of its state file, also a sandbox in a container with a random name. It finds the container by its ID.
+At its start, it also does these things:
+
+- It removes each container with the label `boxfork.managed=true` and a name that starts with `boxfork-` that its state file does not have.
+  These are the sandboxes of a different daemon on the same engine, the containers that this build left alone, and the leftover trial containers.
+- It writes the state file without the mark. The next start of a later build makes a new mark.
+  That start leaves the containers with the old mark that no record has, and you must remove them.
+- It names each new container `boxfork-<sandbox ID>` again, so the name server of Docker gives these IDs to a trusted sandbox.
+  The next start of a later build gives these containers new names.
+
+Thus a downgrade loses the sandboxes of each other daemon on the engine. Before the downgrade, list the containers as [The containers of the sandboxes](troubleshooting.md#the-containers-of-the-sandboxes) shows.
 
 ### See that it is healthy
 
@@ -558,7 +574,9 @@ These items come from that page and from [install.md](install.md). Each item giv
 - **Make a machine image only after you delete the key.** An image of the machine contains the API key.
   Before you make the image, run `sudo systemctl stop boxfork` and `sudo rm /var/lib/boxfork/api-key`.
   Each new machine then writes its own key. See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
-- **Run one daemon for each Docker.** A second daemon removes the sandboxes of the first one at its start.
+- **Run one daemon for each Docker.** A second daemon does not remove the containers of the first one, but the two daemons share the volumes and the network `boxfork`.
+  Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own, but the two daemons then hold the same sandboxes of before the copy.
+  A daemon of 0.4.1 or earlier removes the sandboxes of the other daemon at its start.
   `docker ps -a --filter label=boxfork.managed=true` shows each container that a daemon made.
 - **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.
   See [What a sandbox can reach](guide.md#what-a-sandbox-can-reach).

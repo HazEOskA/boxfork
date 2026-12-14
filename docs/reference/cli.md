@@ -1334,6 +1334,7 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | `engine` | The type and the version of the engine. With the isolation `process` it is `process` and the release of the kernel. |
 | `isolation` | `gvisor`, `container` or `process`. |
 | `trusted sandboxes, without gVisor` | `permitted (--allow-trusted)` if a request can ask for a trusted sandbox. `not permitted` if not, also from a daemon of an earlier build. |
+| `mark on its containers (label boxfork.daemon)` | The mark of the daemon. At its start, the daemon removes a leftover container only when the container has this mark. A daemon of 0.4.1 or earlier gives no mark, and the line is not there. |
 | `kernel` | The release of the kernel and its Landlock ABI. The line is there only with the isolation `process`. |
 | `sandboxes held to their own ports` | `yes` if the kernel holds each sandbox to its own range of TCP ports. The line is there only with the isolation `process`. |
 | `ports of sandboxes` | The window that the range of each sandbox comes from, below the ports that the kernel picks for itself. The line is there only with the isolation `process`. |
@@ -1351,6 +1352,7 @@ daemon                                          http://127.0.0.1:7070 (version 0
 engine                                          docker 29.1.0
 isolation                                       gvisor
 trusted sandboxes, without gVisor               not permitted
+mark on its containers (label boxfork.daemon)   k3z5x2m7q4wb9t1a
 sandboxes kept apart on the network             yes
 sandboxes kept from the cloud metadata service  yes
 name servers for sandboxes                      168.63.129.16 (from /run/systemd/resolve/resolv.conf)

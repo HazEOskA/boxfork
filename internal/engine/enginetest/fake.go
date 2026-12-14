@@ -215,6 +215,37 @@ func (f *Fake) Containers() []Container {
 	return out
 }
 
+// Restyle gives a container another name and other labels, as an earlier
+// build or a person can have made it.
+func (f *Fake) Restyle(id, name string, labels map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.containers[id]; ok {
+		c.Spec.Name, c.Spec.Labels = name, maps.Clone(labels)
+	}
+}
+
+var _ engine.Renamer = (*Fake)(nil)
+
+func (f *Fake) Rename(_ context.Context, id, name string) error {
+	if err := f.fail("Rename"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	for _, other := range f.containers {
+		if other != c && other.Spec.Name == name {
+			return fmt.Errorf("rename: the name %q is taken by container %s: %w", name, other.ID, engine.ErrExists)
+		}
+	}
+	c.Spec.Name = name
+	return nil
+}
+
 // Stop makes a container look like it died on its own.
 func (f *Fake) Stop(id string) {
 	f.mu.Lock()
@@ -363,6 +394,13 @@ func (f *Fake) Create(_ context.Context, spec engine.CreateSpec) (string, error)
 			// The real engine would quietly make an empty volume of that
 			// name. Callers are expected never to let it come to that.
 			return "", fmt.Errorf("create: volume %q does not exist", m.Volume)
+		}
+	}
+	// As the real engine: one name, one container. A create without a name
+	// gets one of the engine's own.
+	for _, c := range f.containers {
+		if spec.Name != "" && c.Spec.Name == spec.Name {
+			return "", fmt.Errorf("create: the name %q is taken by container %s: %w", spec.Name, c.ID, engine.ErrExists)
 		}
 	}
 	f.next++
@@ -526,7 +564,11 @@ func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error)
 	var out []engine.Container
 	for _, c := range f.containers {
 		if f.IgnoreFilter || c.Spec.Labels[key] == val {
-			out = append(out, engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused})
+			var volumes []string
+			for _, m := range c.Spec.Mounts {
+				volumes = append(volumes, m.Volume)
+			}
+			out = append(out, engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused, Image: c.Spec.Image, Volumes: volumes})
 		}
 	}
 	return out, nil

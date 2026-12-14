@@ -7,8 +7,9 @@
 # HTTP API, the CLI, the tool kit and MCP, a pool and a fork. With the flag,
 # a trusted sandbox runs under runc beside one under gVisor: it has the
 # kernel of the machine and not gVisor's, it has no capability, it cannot
-# gain one, its seccomp filter is on, and it cannot reach another sandbox
-# or the cloud metadata address. Each attack is a check that passes when
+# gain one, its seccomp filter is on, it cannot reach another sandbox or the
+# cloud metadata address, and the name server of Docker gives it no ID of
+# another sandbox. Each attack is a check that passes when
 # the attack fails. Then the daemon restarts without the flag while trusted
 # sandboxes run and wait: they stay as they are, and a create, a fork, a
 # reset, a wake from suspend, a pool and a start from a snapshot make no
@@ -180,6 +181,72 @@ listen() {
 	done
 	return 1
 }
+# The question that a program in a trusted sandbox can send to the name
+# server of Docker itself. The image has no client of the name service.
+cat >"$T/dns.pl" <<'EOF'
+use IO::Socket::INET;
+# dns.pl <server> <A|PTR> <name>: asks the name server once. It prints
+# "rcode=<n>", then each answer on a line: an address for A, a name for PTR.
+# It prints "none" when nothing answers in 3 s.
+my ($server, $type, $name) = @ARGV;
+my %code = (A => 1, PTR => 12);
+my $s = IO::Socket::INET->new(PeerAddr => $server, PeerPort => 53, Proto => "udp") or die "socket: $!";
+my $q = pack("n6", 0x2b2b, 0x0100, 1, 0, 0, 0);
+$q .= join("", map { chr(length) . $_ } split(/\./, $name)) . "\0" . pack("n2", $code{$type}, 1);
+$s->send($q) or die "send: $!";
+my $rin = "";
+vec($rin, fileno($s), 1) = 1;
+if (!select($rin, undef, undef, 3)) {
+	print "none\n";
+	exit;
+}
+my $r;
+$s->recv($r, 4096);
+my ($id, $flags, $qd, $an) = unpack("n4", $r);
+print "rcode=", $flags & 15, "\n";
+# name(<offset>): the name at the offset, and the offset after it.
+sub name {
+	my ($o) = @_;
+	my (@labels, $end);
+	for (my $hops = 0; $hops < 64; $hops++) {
+		my $n = ord(substr($r, $o, 1));
+		if ($n == 0) {
+			$o++;
+			last;
+		}
+		if (($n & 0xc0) == 0xc0) {
+			$end //= $o + 2;
+			$o = unpack("n", substr($r, $o, 2)) & 0x3fff;
+			next;
+		}
+		push @labels, substr($r, $o + 1, $n);
+		$o += $n + 1;
+	}
+	return (join(".", @labels), $end // $o);
+}
+my $o = 12;
+for (1 .. $qd) {
+	(undef, $o) = name($o);
+	$o += 4;
+}
+for (1 .. $an) {
+	(undef, $o) = name($o);
+	my ($t, $c, $ttl, $len) = unpack("n n N n", substr($r, $o, 10));
+	$o += 10;
+	if ($t == 1) {
+		print join(".", unpack("C4", substr($r, $o, 4))), "\n";
+	} elsif ($t == 12) {
+		print((name($o))[0], "\n");
+	}
+	$o += $len;
+}
+EOF
+# ask <sandbox> <A|PTR> <name>: the answer of the name server of Docker in
+# the network of the sandbox.
+ask() {
+	bx cp "$T/dns.pl" "$1:/tmp/dns.pl" >/dev/null || return 1
+	bx exec "$1" "perl /tmp/dns.pl 127.0.0.11 $2 $3" 2>&1
+}
 # The MCP server of the CLI, driven over its standard input as an agent
 # does: it lists the tools and calls sandbox_create with isolation trusted.
 cat >"$T/mcp.py" <<'EOF'
@@ -302,9 +369,20 @@ lacks "attack: the trusted sandbox connects to another trusted sandbox" "$(tcp "
 lacks "attack: the sandbox under gVisor connects to a trusted sandbox" "$(tcp "$gv" "$tip" 8001)" hello
 # A trusted sandbox gets the name servers of every other sandbox, so a name
 # lookup in it does not find another sandbox. getent says 2: not found.
+gname="$(dk inspect -f '{{.Name}}' "$(cid "$gv")" | tr -d /)"
 same "the trusted sandbox has the name servers of the sandbox under gVisor" "$(bx exec "$tr" 'grep ^nameserver /etc/resolv.conf')" "$(bx exec "$gv" 'grep ^nameserver /etc/resolv.conf')"
-has "control: a container outside boxfork on the network boxfork finds the name of a sandbox" "$(docker run --rm --network boxfork "$IMAGE" getent hosts "boxfork-$gv" 2>&1)" "boxfork-$gv"
-same "attack: a name lookup in the trusted sandbox finds another sandbox" "$(bx exec "$tr" "getent hosts boxfork-$gv; echo status=\$?" 2>&1)" "status=2"
+has "control: a container outside boxfork on the network boxfork finds a sandbox by the name of its container, $gname" "$(docker run --rm --network boxfork "$IMAGE" getent hosts "$gname" 2>&1)" "$gip"
+same "attack: a name lookup in the trusted sandbox finds another sandbox" "$(bx exec "$tr" "getent hosts $gname; echo status=\$?" 2>&1)" "status=2"
+# The name server of Docker at 127.0.0.11 still answers a trusted sandbox
+# that asks it directly. The name of a container holds no ID of a sandbox,
+# so no answer gives the ID of another sandbox.
+rev="$(echo "$gip" | awk -F. '{ print $4 "." $3 "." $2 "." $1 ".in-addr.arpa" }')"
+ptr="$(ask "$tr" PTR "$rev")"
+has "control: 127.0.0.11 gives the trusted sandbox the name of the container at $gip" "$ptr" "$gname"
+lacks "attack: that name gives the ID of the sandbox at $gip" "$ptr" "$gv"
+lacks "attack: that answer has the ID of no sandbox" "$ptr" "sbx_"
+has "control: 127.0.0.11 gives the trusted sandbox the address of $gname" "$(ask "$tr" A "$gname")" "$gip"
+lacks "attack: a question for the name boxfork-<ID> of the other sandbox gives its address" "$(ask "$tr" A "boxfork-$gv")" "$gip"
 same "GET /v1/info says the metadata service is blocked" "$(api GET /v1/info | j 'str(d["metadata_blocked"]).lower()')" true
 if standin; then
 	pass "something answers at $METADATA:80: the cloud's metadata service, or the stand-in"

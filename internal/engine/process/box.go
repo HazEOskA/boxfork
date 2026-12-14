@@ -147,10 +147,15 @@ func (b *Box) now() boxNow {
 // container is the box as the rest of the daemon sees it.
 func (b *Box) container(running bool) engine.Container {
 	n := b.now()
+	var volumes []string
+	for _, m := range b.Mounts {
+		volumes = append(volumes, m.Volume)
+	}
 	return engine.Container{
 		ID: b.ID, Name: b.Name, Labels: b.Labels,
 		Running: running, Paused: running && n.paused,
 		ExitCode: n.exitCode, Runtime: Runtime, WorkDir: b.Dir,
+		Image: b.Image, Volumes: volumes,
 	}
 }
 

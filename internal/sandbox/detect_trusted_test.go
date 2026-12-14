@@ -44,7 +44,7 @@ func TestATrustedSandboxGetsAPlainRuntimeThatATrialProved(t *testing.T) {
 		fake.IgnoreRuntime = c.ignoreRT
 		var made []engine.CreateSpec
 		fake.OnCreate = func(spec engine.CreateSpec) { made = append(made, spec) }
-		got, err := DetectTrusted(context.Background(), infoEngine{fake, c.info}, "ubuntu:24.04", func(string) ([]byte, error) { return []byte("helper"), nil })
+		got, err := DetectTrusted(context.Background(), infoEngine{fake, c.info}, "ubuntu:24.04", "", func(string) ([]byte, error) { return []byte("helper"), nil })
 		switch {
 		case c.refusal != "":
 			if err == nil || !strings.Contains(err.Error(), c.refusal) || !strings.Contains(err.Error(), "--allow-trusted") {

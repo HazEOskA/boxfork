@@ -72,7 +72,48 @@ The CLI writes an error as `boxfork:` and the message, and ends with the exit st
 The Python SDK raises an error with the same message.
 To see what the daemon found at its start, run `boxfork info`. See [reference/cli.md](reference/cli.md#boxfork-info).
 
-**Caution:** Do not delete or edit `state.json`. Without its records, the daemon removes all sandbox containers at the next start.
+**Caution:** Do not delete or edit `state.json`. Without its records, the daemon does not know the sandboxes at the next start.
+Their containers continue to run, and the daemon writes a warning for each one. See [The containers of the sandboxes](#the-containers-of-the-sandboxes).
+
+### The containers of the sandboxes
+
+The name of the container of a sandbox is `boxfork-` and 16 random characters, for example `boxfork-k3z5x2m7q4wb9t1a`.
+The name holds no ID of a sandbox. The label `boxfork.id` of the container holds the ID.
+To find the container of a sandbox, use the label:
+
+```sh
+docker ps -a --filter label=boxfork.id=<sandbox ID>
+```
+
+A reset can take the container of a waiting sandbox of a pool. That container keeps the label of the waiting sandbox, so the command shows no container.
+The record of the sandbox in `state.json` then has the ID of its container in `container_id`.
+
+At its start, the daemon removes a container that it has no record of only when the container has its mark, in the label `boxfork.daemon`.
+`boxfork info` gives the mark of the daemon. The mark is not a secret.
+This command lists each container of boxfork, with its mark, its sandbox and its state:
+
+```sh
+docker ps -a --filter label=boxfork.managed=true --format '{{.ID}}  {{.Label "boxfork.daemon"}}  {{.Label "boxfork.id"}}  {{.State}}  {{.Names}}'
+```
+
+A container without a mark comes from 0.4.1 or earlier. A trial container has the ID `probe` or `check` in place of a sandbox.
+The daemon leaves each container of boxfork without a record and without its mark. It writes this warning to its log, with the ID, the name and the two marks:
+
+`leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it`
+
+Such a container comes from one of these:
+
+- a daemon of 0.4.1 or earlier
+- a different daemon on the same engine
+- a copy of the data directory, which has a mark of its own
+- a state file that is gone
+
+While it runs, the daemon gives its GPUs to no sandbox. A delete of a volume or a snapshot that it holds gets `in_use`, and the message names the container.
+Compare the mark of the container with the mark of each daemon on the engine. If no daemon has its mark, and no daemon has a record of it, remove it:
+
+```sh
+docker rm -f <container ID>
+```
 
 ## The daemon or the installer does not start correctly
 
@@ -86,7 +127,8 @@ If a check fails, it writes the reason and stops with the exit status 1.
 
 The service of the installer restarts the daemon 2 seconds after each failure (`Restart=on-failure`, `RestartSec=2`), so the journal can show the same error many times.
 
-**Caution:** Do not start a second daemon on the same engine. At its start, a daemon removes each sandbox container that is not in its state file.
+**Caution:** Do not start a second daemon on the same engine. The two daemons share the volumes and the network `boxfork`.
+A daemon of 0.4.1 or earlier also removes the sandbox containers of the other daemon at its start.
 
 1. Read the error. For the service, run `journalctl -u boxfork`. For a daemon in a terminal, read the terminal.
 2. Find the first words of the error in the table below.
@@ -534,7 +576,7 @@ The HTTP API gives the code `sandbox_not_found` (HTTP 404), and the Python SDK r
 | `dropping a sandbox whose container is gone` | At a start of the daemon, the container of the sandbox did not run. | Create a new sandbox. |
 | `dropping a GPU sandbox` | At a start of the daemon, a GPU of the sandbox had a different owner in the state. | See [A GPU is not seen](#a-gpu-is-not-seen). |
 | `dropping a suspended sandbox whose files are gone` | At a start of the daemon, the saved files of a suspended sandbox were not on the engine. | Create a new sandbox. |
-| No line | A second daemon on the same engine removed the container, or the log is from a different daemon. | Use one daemon for one engine. |
+| No line | A daemon of 0.4.1 or earlier on the same engine removed the container, or the log is from a different daemon. | Use one daemon for one engine. |
 
 To keep a sandbox for a longer time, use one of these methods:
 
