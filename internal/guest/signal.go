@@ -1,8 +1,10 @@
 package guest
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"syscall"
 )
 
@@ -28,6 +30,10 @@ func runSignal(args []string, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: guest signal STOP|CONT")
 		return 2
 	}
+	if err := mayStopAll(os.Geteuid()); err != nil {
+		fmt.Fprintf(errOut, "guest signal: %v\n", err)
+		return 1
+	}
 	// ESRCH: no process of the user is left to signal, which is the end
 	// that was asked for.
 	if err := syscall.Kill(-1, sig); err != nil && err != syscall.ESRCH {
@@ -35,4 +41,15 @@ func runSignal(args []string, errOut io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// mayStopAll refuses root. A kill to -1 from root reaches every process of
+// the container, the daemon too, and the launcher always drops to the user
+// of a sandbox before it starts this command. So root here means that
+// something started the command in another way, and it must do nothing.
+func mayStopAll(euid int) error {
+	if euid == 0 {
+		return errors.New("refused as root: a signal to each process is for the user of one sandbox only")
+	}
+	return nil
 }
