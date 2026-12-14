@@ -564,7 +564,11 @@ func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error)
 	var out []engine.Container
 	for _, c := range f.containers {
 		if f.IgnoreFilter || c.Spec.Labels[key] == val {
-			out = append(out, engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused})
+			var volumes []string
+			for _, m := range c.Spec.Mounts {
+				volumes = append(volumes, m.Volume)
+			}
+			out = append(out, engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused, Image: c.Spec.Image, Volumes: volumes})
 		}
 	}
 	return out, nil

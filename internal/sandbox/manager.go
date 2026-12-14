@@ -467,8 +467,10 @@ type Detection struct {
 //
 // An engine listing a "runsc" runtime does not mean gVisor is installed: some
 // engines list every runtime they know the name of. So gVisor is only reported
-// after a container has really been started with it, from image.
-func Detect(ctx context.Context, eng engine.Engine, want, image string, helper func(arch string) ([]byte, error)) (Detection, error) {
+// after a container has really been started with it, from image. That
+// trial container has the mark of the daemon (see Mark), so that a start
+// removes it if a daemon stopped before it did.
+func Detect(ctx context.Context, eng engine.Engine, want, image, mark string, helper func(arch string) ([]byte, error)) (Detection, error) {
 	plain := Detection{Isolation: IsolationContainer}
 	switch want {
 	case "", "auto", IsolationGVisor:
@@ -492,7 +494,7 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 		}
 		return plain, nil
 	}
-	reason, err := tryRuntime(ctx, eng, "runsc", false, image, helper)
+	reason, err := tryRuntime(ctx, eng, "runsc", false, image, mark, helper)
 	if err != nil {
 		return Detection{}, fmt.Errorf("could not check whether gVisor works: %w", err)
 	}
@@ -512,7 +514,7 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 // (Info.GVisor), whatever its name. A trial container without capabilities
 // then proves that the engine runs it under that runtime, as Detect proves
 // gVisor; boot checks each trusted sandbox again.
-func DetectTrusted(ctx context.Context, eng engine.Engine, image string, helper func(arch string) ([]byte, error)) (string, error) {
+func DetectTrusted(ctx context.Context, eng engine.Engine, image, mark string, helper func(arch string) ([]byte, error)) (string, error) {
 	info, err := eng.Info(ctx)
 	if err != nil {
 		return "", err
@@ -527,7 +529,7 @@ func DetectTrusted(ctx context.Context, eng engine.Engine, image string, helper 
 	if !info.HasRuntime(runtime) {
 		return "", fmt.Errorf("--allow-trusted: the container engine names %q as its default runtime but does not offer it (it offers: %s)", runtime, strings.Join(info.Runtimes, ", "))
 	}
-	reason, err := tryRuntime(ctx, eng, runtime, true, image, helper)
+	reason, err := tryRuntime(ctx, eng, runtime, true, image, mark, helper)
 	if err != nil {
 		return "", fmt.Errorf("--allow-trusted: could not check the runtime %q for trusted sandboxes: %w", runtime, err)
 	}
@@ -541,7 +543,7 @@ func DetectTrusted(ctx context.Context, eng engine.Engine, image string, helper 
 // capabilities where noCaps says so. A reason means the runtime does not
 // work; an error means the trial itself could not be run, so nothing is
 // known.
-func tryRuntime(ctx context.Context, eng engine.Engine, runtime string, noCaps bool, image string, helper func(arch string) ([]byte, error)) (reason string, err error) {
+func tryRuntime(ctx context.Context, eng engine.Engine, runtime string, noCaps bool, image, mark string, helper func(arch string) ([]byte, error)) (reason string, err error) {
 	img, err := eng.EnsureImage(ctx, image)
 	if err != nil {
 		return "", err
@@ -550,14 +552,13 @@ func tryRuntime(ctx context.Context, eng engine.Engine, runtime string, noCaps b
 	if err != nil {
 		return "", err
 	}
-	// It carries the sandbox label but no daemon's mark: it is made before
-	// the state file is read. A daemon that dies half-way through leaves it,
-	// and the next start names it in the log and leaves it alone.
+	// It carries the sandbox label and the daemon's mark, so a daemon that
+	// dies half-way through has it removed as a leftover on the next start.
 	id, err := eng.Create(ctx, engine.CreateSpec{
 		Name:       "boxfork-probe-" + newID(),
 		Image:      image,
 		Entrypoint: []string{guest.Path, "init"},
-		Labels:     map[string]string{LabelManaged: "true", LabelID: "probe"},
+		Labels:     map[string]string{LabelManaged: "true", LabelID: "probe", LabelDaemon: mark},
 		// No GPUs, whatever the image's own environment asks for.
 		Env:            map[string]string{gpuEnv: "void"},
 		CPUs:           1,
@@ -613,11 +614,12 @@ type Manager struct {
 	// held until the container is really gone.
 	orphans map[string]string
 	// strangers are the containers of boxfork without this daemon's mark
-	// that New found and left alone, by id, with the owner their GPUs are
-	// held under while they run. See New.
-	strangers map[string]string
-	// daemon is this daemon's mark, which the state file keeps.
-	daemon string
+	// that New found and left alone, by id. See New.
+	strangers map[string]stranger
+	// daemon is this daemon's mark, which the state file keeps with the
+	// folder it belongs to; copiedFrom is the mark that the state file had
+	// in the folder it is a copy of. See settleMark.
+	daemon, folder, copiedFrom string
 
 	snaps        map[string]*snapRecord
 	snapsPending int // snapshots being taken, counted against MaxSnapshots
@@ -686,7 +688,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, errors.New("sandbox: an engine and a helper source are required")
 	}
 	m := &Manager{
-		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, strangers: map[string]string{}, resetting: map[string]bool{}, snaps: map[string]*snapRecord{},
+		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, strangers: map[string]stranger{}, resetting: map[string]bool{}, snaps: map[string]*snapRecord{},
 		trash: map[string]time.Time{}, committing: map[string]bool{}, forks: map[string]bool{},
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
@@ -702,12 +704,17 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A state file of an earlier build has no mark: this daemon makes its
-	// own, and the save below keeps it.
-	m.daemon = state.Daemon
-	if m.daemon == "" {
-		m.daemon = randID("")
+	// The mark is settled before the first container, by Mark, where the
+	// daemon starts; here it is again for a caller that did not. The save
+	// below keeps it.
+	copied, _, err := settleMark(&state, cfg.StatePath)
+	if err != nil {
+		return nil, err
 	}
+	if copied != "" {
+		cfg.Log.Warn(CopiedWarning, "mark", state.Daemon, "mark_of_the_original", copied)
+	}
+	m.daemon, m.folder, m.copiedFrom = state.Daemon, state.Folder, state.CopiedFrom
 	saved := state.Sandboxes
 	for id, at := range state.Discarded {
 		if at.IsZero() {
@@ -763,6 +770,9 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		live[c.ID] = c
 	}
 	now := cfg.Now()
+	// owned are the containers that the records name: the daemon's own,
+	// whatever their mark, also when it drops their record below.
+	owned := map[string]bool{}
 	for _, rec := range saved {
 		if rec == nil || rec.ID == "" {
 			continue
@@ -796,6 +806,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			// its container: it never stopped running.
 			rec.State = StateRunning
 		}
+		owned[rec.ContainerID] = true
 		c, ok := live[rec.ContainerID]
 		if !ok || !c.Running {
 			cfg.Log.Warn("dropping a sandbox whose container is gone", "id", rec.ID)
@@ -843,22 +854,11 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		}
 	}
 	for id, c := range live {
-		if c.Labels[LabelDaemon] != m.daemon {
-			// Not this daemon's to remove: another daemon's on the same
-			// engine, or a container of an earlier build, which has no mark.
-			// It stays as it is, and so do its GPUs while it runs.
-			cfg.Log.Warn("leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it", "container", id, "name", c.Name)
-			if uuids := c.Labels[LabelGPUs]; uuids != "" && cfg.GPUs != nil {
-				owner := "leftover-" + id
-				if _, err := cfg.GPUs.Restore(owner, strings.Split(uuids, ",")); err != nil {
-					cfg.Log.Error("could not hold the GPUs of a container this daemon leaves alone", "container", id, "error", err)
-				} else {
-					m.strangers[id] = owner
-				}
-			}
+		if c.Labels[LabelDaemon] != m.daemon && !owned[id] {
+			m.leave(id, c)
 			continue
 		}
-		cfg.Log.Warn("removing a leftover sandbox container", "container", id)
+		cfg.Log.Warn("removing a leftover sandbox container", "container", id, "name", c.Name)
 		if err := cfg.Engine.Remove(ctx, id); err != nil {
 			cfg.Log.Error("could not remove a leftover container; will retry", "container", id, "error", err)
 			// It may still be running on its GPUs: keep them out of reach
@@ -1440,6 +1440,97 @@ func containerName() string { return containerPrefix + randID("") }
 // answer that the name is taken.
 const nameTries = 3
 
+// CopiedWarning is what a daemon logs when its state file was made in
+// another data folder.
+const CopiedWarning = "this state file was made in another data folder: it is a copy, so this daemon takes a new mark for the containers it makes. The containers with the mark of the original belong to the daemon of that folder, and this daemon does not remove them. Do not run a copy of a data folder beside its original on one engine: both daemons then hold the sandboxes of before the copy"
+
+// stranger is a container of boxfork that New left alone: no record names
+// it, and it has another mark than this daemon's, or none.
+type stranger struct {
+	name, mark, image string
+	volumes           []string
+	// gpus is the owner its GPUs are held under while it runs, or "".
+	gpus string
+}
+
+// Mark is the mark of this daemon: the label boxfork.daemon of each
+// container it makes. It is not a secret.
+func (m *Manager) Mark() string { return m.daemon }
+
+// leave keeps a container of boxfork that no record names and that has
+// another mark, or none: another daemon's on the same engine, or one of
+// 0.4.1 or earlier. Its GPUs stay out of reach while it runs. New calls it.
+func (m *Manager) leave(id string, c engine.Container) {
+	s := stranger{name: c.Name, mark: c.Labels[LabelDaemon], image: c.Image, volumes: c.Volumes}
+	what := "leaving a container of boxfork that this daemon has no record of and did not make; remove it by hand if no other daemon uses it"
+	if s.mark != "" && s.mark == m.copiedFrom {
+		what = "leaving a container with the mark of the data folder that this one is a copy of; the daemon of that folder owns it"
+	}
+	m.cfg.Log.Warn(what, "container", id, "name", c.Name, "its_mark", readMark(s.mark), "mark", m.daemon)
+	if uuids := c.Labels[LabelGPUs]; uuids != "" && m.cfg.GPUs != nil {
+		owner := "leftover-" + id
+		if _, err := m.cfg.GPUs.Restore(owner, strings.Split(uuids, ",")); err != nil {
+			m.cfg.Log.Error("could not hold the GPUs of a container this daemon leaves alone", "container", id, "error", err)
+		} else {
+			s.gpus = owner
+		}
+	}
+	m.strangers[id] = s
+}
+
+// readMark is a mark of a container as a person reads it.
+func readMark(mark string) string {
+	if mark == "" {
+		return "none, as 0.4.1 and earlier make"
+	}
+	return mark
+}
+
+// heldBy names the containers that this daemon left alone at its start and
+// that hold what a call waits for, and says how a person removes them. It
+// is "" when none does.
+func (m *Manager) heldBy(holds func(stranger) bool) string {
+	m.mu.Lock()
+	var ids, which []string
+	for id, s := range m.strangers {
+		if holds(s) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		s := m.strangers[id]
+		mark := "the mark of another daemon, " + s.mark
+		switch {
+		case s.mark == "":
+			mark = "no mark of a daemon: 0.4.1 or earlier made it"
+		case s.mark == m.copiedFrom:
+			mark = "the mark of the data folder that this one is a copy of, " + s.mark
+		}
+		which = append(which, fmt.Sprintf("%s (%s, %s)", shortID(id), s.name, mark))
+	}
+	m.mu.Unlock()
+	if len(ids) == 0 {
+		return ""
+	}
+	short := make([]string, len(ids))
+	for i, id := range ids {
+		short[i] = shortID(id)
+	}
+	them := plural(len(ids), "it", "them")
+	return fmt.Sprintf("%s %s. This daemon did not make %s and does not remove %s. If no other daemon uses %s, remove %s by hand: docker rm -f %s",
+		plural(len(ids), "it is held by the container", "it is held by the containers"), strings.Join(which, ", "),
+		them, them, them, them, strings.Join(short, " "))
+}
+
+// shortID is the start of a container id, as docker ps prints it.
+func shortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
 // rename gives the container of a sandbox that an earlier build named after
 // the sandbox a name that holds nothing of it, as each new container has. A
 // container the engine does not rename keeps its name and works on.
@@ -1508,6 +1599,14 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 		if len(devs) == 0 {
 			var err error
 			if devs, err = m.cfg.GPUs.Allocate(ctx, rec.ID, *want); err != nil {
+				// A container that the start left alone holds its GPUs for
+				// as long as it runs, and is no sandbox of this daemon.
+				var noGPU *gpu.ErrUnavailable
+				if errors.As(err, &noGPU) {
+					if who := m.heldBy(func(s stranger) bool { return s.gpus != "" }); who != "" {
+						err = &gpu.ErrUnavailable{Reason: noGPU.Reason + "; of the GPUs that are held, " + who}
+					}
+				}
 				return launch{}, err
 			}
 		}
@@ -2244,19 +2343,26 @@ func (m *Manager) Reconcile(ctx context.Context) []string {
 	}
 	alive := make(map[string]bool, len(containers))
 	paused := make(map[string]bool, len(containers))
+	listed := make(map[string]bool, len(containers))
 	for _, c := range containers {
+		listed[c.ID] = true
 		if c.Running {
 			alive[c.ID] = true
 			paused[c.ID] = c.Paused
 		}
 	}
 	m.mu.Lock()
-	// A container New left alone runs on its GPUs no more.
+	// A container New left alone that stopped runs on its GPUs no more, and
+	// one that is gone holds nothing more.
 	var freed []string
-	for id, owner := range m.strangers {
-		if !alive[id] {
+	for id, s := range m.strangers {
+		if s.gpus != "" && !alive[id] {
+			freed = append(freed, s.gpus)
+			s.gpus = ""
+			m.strangers[id] = s
+		}
+		if !listed[id] {
 			delete(m.strangers, id)
-			freed = append(freed, owner)
 		}
 	}
 	type lost struct {

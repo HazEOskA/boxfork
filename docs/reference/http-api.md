@@ -239,6 +239,7 @@ This route describes the daemon. Status: 200.
 | `name_servers` | array of strings | The name servers that a new sandbox gets where the engine names none that the sandbox can reach. The field is absent where each sandbox keeps the name servers of the engine. |
 | `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, `the container the daemon runs in`, or `none`. The isolation `process` gives `the container the daemon runs in`. A daemon of a build before this field does not give it. |
 | `allow_trusted` | boolean | `true` if a request can ask for a trusted sandbox, because the administrator started the daemon with `--allow-trusted`. See [The isolation of a sandbox](#the-isolation-of-a-sandbox). A daemon of a build before this field does not give it, and it has no trusted level. A control service gives `true` only if each cluster that answered gives `true`. |
+| `mark` | string | The mark of the daemon: the label `boxfork.daemon` of each container that it makes. At its start, the daemon removes a leftover container only when the container has this mark. The mark is not a secret. A daemon of a build before this field, and a control service, do not give it. |
 
 The object `kernel` has these fields:
 
@@ -267,7 +268,8 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
   "sandboxes": 2,
   "name_servers": ["168.63.129.16"],
   "name_servers_from": "/run/systemd/resolve/resolv.conf",
-  "allow_trusted": false
+  "allow_trusted": false,
+  "mark": "k3z5x2m7q4wb9t1a"
 }
 ```
 

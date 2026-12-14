@@ -721,6 +721,11 @@ func TestSuspendedSandboxesSurviveARestart(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		// A restart of the same daemon, and not a copy of its folder.
+		if err := sameFolder(cfg.StatePath); err != nil {
+			t.Error(err)
+			return
+		}
 		if n := len(e.eng.Containers()); n != 1 {
 			t.Errorf("%d containers at the moment the daemon stops", n)
 		}

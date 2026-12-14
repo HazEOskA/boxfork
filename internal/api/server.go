@@ -62,6 +62,11 @@ type Info struct {
 	// with --allow-trusted. A daemon of a build before this field leaves it
 	// out, and has no such level.
 	AllowTrusted bool `json:"allow_trusted"`
+	// Mark is the mark of the daemon: the label boxfork.daemon of each
+	// container it makes. At its start the daemon removes a leftover
+	// container only when it has this mark. It is not a secret. A daemon of
+	// a build before this field leaves it out.
+	Mark string `json:"mark,omitempty"`
 }
 
 // KernelInfo is what the kernel of the machine enforces, as it answered

@@ -151,6 +151,12 @@ type Container struct {
 	// of the process isolation mode, which is also the one place such a
 	// sandbox may write. Only Inspect fills it in.
 	WorkDir string
+	// Image is the image the container was made from, as its create named
+	// it, and Volumes are the names of the volumes it mounts. Only List
+	// fills them in: they say what a container holds that a call to delete
+	// a snapshot or a volume waits for.
+	Image   string
+	Volumes []string
 }
 
 // ExecStream is a running process's stdio. The process outlives the call that

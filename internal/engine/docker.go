@@ -530,8 +530,10 @@ func (d *Docker) List(ctx context.Context, label string) ([]Container, error) {
 	var raw []struct {
 		Id     string
 		Names  []string
+		Image  string
 		Labels map[string]string
 		State  string
+		Mounts []struct{ Type, Name string }
 	}
 	err := d.call(ctx, "GET", "/containers/json", url.Values{"all": {"true"}, "filters": {string(filters)}}, nil, &raw)
 	if err != nil {
@@ -550,10 +552,17 @@ func (d *Docker) List(ctx context.Context, label string) ([]Container, error) {
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
+		var volumes []string
+		for _, m := range c.Mounts {
+			if m.Type == "volume" {
+				volumes = append(volumes, m.Name)
+			}
+		}
 		out = append(out, Container{
 			ID: c.Id, Name: name, Labels: c.Labels,
 			Running: c.State == "running" || c.State == "paused",
 			Paused:  c.State == "paused",
+			Image:   c.Image, Volumes: volumes,
 		})
 	}
 	return out, nil

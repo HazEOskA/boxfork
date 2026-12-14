@@ -2441,6 +2441,9 @@
           },
           "allow_trusted": {
             "type": "boolean"
+          },
+          "mark": {
+            "type": "string"
           }
         },
         "required": [
