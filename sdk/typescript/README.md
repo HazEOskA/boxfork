@@ -38,21 +38,27 @@ before the answer, the SDK cannot know whether the daemon did it: it throws
 
 ## Sandboxes
 
+<!-- example: ts; prints: hello -->
 ```ts
 import { Sandbox } from "boxfork";
 
 const sbx = await Sandbox.create({ image: "node:22", timeout: 600 });
-await sbx.files.write("/work/hello.js", "console.log('hello')");
-const result = await sbx.run("node /work/hello.js");
-console.log(result.stdout, result.exitCode);
+try {
+  await sbx.files.write("/work/hello.js", "console.log('hello')");
+  const result = await sbx.run("node /work/hello.js");
+  console.log(result.stdout, result.exitCode);
 
-await sbx.run("npm install left-pad", { onStdout: (t) => process.stdout.write(t) });
-await sbx.run(["node", "-e", "require('left-pad')"], { check: true }); // throws if it fails
+  await sbx.run("cd /work && npm install left-pad", { onStdout: (t) => process.stdout.write(t) });
+  await sbx.run(["node", "-e", "require('left-pad')"], { check: true, cwd: "/work" }); // throws if it fails
 
-const snapshot = await sbx.snapshot();           // the files, saved
-const copies = await sbx.fork(4);                // four sandboxes with the same files
-const later = await Sandbox.create({ snapshot });
-await sbx.kill();
+  const snapshot = await sbx.snapshot();              // the files, saved
+  for (const copy of await sbx.fork(4)) await copy.kill(); // four sandboxes with the same files
+  const later = await Sandbox.create({ snapshot });
+  await later.kill();
+  await snapshot.delete();
+} finally {
+  await sbx.kill();                                   // also when a call threw
+}
 ```
 
 `Sandbox.create({ gpu: 1 })` attaches a whole GPU and throws `GPUUnavailable`
@@ -89,8 +95,9 @@ isolation of each. A copy of a trusted sandbox is trusted too;
 4 MiB of each stream and sets `truncated` if there was more. `sbx.files` also
 has `readBytes`, `upload`, `download`, `list`, `stat`, `exists`, `remove`,
 `makeDir` and `rename`; `upload` and `download` keep a file's permissions.
-With `await using sbx = await Sandbox.create()` the sandbox is removed at the
-end of the block.
+On Node 24 and later and on Bun, `await using sbx = await Sandbox.create()`
+removes the sandbox at the end of the block; Node 20 and 22 cannot parse it,
+so the examples here use `finally`.
 
 ## Pools, ports and long tasks
 
@@ -116,6 +123,7 @@ end, and takes an `AbortSignal` as `signal` to stop. It throws `StepFailed`,
 
 ## Tools for a model
 
+<!-- example: none; why: it needs the client of a model API -->
 ```ts
 import { Toolkit } from "boxfork";
 
