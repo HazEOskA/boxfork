@@ -177,6 +177,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
+| `foreign` | 409 | A different daemon on the same Docker made the volume. The message gives its mark. | Yes. The daemon deleted nothing. | Delete the volume through that daemon, or with `docker volume rm`. |
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. | Yes. The daemon gives the GPUs before it starts the container. | Wait for a free GPU, or ask for fewer GPUs. `GET /v1/gpus` shows who holds each GPU. |
 | `gpu_check_failed` | 502 | The container does not see the GPUs it was given, or its GPU driver fails. | Yes. A create or fork leaves no sandbox; a reset keeps the sandbox as it was; a failed wake leaves it suspended with its files. | Check the GPU setup of the container engine, for example `--gpu-driver`, then try again. |
 | `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. Also: a sandbox, or a control service, carries the most terminal sessions and port bridges of its `--max-sessions`. Such an answer has `Retry-After: 5`. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. Close a session, or wait for one to end. |
@@ -1852,6 +1853,7 @@ This route deletes a volume and all its contents.
 | 204 | | The volume is gone. The answer has no body. |
 | 404 | `volume_not_found` | No volume has that name. |
 | 409 | `in_use` | A sandbox mounts the volume, or the volume is a default volume of the daemon. A suspended sandbox also counts. |
+| 409 | `foreign` | The volume has the mark of a different daemon on the same Docker: that daemon made it. The message gives the mark and the command `docker volume rm` with the name of the volume. A volume of 0.4.1 or earlier has no mark, and the daemon deletes it. |
 
 ```sh
 curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \

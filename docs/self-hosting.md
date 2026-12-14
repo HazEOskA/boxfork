@@ -513,6 +513,20 @@ The daemon has no route for metrics and no dashboard.
 
 A volume has no size limit. `docker volume inspect boxfork-vol-<name>` shows where Docker keeps it, so you know which disk to examine.
 
+### Two daemons on one Docker
+
+One daemon for each Docker engine is the supported way. Two daemons on one Docker are one trust domain.
+Each one has a data directory and a port of its own, and a second daemon on the same data directory does not start.
+
+- A daemon does not remove the containers of the other one: each container has the mark of its daemon.
+- The two share the volumes. Each daemon lists and mounts each volume of boxfork on that Docker.
+- A daemon refuses to delete a volume with the mark of the other daemon, with `409 foreign`. A volume of 0.4.1 or earlier has no mark, and each daemon can delete it.
+- The two share the GPUs, the network `boxfork` and the pulled images. Do not give GPUs to both daemons.
+- A daemon of 0.4.1 or earlier removes the sandboxes of the other daemon at its start.
+
+Each daemon writes one warning at its start when it sees the mark of the other one on a container or a volume.
+The proof script [two-daemons.sh](../scripts/proof/two-daemons.sh) does these checks. [Decision 46](decisions.md#46-a-daemon-does-not-delete-a-volume-that-another-daemon-made-and-the-ownership-of-volumes-waits) gives the reasons.
+
 ### A GPU machine
 
 - Start from a machine image that includes the NVIDIA driver. The installer does not install the driver.
@@ -576,9 +590,8 @@ These items come from that page and from [install.md](install.md). Each item giv
 - **Make a machine image only after you delete the key.** An image of the machine contains the API key.
   Before you make the image, run `sudo systemctl stop boxfork` and `sudo rm /var/lib/boxfork/api-key`.
   Each new machine then writes its own key. See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
-- **Run one daemon for each Docker.** A second daemon does not remove the containers of the first one, but the two daemons share the volumes and the network `boxfork`.
+- **Run one daemon for each Docker.** See [Two daemons on one Docker](#two-daemons-on-one-docker).
   Do not start a copy of a data directory beside its original on one Docker. The copy gets a mark of its own, but the two daemons then hold the same sandboxes of before the copy.
-  A daemon of 0.4.1 or earlier removes the sandboxes of the other daemon at its start.
   `docker ps -a --filter label=boxfork.managed=true` shows each container that a daemon made.
 - **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.
   See [What a sandbox can reach](guide.md#what-a-sandbox-can-reach).
