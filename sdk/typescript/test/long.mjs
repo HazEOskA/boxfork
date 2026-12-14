@@ -39,6 +39,14 @@ const calls = {
   steps: async (to) => (await sdk.runSteps([silent("steps")], to)).results[0].stdout,
 };
 
+if (setup.fallback) {
+  // Under Node with the dispatcher hidden: run without a callback, to a
+  // daemon that sends the beat and to a stand-in for 0.4.1 that does not.
+  const run = (to, name) => outcome(async () => (await (await sdk.Sandbox.create(to)).run(silent(name))).stdout);
+  console.log(JSON.stringify({ beat: await run(setup.fallback.beat, "fallbackBeat"), old: await run(setup.fallback.old, "fallbackOld") }));
+  process.exit(0);
+}
+
 const seen = {};
 const direct = await Promise.all(Object.entries(calls).map(async ([name, call]) => [name, await outcome(() => call(setup.direct))]));
 Object.assign(seen, Object.fromEntries(direct));

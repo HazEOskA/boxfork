@@ -17,12 +17,14 @@ import { startServer, type TestServer } from "./server.ts";
 
 let plain: TestServer;
 let beat: TestServer;
+let old: TestServer;
 let built = "";
 const proxies: Server[] = [];
 
 beforeAll(async () => {
   plain = await startServer();
   beat = await startServer(undefined, ["--stream-beat", "100ms"]);
+  old = await startServer(undefined, ["--stream-beat", "100ms", "--like-0.4.1"]);
   built = join(plain.dir, "built-sdk");
   const tsc = spawnSync(process.execPath, ["x", "tsc", "-p", join(import.meta.dir, "..", "tsconfig.json"), "--outDir", built], { cwd: join(import.meta.dir, "..") });
   expect(tsc.status).toBe(0);
@@ -32,6 +34,7 @@ afterAll(() => {
   for (const p of proxies) p.close();
   plain.stop();
   beat.stop();
+  old.stop();
 });
 
 /**
@@ -82,16 +85,19 @@ async function idleProxy(to: string, idleMs: number, gateway = false): Promise<s
 
 type Seen = Record<string, { ok?: unknown; kind?: string; message?: string; status?: number; code?: string }>;
 
-async function inItsOwnProgram(runtime: "node" | "bun", runs: string): Promise<Seen> {
+async function inItsOwnProgram(runtime: "node" | "bun", runs: string, fallback = false): Promise<Seen> {
   const sdk = runtime === "bun" ? join(import.meta.dir, "..", "src", "index.ts") : join(built, "index.js");
-  const setup = {
-    runs, seconds: 3,
-    direct: { url: plain.url, apiKey: plain.key },
-    beat: { url: await idleProxy(beat.url, 500), apiKey: beat.key },
-    cut: { url: await idleProxy(plain.url, 500), apiKey: plain.key },
-    gateway: { url: await idleProxy(plain.url, 500, true), apiKey: plain.key },
-  };
+  const setup = fallback
+    ? { runs, seconds: 3, fallback: { beat: { url: beat.url, apiKey: beat.key }, old: { url: old.url, apiKey: old.key } } }
+    : {
+      runs, seconds: 3,
+      direct: { url: plain.url, apiKey: plain.key },
+      beat: { url: await idleProxy(beat.url, 500), apiKey: beat.key },
+      cut: { url: await idleProxy(plain.url, 500), apiKey: plain.key },
+      gateway: { url: await idleProxy(plain.url, 500, true), apiKey: plain.key },
+    };
   const args = runtime === "node" ? ["--import", join(import.meta.dir, "lowered.mjs")] : [];
+  if (fallback) args.push("--import", join(import.meta.dir, "hidden.mjs"));
   const child = spawn(runtime === "bun" ? process.execPath : "node", [...args, join(import.meta.dir, "long.mjs"), sdk, JSON.stringify(setup)]);
   let out = "";
   let err = "";
@@ -134,4 +140,19 @@ describe("a command that prints nothing for a long time", () => {
       }
     }, 60_000);
   }
+
+  // A later Node can rename the globals of its dispatcher. Then run, without a callback, asks for
+  // a stream: the daemon that sends the beat keeps it alive past the lowered limit of one second,
+  // and against a stand-in for 0.4.1, which sends none, the error names Node's limit.
+  test("under node, where the SDK cannot find the dispatcher of fetch", async () => {
+    const runs = join(plain.dir, "runs-fallback");
+    mkdirSync(runs);
+    const seen = await inItsOwnProgram("node", runs, true);
+    expect(seen.beat).toEqual({ ok: "done\n" });
+    expect(seen.old?.kind).toBe("BoxforkError");
+    for (const words of ["Node's fetch stops a request that gets no byte for 300 seconds", "0.4.1 or earlier", "upgrade it"]) {
+      expect(seen.old?.message).toContain(words);
+    }
+    for (const name of ["fallbackBeat", "fallbackOld"]) expect([name, readFileSync(join(runs, name), "utf8")]).toEqual([name, "run\n"]);
+  }, 60_000);
 });

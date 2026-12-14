@@ -104,11 +104,13 @@ interface Dispatcher {
 /**
  * The dispatcher of Node's fetch, from the global that Node itself reads:
  * undici 8 (Node 26) reads the second one, an earlier undici the first.
- * Measured on Node 20, 22, 24 and 26.
+ * Measured on Node 20, 22, 24 and 26. Node does not document these globals:
+ * where it gives no version of undici, the SDK does not guess.
  */
 function nodeDispatcher(): Dispatcher | undefined {
-  const major = Number(process.versions.undici?.split(".")[0] ?? 0);
-  const key = Symbol.for(major >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
+  const version = process.versions.undici;
+  if (!version) return undefined;
+  const key = Symbol.for(Number(version.split(".")[0]) >= 8 ? "undici.globalDispatcher.2" : "undici.globalDispatcher.1");
   const d = (globalThis as unknown as Record<symbol, Dispatcher | undefined>)[key];
   return typeof d?.dispatch === "function" ? d : undefined;
 }
@@ -120,7 +122,8 @@ let unlimited: Promise<Dispatcher | undefined> | undefined;
  * its two timeouts off. It reads Node's own at each request, so a dispatcher
  * that the program sets, for a proxy for example, stays in use. Node makes its
  * own at its first fetch; one of a data: URL makes it without a connection.
- * Where Node has none that it shows, fetch keeps its own limits.
+ * Where Node has none that it shows, fetch keeps its own limits, and `run`
+ * asks for a stream in its place (see `untimedFetch`).
  */
 function untimed(): Promise<Dispatcher | undefined> {
   unlimited ??= (async () => {
@@ -130,6 +133,28 @@ function untimed(): Promise<Dispatcher | undefined> {
   })();
   return unlimited;
 }
+
+const versions = process.versions as Record<string, string | undefined>;
+const underNode = Boolean(versions.node) && !versions.bun && !("Deno" in globalThis);
+
+/**
+ * Whether the fetch of this runtime waits for an answer of the SDK as long as
+ * the daemon takes: false only under Node when the SDK found no dispatcher.
+ */
+export async function untimedFetch(): Promise<boolean> {
+  return !underNode || (await untimed()) !== undefined;
+}
+
+/**
+ * The header with which a client asks for an empty line in the stream of a
+ * command after each 15 seconds of silence. The daemon answers with it when
+ * it sends them; a daemon of 0.4.1 or earlier sends none.
+ */
+export const BEAT_HEADER = "X-Boxfork-Beat";
+
+/** What Node's limit is, for an error that it caused. */
+export const NODE_LIMIT = "Node's fetch stops a request that gets no byte for 300 seconds, and the SDK found no way to turn that limit off in this Node.";
+const NODE_TIMEOUTS = ["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"];
 
 /** The statuses of a proxy that could not get the answer of the server behind it. */
 const GATEWAY = [502, 503, 504];
@@ -191,7 +216,7 @@ export class Connection {
   }
 
   /** Sends a request and returns the open response. */
-  async open(method: string, path: string, query?: Record<string, string>, body?: Body): Promise<Response> {
+  async open(method: string, path: string, query?: Record<string, string>, body?: Body, extra?: Record<string, string>): Promise<Response> {
     let url = this.url + path;
     if (query) url += "?" + new URLSearchParams(query).toString();
     if (this.#local) {
@@ -206,13 +231,12 @@ export class Connection {
         );
       }
     }
-    const headers: Record<string, string> = { Authorization: "Bearer " + this.#apiKey };
+    const headers: Record<string, string> = { ...extra, Authorization: "Bearer " + this.#apiKey };
     // The daemon never redirects. Whatever does is not the daemon, and
     // following it would hand the key to wherever it points.
     const init: RequestInit & { duplex?: "half"; timeout?: false; dispatcher?: Dispatcher } = { method, headers, redirect: "manual" };
-    const versions = process.versions as Record<string, string | undefined>;
     if (versions.bun) init.timeout = false;
-    else if (versions.node && !("Deno" in globalThis)) init.dispatcher = await untimed();
+    else if (underNode) init.dispatcher = await untimed();
     const once = !SAFE.includes(method);
     // Bun sends a request again when the kept connection that it took for it
     // closes before the answer: on each kept connection that it takes, then on
@@ -237,7 +261,7 @@ export class Connection {
       const reason = code || cause?.message || (e as Error).message;
       if (once && !NOT_SENT.test(code)) {
         throw new DaemonUnreachable(
-          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NO_LIMIT} ` +
+          `the connection to the boxfork daemon at ${this.url} was lost before the answer came (${reason}). ${NODE_TIMEOUTS.includes(code) ? NODE_LIMIT : NO_LIMIT} ` +
             "The daemon can have done the request. The SDK did not send it again: look at the state before you send it again.",
         );
       }

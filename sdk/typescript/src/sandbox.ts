@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import { BoxforkError, fromResponse, NotFound } from "./errors.js";
-import { Connection, type ConnectionOptions, NO_LIMIT, sandboxPath } from "./http.js";
+import { BEAT_HEADER, Connection, type ConnectionOptions, NO_LIMIT, NODE_LIMIT, sandboxPath, untimedFetch } from "./http.js";
 import { forward, openPort, type PortForward, type PortStream } from "./ports.js";
 
 /** A GPU of the host. */
@@ -221,7 +221,10 @@ export class Commands {
     else if (options.stdin !== undefined) body.stdin_base64 = Buffer.from(options.stdin.buffer, options.stdin.byteOffset, options.stdin.byteLength).toString("base64");
     const path = sandboxPath(this.sandbox.id, "/exec");
     let result: CommandResult;
-    if (!options.onStdout && !options.onStderr) {
+    // Under a Node whose limit of 300 seconds the SDK cannot turn off, a
+    // stream gets its head at once, and the empty line of each beat keeps
+    // its body alive: the result is the same.
+    if (!options.onStdout && !options.onStderr && (await untimedFetch())) {
       const d = await this.sandbox.connection.call<RawResult>("POST", path, undefined, body);
       if (d.error) throw new BoxforkError("the command could not be started: " + d.error);
       result = resultOf({
@@ -237,7 +240,8 @@ export class Commands {
 
   private async stream(path: string, body: Record<string, unknown>, options: RunOptions): Promise<CommandResult> {
     body.stream = true;
-    const res = await this.sandbox.connection.open("POST", path, undefined, { json: body });
+    // The SDK skips an empty line, so it asks the daemon for one each beat of silence.
+    const res = await this.sandbox.connection.open("POST", path, undefined, { json: body }, { [BEAT_HEADER]: "1" });
     // Output is cut into pieces at arbitrary bytes; a character split across
     // two pieces must still come out whole. One decoder per stream does that.
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
@@ -256,8 +260,14 @@ export class Commands {
         try {
           piece = await reader.read();
         } catch (e) {
-          const cause = (e as { cause?: { code?: string } }).cause;
-          throw new BoxforkError(`${STREAM_CUT} (${cause?.code || (e as Error).message}). ${NO_LIMIT} ${STOPS}`);
+          const code = (e as { cause?: { code?: string } }).cause?.code;
+          if (code === "UND_ERR_BODY_TIMEOUT") {
+            const old = res.headers.get(BEAT_HEADER)
+              ? ""
+              : ` The daemon at ${this.sandbox.connection.url} sends nothing while a command is silent, as a daemon of 0.4.1 or earlier does: upgrade it, or make the command print at least each 300 seconds.`;
+            throw new BoxforkError(`${STREAM_CUT} (${code}). ${NODE_LIMIT}${old} ${STOPS}`);
+          }
+          throw new BoxforkError(`${STREAM_CUT} (${code || (e as Error).message}). ${NO_LIMIT} ${STOPS}`);
         }
         const { done, value } = piece;
         pending += done ? lines.decode() : lines.decode(value, { stream: true });
