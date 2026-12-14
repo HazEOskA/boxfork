@@ -1330,6 +1330,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "within",
+            "in": "query",
+            "description": "A directory at the path or above it. The helper then follows no symbolic link at that directory or below it, so a name that became a link brings nothing from outside it.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1573,6 +1581,14 @@
             "in": "query",
             "description": "The absolute path in the sandbox.",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "within",
+            "in": "query",
+            "description": "A directory at the path or above it. The helper then follows no symbolic link at that directory or below it, so a name that became a link brings nothing from outside it.",
             "schema": {
               "type": "string"
             }

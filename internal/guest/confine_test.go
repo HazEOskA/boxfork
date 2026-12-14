@@ -42,6 +42,24 @@ func TestReadConfineSpecRefusesRubbish(t *testing.T) {
 	}
 }
 
+// A spec with a field that this launcher does not know is refused, and not
+// read without it: a field of a later build can tighten the confinement,
+// and a launcher that dropped it would confine less than it was asked to.
+func TestReadConfineSpecRefusesAFieldItDoesNotKnow(t *testing.T) {
+	raw := EncodeConfineSpec(aSpec())
+	later := append(bytes.TrimSuffix(raw, []byte("}")), []byte(`,"read_only_home":true}`)...)
+	_, err := readConfineSpec(bytes.NewReader(later))
+	if err == nil {
+		t.Fatal("a spec with a field of a later build was read without that field")
+	}
+	if !strings.Contains(err.Error(), "read_only_home") {
+		t.Errorf("the refusal does not name the field: %v", err)
+	}
+	if _, err := readConfineSpec(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("the spec without it was refused: %v", err)
+	}
+}
+
 // TestTheLaunchersCommandLineHoldsTheTargetAndNothingElse is what keeps one
 // sandbox's environment from every other: the command line of a process is
 // there for every user of the machine to read, and the launcher's runs as
@@ -82,6 +100,7 @@ func TestCheckConfineSpecRefusesWhatWouldNotConfine(t *testing.T) {
 		"a user below zero":             func(s *ConfineSpec) { s.UID = -1 },
 		"no folder":                     func(s *ConfineSpec) { s.Dir = "" },
 		"a folder that is not a path":   func(s *ConfineSpec) { s.Dir = "sandboxes/abc" },
+		"a start that is not a path":    func(s *ConfineSpec) { s.Cwd = "work" },
 		"nothing to read":               func(s *ConfineSpec) { s.Read = nil },
 		"a port below one":              func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 0, Hi: 10}} },
 		"a port over the last one":      func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 1, Hi: 65536}} },

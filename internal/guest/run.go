@@ -123,6 +123,9 @@ func start(spec RunSpec, emit func(typ byte, p []byte) error) *command {
 	default:
 		return fail("run spec has neither cmd nor argv")
 	}
+	if err := startDir(spec.Cwd); err != nil {
+		return fail(err.Error())
+	}
 	cmd.Dir = spec.Cwd
 	cmd.Env = mergeEnv(os.Environ(), spec.Env)
 	// A new session gives the command its own process group, so a signal to

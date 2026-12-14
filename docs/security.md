@@ -510,15 +510,66 @@ The daemon refuses a file request that writes outside those paths: a write, a ne
 The answer is 403 with the code `permission_denied`, and the message names the folder and the writable volumes.
 A read of a file outside the folder works where the user of the sandbox can read the file.
 
-`boxfork run` does not work against a daemon in this mode.
-It copies a project into `/work` of a sandbox that it makes from an image.
-In this mode a sandbox has no image, and it writes only in its folder.
-The command reads `GET /v1/info` first, and it refuses the run before it makes anything.
-Do these steps instead: `boxfork create`, `boxfork cp` into the folder that `WORKDIR` names, then `boxfork exec` or `boxfork shell`.
+A terminal session can start in another directory, and it finds a program by its name on the `PATH` of the sandbox.
+The launcher uses the directory, the name and the `PATH` only after all of its steps.
+These steps are the user, no new privileges, Landlock and the seccomp filter.
+Thus a session gets no access from them.
+
+Landlock does not govern a change of directory. So a session and a command keep to one rule for the directory that they start in.
+After the change of directory, the launcher, or the helper for a command, finds the directory that the path names after each link.
+A directory below the folder of the engine starts nothing, except below the folder of the sandbox and below its volumes.
+Thus a folder of another sandbox that its mode opens to each user is no place to start. Each other directory, `/` and `/tmp` too, is one.
+
+`StartRule` in [internal/guest/confine.go](../internal/guest/confine.go) is the rule.
+For a command, the helper checks the path before the start.
+So a link that the sandbox changes in that moment can take the command to another directory, where the sandbox has no access either.
+
+A file on the `PATH` can have a mode that lets the sandbox run it, where Landlock does not.
+The launcher then tries the next one, as `execvp` does.
+
+The launcher also refuses a spec with a field that it does not know, and then it starts nothing.
+A field of a later build can make the confinement stronger, and a launcher that dropped it confines less.
+The daemon puts its own launcher on the machine before it starts a process, so the two are one build.
 
 Sections 1 and 2 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure this.
 The `workdir` of a sandbox is the directory in which its commands start.
-A copy to `/tmp` is refused with the folder in the message, a copy into the folder works, and `boxfork run` is refused.
+A copy to `/tmp` is refused with the folder in the message, and a copy into the folder works.
+
+Tests in [internal/engine/process/engine_linux_test.go](../internal/engine/process/engine_linux_test.go) start a session and a command in the folder of another sandbox.
+They do it at the mode 0700 and at the mode 0777, and in `/`, `/tmp` and a volume.
+The program does not start in either case. The tests also show that the look-up runs as the user of the sandbox.
+
+### `boxfork run` in this mode
+
+`boxfork run` works against a daemon in this mode. [cli.md](reference/cli.md#a-run-in-the-process-isolation-mode) gives the command.
+These rules keep the run inside the rights that a sandbox of the mode has:
+
+- **Nothing runs as root.** The agent is a program of the container, and the command installs nothing.
+  A setup line runs as the user of the sandbox, in its folder.
+- **The copy in writes as the user of the sandbox.** The copy writes each file through the helper, and the launcher started the helper with the rules of the sandbox.
+  A link in the folder that points outside it thus takes the copy nowhere.
+  A link in the project is not copied and not followed, as in each mode.
+- **The copy out writes only below the directory of `--out`.** It is the copy of [What comes back from a sandbox is not trusted](#what-comes-back-from-a-sandbox-is-not-trusted).
+  A link of the agent stays in the sandbox, and nothing of the file that it names comes out.
+
+  The copy reads within `work` and follows no link there.
+  So a file that the agent changes to a link after the listing brings nothing either.
+  The copy out reads as the user of the sandbox. Thus it reads only files that the agent can read itself.
+- **The cache is shared.** The snapshot of a setup line is the folder after that line: each file that the line wrote in the home of the program.
+  It holds no file of the project. It is not kept apart for each project or each person.
+
+  Each client with the API key can list it and remove it.
+  Such a client can also make a snapshot with the mark of a run, and the next run of that line starts from it.
+- **The command says the limit of the mode.** Its first line says that the sandbox shares the kernel of the container.
+  A run on a daemon of another mode does not write that line.
+
+The part of [scripts/proof/run.sh](../scripts/proof/run.sh) for this mode measures each rule in a container with the default rights of Docker.
+A setup makes `work` a link to a folder outside the sandbox that each user can write.
+The copy of the project then stops with `permission denied`, and that folder stays empty.
+A project with a link to that folder puts nothing in it. An agent that makes links to `/etc` gets no link and no file of `/etc` back through `--out`.
+
+A program that changes a file of `work` to a link to `/etc/passwd` while `--out` reads gets nothing of that file out in six rounds.
+`TestAReadWithinTheWorkBringsNothingThroughALinkSwappedIn` in [internal/guest/within_linux_test.go](../internal/guest/within_linux_test.go) holds the rule over 3000 rounds.
 
 ### A snapshot and a volume in this mode
 
@@ -532,11 +583,41 @@ The copy keeps the content of each file and each directory, but not each propert
 
 - The permission bits go through the umask of the daemon, so the copy does not always have the same bits.
 - The set-user-id bit, the set-group-id bit and the sticky bit are not in the copy.
-- A sparse file gets its full size in the copy.
+- A sparse file stays sparse where the filesystem copies the holes. On overlayfs over xfs, a file of 100 MiB with no data took no space in the copy.
+  On tmpfs, the same file took 100 MiB in the copy. These two are measured.
+- The copy keeps the time of the last change and the time of the last access of each file, directory and link.
+- Extended attributes and access control lists are not in the copy.
 - Two hard links to one file become two separate files.
 - A socket, a named pipe and a device file are not in the copy.
 - A symbolic link is copied as a link. The copy does not follow it.
 - Each file of the copy belongs to the user of the sandbox that gets the copy.
+
+The daemon stops each process of the sandbox before the copy, in one step.
+A process of the user of the sandbox, which the launcher starts with the confinement of the sandbox, calls `kill(-1, SIGSTOP)`.
+The kernel gives that signal to each process of the user in one pass.
+A fork that is under way at that moment is undone and made again later.
+So a program that starts a new process at each step and lets the old one end cannot run past the stop.
+A list of the processes and a signal to each one is always one step behind such a program.
+
+The daemon then waits until the kernel says that each process is stopped.
+A process in an uninterruptible wait of the kernel counts as stopped where the stop waits for it.
+Such a process runs no code of its own before it stops.
+A process that does not stop within 1 second refuses the snapshot, the fork or the reset.
+The error says that a program of the sandbox did not stop, and it names the first few.
+
+Each way out, a refusal and a failure of the copy too, lets each process of the sandbox carry on.
+A daemon that was killed during a copy lets each sandbox carry on at its next start.
+It continues each sandbox whose record says that the user did not pause it.
+
+The copy also reads nothing outside the folder where a process runs on, so the copy does not depend on the stop.
+It opens each name through the descriptor of its directory, with `O_NOFOLLOW`.
+A directory or a file that a program changes to a link is thus a link when the copy opens it.
+The copy copies a link as a link.
+Thus a file of the daemon, for example its API key, cannot get into a snapshot, a fork, a reset or a wake.
+
+`TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt` holds this over 3000 copies.
+`TestASnapshotHoldsASandboxThatChangesItsProcessAtEachStep` takes 20 snapshots of a sandbox whose program starts a new process about 3000 times a second.
+Each one is of a sandbox that stands still, and the program goes on after it.
 
 A writable volume is not in a snapshot.
 A volume is a folder of the machine that outlives the sandbox, and other sandboxes mount the same folder.
@@ -1011,6 +1092,9 @@ The boundaries above apply to the sandbox of a run as they apply to each other s
   Each later run of the same recipe, or of the same image and setup line, starts from that snapshot.
   The command takes the snapshot before it copies the project.
   Thus the snapshot holds the program and nothing of the work of the person.
+- **A run in the process isolation mode is for your own code and an agent that you trust.**
+  The sandbox uses the kernel of the container, and the command says so in its first line.
+  [`boxfork run` in this mode](#boxfork-run-in-this-mode) gives the rules of such a run.
 
 The gaps of [What is not protected](#what-is-not-protected) apply to a run as well.
 Three of them matter most for an agent.
@@ -1195,6 +1279,16 @@ These things cannot happen:
   Each message of `boxfork run` and `boxfork cp` does this, and the first request of a copy does it too.
   Each other command of the CLI shows what moves the cursor, through `fatal` in
   [cmd/boxfork/main.go](../cmd/boxfork/main.go), which keeps a line break.
+- **A name with a control character on the disk.**
+  `ls` and a shell of the person print a name of the disk as it is, and the terminal reads the bytes in it.
+  So a file or a directory whose name holds a control character of C0, `DEL` or C1 does not come out.
+  The summary counts it and shows it escaped, and `--rm` keeps the sandbox.
+  `unprintable` in [cmd/boxfork/copyout.go](../cmd/boxfork/copyout.go) is the rule.
+- **A file that a link names, through a swap after the listing.**
+  The listing and each read are requests apart.
+  A program in the sandbox can change a file or a directory to a link between them.
+  Each listing and each read of the copy names the directory of the work as `within`.
+  The helper then opens each name below it through the descriptor of its directory, with `O_NOFOLLOW`, and refuses a link.
 - **A git repository of the sandbox.**
   git runs the programs that the config and the hooks of a repository name.
   Without `--with-git`, the copy writes no entry whose name is `.git` or `HEAD`, at any depth.
@@ -1271,10 +1365,13 @@ These things can still happen. Only the person can stop them:
   `git status` there reads your own config and your own hooks.
   It shows the files that came back as changes.
   The copy writes files into that repository, and it writes no `.git` and no `HEAD`.
-- **A name that holds the bytes of a terminal is on the disk.**
-  The copy keeps the name of a regular file as the sandbox gave it.
-  The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.
-  Use `ls -b`, or `cat -v`, for a directory that came out of a sandbox.
+- **A name with a mark of direction of Unicode is on the disk.**
+  The copy leaves out each name with a control character, and a mark of direction is not a control character.
+  Such a mark changes the order in which a terminal shows the letters of a name, so a name can look like another name.
+  Use `ls -b` for a directory that came out of a sandbox.
+- **A helper of an earlier build follows a link.** The rule of the links needs the helper of this build in the sandbox.
+  A sandbox that an earlier build made keeps its helper until it is made again.
+  That helper follows a link that a program swapped in.
 - **A full disk.** The bound is 1 GiB for one copy. Ten copies write ten times as much.
 - **A name that differs from another name only in case.**
   On a file system that ignores case, `A` and `a` of the sandbox are one name.
@@ -1427,6 +1524,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.
 - Nobody ran a real coding agent with a real key in a sandbox.
   The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
+- `boxfork run` in the process isolation mode ran with a stand-in for the agent only.
+  It ran on arm64 and kernel 7.1.8, in a container with the default rights of Docker.
+  Claude Code and Codex did not run in that mode. A run with `--gpu` did not run in that mode, and no run of that mode ran in a container that a cloud rents.
 - On 6 December 2026 the daemon ran on one Google Cloud VM with an NVIDIA L4.
   The VM was Ubuntu 24.04.5 on x86_64.
   [gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.

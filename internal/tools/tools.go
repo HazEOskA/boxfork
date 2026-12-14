@@ -640,7 +640,7 @@ func (k *Kit) readFile(ctx context.Context, args json.RawMessage) Result {
 		}
 		limit = a.MaxBytes
 	}
-	body, size, err := k.Manager.ReadFile(ctx, a.SandboxID, a.Path)
+	body, size, err := k.Manager.ReadFile(ctx, a.SandboxID, a.Path, "")
 	if err != nil {
 		return explain(err)
 	}

@@ -1171,6 +1171,7 @@ This route downloads one file.
 | Query parameter | Default | Meaning |
 |---|---|---|
 | `path` | necessary | The path of the file. |
+| `within` | none | A directory above `path`. The helper then follows no symbolic link at that directory or below it. |
 
 Status: 200. The body is the bytes of the file.
 
@@ -1183,6 +1184,12 @@ Status: 200. The body is the bytes of the file.
 - If the body is shorter than `Content-Length`, the download is not complete.
 - The path must be a regular file. A directory gives `is_directory`. A different type gives `invalid_argument`.
 - A file that reports a size of 0, for example in `/proc`, can have a maximum of 16 MiB of content.
+- Without `within`, the route follows a symbolic link, also the last part of the path.
+- With `within`, a symbolic link at that directory or below it gives an error, also a link that points into that directory.
+  The copy of `boxfork run --out` and of `boxfork cp` of a directory gives `within`.
+  Thus a file that a program in the sandbox changes to a link after the listing brings nothing from outside the directory.
+  A helper of an earlier build does not know `within` and follows the link.
+  `openWithin` in [../../internal/guest/within_linux.go](../../internal/guest/within_linux.go) is the source.
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" -o hello.py \
@@ -1264,6 +1271,7 @@ This route lists the entries of one directory. It does not list the directories 
 | Query parameter | Default | Meaning |
 |---|---|---|
 | `path` | necessary | The path of the directory. |
+| `within` | none | A directory at `path` or above it, with the rule of [`GET /v1/sandboxes/{id}/files`](#get-v1sandboxesidfiles). The size, the type and the mode of each entry then come from that entry itself, and not from a file that a link names. |
 
 Status: 200. The body has one field, `entries`, an array of entries. An empty directory gives an empty array.
 If the answer of the helper is larger than 32 MiB, the status is 422 with `too_large`.
@@ -2053,12 +2061,21 @@ These requests are the exceptions, and each message says why:
 | `POST /v1/sandboxes` with `network: false`, on a kernel that governs no port | 501 `unsupported`. What keeps the network from such a sandbox is Landlock, which refuses each TCP connection and each port but the sandbox's own. The field `kernel.ports` of `GET /v1/info` says if the kernel governs ports. |
 | `POST /v1/sandboxes` with a volume at a path that another volume has on the machine | 501 `unsupported`. A volume is a folder of the machine, reached at the path of the mount through a link. |
 | A file route that writes, makes a directory, removes or renames outside the folder of the sandbox and its writable volumes | 403 `permission_denied`. The message names the folder and the writable volumes. The field `workdir` of the sandbox names the folder. |
-| `POST /v1/sandboxes/{id}/shell` with a `cwd` that is not the folder of the sandbox | 501 `unsupported`. The working directory of a sandbox is its folder. |
+| `POST /v1/sandboxes/{id}/shell` with a `cwd` that is not an absolute path | 501 `unsupported`. The program starts in a directory that its path names. |
 | `POST /v1/sandboxes/{id}/ports/{port}` for a port outside the range of the sandbox | 400 `invalid_request`. The message names the range of the sandbox. Each sandbox has a range of its own, and the variables `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` in the sandbox give it. |
 
-`boxfork run` of the CLI reads `GET /v1/info` first, and it refuses a daemon of this mode before it makes a sandbox.
-A run copies a project into `/work`, and a sandbox of this mode writes only in its folder.
-[cli.md](cli.md#boxfork-run) gives the steps to use instead.
+A terminal session starts in its `cwd`, and it finds a program without a `/` in its name on the `PATH` of the sandbox.
+The launcher enters that directory and finds that program as the user of the sandbox, under Landlock.
+Thus the `cwd` gives the sandbox no access that it did not have.
+
+A `cwd` below the folder of the engine starts nothing, except below the folder of the sandbox and its volumes.
+A command of `POST /v1/sandboxes/{id}/exec` keeps to the same rule. A `cwd` that the user of the sandbox cannot enter starts nothing.
+A program that no directory of the `PATH` holds starts nothing as well.
+The session then ends with the status 1, and its error output gives the reason.
+The launcher is `lookPath` and `confine` in [../../internal/guest/confine_linux.go](../../internal/guest/confine_linux.go).
+
+`boxfork run` of the CLI works with a daemon of this mode. It copies a project to `work` in the folder of the sandbox.
+[cli.md](cli.md#a-run-in-the-process-isolation-mode) gives the differences.
 
 While the daemon saves the files of a sandbox for a snapshot, a fork or a reset, that sandbox takes no command.
 The processes of the sandbox are stopped for that moment, and a command starts a process that the copy does not catch.

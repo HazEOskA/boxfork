@@ -211,11 +211,11 @@ func TestABridgeIsConfinedAsABridge(t *testing.T) {
 	for _, network := range []bool{true, false} {
 		b := box()
 		b.Network = network
-		spec := b.confineFor([]string{guest.Path, "bridge", "20040"}, nil)
+		spec := b.confineFor([]string{guest.Path, "bridge", "20040"}, nil, "")
 		if spec.AnyPort || len(spec.Bind) != 0 || !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
 			t.Errorf("with network=%v the bridge is confined to listen on %v and connect to %v (any port: %v), want to connect to its sandbox's range alone", network, spec.Bind, spec.Connect, spec.AnyPort)
 		}
-		other := b.confineFor([]string{"/bin/sh", "-c", "true"}, nil)
+		other := b.confineFor([]string{"/bin/sh", "-c", "true"}, nil, "")
 		if other.Network != network || len(other.Bind) == 0 {
 			t.Errorf("with network=%v a command of the sandbox is confined as %+v, want the sandbox's own confinement", network, other)
 		}

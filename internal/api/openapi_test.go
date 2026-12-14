@@ -193,6 +193,10 @@ type answer struct {
 
 var pathQuery = queryParam{name: "path", required: true, description: "The absolute path in the sandbox."}
 
+// withinQuery is the directory that a read or a listing stays within: the
+// helper then follows no symbolic link at that directory or below it.
+var withinQuery = queryParam{name: "within", description: "A directory at the path or above it. The helper then follows no symbolic link at that directory or below it, so a name that became a link brings nothing from outside it."}
+
 var operations = map[string]operation{
 	"GET /v1/health": {id: "health", tag: "Info", summary: "Tell if the daemon answers.",
 		answers: []answer{{status: 200, desc: "The daemon answers.", json: healthAnswer{}}}},
@@ -254,7 +258,7 @@ var operations = map[string]operation{
 		answers: []answer{{status: 200, desc: "The pool with its new size.", json: sandbox.Pool{}}}, errors: []int{400, 404}},
 	"DELETE /v1/pools/{id}": {id: "deletePool", tag: "Pools", summary: "Delete a pool.",
 		answers: []answer{{status: 204, desc: "The pool and its waiting sandboxes are gone."}}, errors: []int{404}},
-	"GET /v1/sandboxes/{id}/files": {id: "readFile", tag: "Files", summary: "Download a file.", query: []queryParam{pathQuery},
+	"GET /v1/sandboxes/{id}/files": {id: "readFile", tag: "Files", summary: "Download a file.", query: []queryParam{pathQuery, withinQuery},
 		answers: []answer{{status: 200, desc: "The content of the file.", binary: true}}, errors: []int{400, 404}},
 	"PUT /v1/sandboxes/{id}/files": {id: "writeFile", tag: "Files", summary: "Upload a file.", body: "binary",
 		query:   []queryParam{pathQuery, {name: "mode", description: "The permission bits of the file, in octal, for example 644 or 755."}},
@@ -263,7 +267,7 @@ var operations = map[string]operation{
 		answers: []answer{{status: 204, desc: "The path is gone."}}, errors: []int{400, 404}},
 	"GET /v1/sandboxes/{id}/files/stat": {id: "statFile", tag: "Files", summary: "Describe one path.", query: []queryParam{pathQuery},
 		answers: []answer{{status: 200, desc: "The path.", json: entry{}}}, errors: []int{400, 404}},
-	"GET /v1/sandboxes/{id}/files/list": {id: "listDirectory", tag: "Files", summary: "List a directory.", query: []queryParam{pathQuery},
+	"GET /v1/sandboxes/{id}/files/list": {id: "listDirectory", tag: "Files", summary: "List a directory.", query: []queryParam{pathQuery, withinQuery},
 		answers: []answer{{status: 200, desc: "The entries of the directory.", json: entryList{}}}, errors: []int{400, 404}},
 	"POST /v1/sandboxes/{id}/files/mkdir": {id: "makeDirectory", tag: "Files", summary: "Make a directory.",
 		answers: []answer{{status: 204, desc: "The directory exists."}}, errors: []int{400, 404}},

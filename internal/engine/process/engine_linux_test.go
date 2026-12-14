@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -555,20 +557,21 @@ func TestTheEngineRefusesWhatItCannotConfine(t *testing.T) {
 		t.Errorf("asking for another user came back as %v, want a refusal that names the user", err)
 	}
 
-	// A program is named by its path: the launcher execs it and looks in no
-	// search path of its own, so a name alone would be started by nothing.
-	for _, argv := range [][]string{nil, {"sh", "-c", "id"}, {""}} {
+	// A process needs a program. A name without a slash is looked for on
+	// the PATH of the sandbox, so only no name at all is refused here;
+	// TestASessionFindsItsProgramAndStartsInItsDirectory has the look-up.
+	for _, argv := range [][]string{nil, {""}} {
 		stream, err := e.Exec(ctx, id, engine.ExecSpec{Argv: argv})
 		if err == nil {
 			stream.Close()
-			t.Errorf("%v was started in the sandbox, and it names no program by its path", argv)
+			t.Errorf("%v was started in the sandbox, and it names no program", argv)
 			continue
 		}
 		if !errors.Is(err, engine.ErrUnsupported) {
 			t.Errorf("starting %v came back as %v, want something a client is told it cannot have", argv, err)
 		}
-		if !strings.Contains(err.Error(), "path") {
-			t.Errorf("the refusal of %v does not say that a program is named by its path: %v", argv, err)
+		if !strings.Contains(err.Error(), "needs a program") {
+			t.Errorf("the refusal of %v does not say that a process needs a program: %v", argv, err)
 		}
 	}
 
@@ -900,6 +903,203 @@ func TestADaemonKilledInTheMiddleOfASnapshotLeavesNoSandboxStopped(t *testing.T)
 	}
 }
 
+// chainScript is a program whose process changes at each step: each step
+// starts the next one and ends, so a list of the processes and a signal to
+// each one is always a step behind it. Its first process stays and ignores
+// SIGCHLD, so no step waits to be collected. Each step adds a line to
+// alive.log; it takes about 3000 steps a second.
+const chainScript = `#!/bin/sh
+if [ "${1:-}" = step ]; then
+	[ -e stop ] && exit 0
+	echo x >>alive.log
+	sh "$0" step &
+	exit 0
+fi
+trap '' CHLD
+sh "$0" step &
+while [ ! -e stop ]; do sleep 0.1; done
+`
+
+// runIn starts a line of shell in a sandbox and leaves it running.
+func runIn(t *testing.T, e *Engine, id, line string) {
+	t.Helper()
+	stream, err := e.ExecPipes(context.Background(), id, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", line}})
+	if err != nil {
+		t.Fatalf("starting %q: %v", line, err)
+	}
+	if _, err := stream.Wait(context.Background()); err != nil {
+		t.Fatalf("waiting for %q: %v", line, err)
+	}
+	stream.Close()
+}
+
+// stillFor says that no process of the user runs, and that no process of it
+// starts, for the whole of a span.
+func stillFor(uid int, span time.Duration) error {
+	first, err := procsOf(uid)
+	if err != nil {
+		return err
+	}
+	end := time.Now().Add(span)
+	for time.Now().Before(end) {
+		if r, err := runningOf(uid); err != nil || len(r) > 0 {
+			return fmt.Errorf("processes of the sandbox run: %v (%v)", r, err)
+		}
+		now, err := procsOf(uid)
+		if err != nil {
+			return err
+		}
+		if len(now) > len(first) {
+			return fmt.Errorf("the sandbox has %d processes, and had %d when it stopped", len(now), len(first))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
+}
+
+// A program that starts a new process at each step and lets the old one end
+// ran through a stop that lists the processes and signals each one. The
+// stop is now one step that a fork cannot race, so each copy is of a
+// sandbox that stands still, or the copy is refused; and the program goes
+// on after each one.
+func TestASnapshotHoldsASandboxThatChangesItsProcessAtEachStep(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_chain")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	if err := os.WriteFile(filepath.Join(b.Dir, "chain"), []byte(chainScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(filepath.Join(b.Dir, "chain"), b.UID, b.GID); err != nil {
+		t.Fatal(err)
+	}
+	// Each step that ends is given to this process, which the engine made
+	// the subreaper; it collects them often, so that the ended steps do not
+	// fill the table of processes of the container between two sweeps.
+	collecting := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-collecting:
+				return
+			case <-time.After(time.Millisecond):
+				reapStrays()
+			}
+		}
+	}()
+	defer close(collecting)
+	runIn(t, e, id, "./chain </dev/null >/dev/null 2>&1 &")
+	defer os.WriteFile(filepath.Join(b.Dir, "stop"), nil, 0o644)
+	alive := filepath.Join(b.Dir, "alive.log")
+	lines := func() int { body, _ := os.ReadFile(alive); return strings.Count(string(body), "\n") }
+	waitFor(t, "the program to take its first steps", func() bool { return lines() > 100 })
+
+	e.held = func(b *Box) error { return stillFor(b.UID, 50*time.Millisecond) }
+	copies, refused := 0, 0
+	for round := 0; round < 20; round++ {
+		err := e.Commit(ctx, id, fmt.Sprintf("boxfork-snapshot:chain%d", round))
+		switch {
+		case err == nil:
+			copies++
+		case strings.Contains(err.Error(), "did not stop"):
+			refused++
+		default:
+			t.Fatalf("round %d: the copy failed for another reason: %v", round, err)
+		}
+		before := lines()
+		waitFor(t, "the program to go on after the copy", func() bool { return lines() > before+20 })
+	}
+	t.Logf("%d copies of a sandbox that stood still, %d refused", copies, refused)
+	// The program never waits for a disk, so each process of it stops at
+	// once and no copy is refused.
+	if refused > 0 {
+		t.Errorf("%d of 20 copies were refused because a program of the sandbox did not stop", refused)
+	}
+}
+
+// A busy sandbox, a build with a hundred processes, stops for a copy and
+// goes on after it: each of its processes runs again, and each one does its
+// work again.
+func TestASnapshotHoldsABusySandboxAndItCarriesOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_busy")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	runIn(t, e, id, `mkdir -p count; i=0; while [ $i -lt 100 ]; do (while :; do echo x >>count/$i; sleep 0.01; done) </dev/null >/dev/null 2>&1 & i=$((i+1)); done`)
+	waitFor(t, "the hundred programs to start", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 100 })
+	e.held = func(b *Box) error { return stillFor(b.UID, 20*time.Millisecond) }
+	if err := e.Commit(ctx, id, "boxfork-snapshot:busy"); err != nil {
+		t.Fatalf("the copy of a busy sandbox: %v", err)
+	}
+	size := func() int64 {
+		var n int64
+		filepath.WalkDir(filepath.Join(b.Dir, "count"), func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if info, err := d.Info(); err == nil {
+					n += info.Size()
+				}
+			}
+			return nil
+		})
+		return n
+	}
+	before := size()
+	waitFor(t, "every process of the sandbox to run again", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 100 && stoppedOf(b.UID) == 0 })
+	waitFor(t, "the programs to do their work again", func() bool { return size() > before+100*4 })
+}
+
+// stoppedOf counts the processes of a user that are stopped.
+func stoppedOf(uid int) int {
+	ps, _ := procsOf(uid)
+	n := 0
+	for _, p := range ps {
+		if procState(p.pid) == "T" {
+			n++
+		}
+	}
+	return n
+}
+
+// runningOrSleeping counts the processes of a user that are not stopped.
+func runningOrSleeping(uid int) (int, error) {
+	ps, err := procsOf(uid)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range ps {
+		if !p.zombie && procState(p.pid) != "T" {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// A failure after the stop lets every process of the sandbox carry on, and
+// not only the ones that the daemon started.
+func TestAFailureAfterTheStopLetsTheSandboxCarryOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_fault")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+	runIn(t, e, id, "sleep 900 </dev/null >/dev/null 2>&1 &")
+	waitFor(t, "the program to start", func() bool { n, _ := runningOrSleeping(b.UID); return n >= 2 })
+	e.held = func(*Box) error { return errors.New("a fault put in after the stop") }
+	if err := e.Commit(ctx, id, "boxfork-snapshot:fault"); err == nil || !strings.Contains(err.Error(), "a fault put in") {
+		t.Fatalf("the copy with a fault after the stop gave %v", err)
+	}
+	waitFor(t, "every process of the sandbox to carry on", func() bool {
+		n, _ := runningOrSleeping(b.UID)
+		return n >= 2 && stoppedOf(b.UID) == 0
+	})
+	if got := execLine(t, e, id, guest.Path, "version"); got != guest.Version {
+		t.Errorf("a command after the failed copy answered %q", got)
+	}
+}
+
 // procState is the letter /proc gives a process's state: "T" for one that
 // is stopped, "" for one that is gone.
 func procState(pid int) string {
@@ -1152,6 +1352,414 @@ func TestASessionThatIsClosedUnreadLeavesNoReaderBehind(t *testing.T) {
 	}
 	outW.Close()
 	errW.Close()
+}
+
+// A session finds its program on the PATH of the sandbox and starts in the
+// directory that it asks for, as boxfork run starts an agent of the
+// container in the copy of a project in the folder. The sandbox looks for
+// the program and enters the directory as its own user and under its own
+// rules, so a directory of another sandbox is no way in: the program does
+// not start at all.
+func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	a := createSandbox(t, e, "boxfork-sbx_cwda")
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_cwdb")
+	startSandbox(t, e, b)
+	dirA, dirB := boxOf(t, e, a).Dir, boxOf(t, e, b).Dir
+
+	// started runs a program in a sandbox, started in cwd, and gives back
+	// both outputs and the exit status.
+	started := func(id, cwd string, argv ...string) (string, int) {
+		t.Helper()
+		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting %q in %s: %v", argv, cwd, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", argv, err)
+		}
+		return string(out), code
+	}
+	// session runs one line of shell. The shell is named as a client names
+	// it, by a name and not by a path.
+	session := func(id, cwd, line string) (string, int) {
+		t.Helper()
+		return started(id, cwd, "sh", "-c", line)
+	}
+
+	if out, code := session(a, "", "mkdir work"); code != 0 {
+		t.Fatalf("making a directory in the folder: %d, %q", code, out)
+	}
+	work := filepath.Join(dirA, "work")
+	out, code := session(a, work, `pwd; echo "PWD=$PWD"; echo made >here`)
+	if code != 0 {
+		t.Fatalf("a session in %s ended with %d: %q", work, code, out)
+	}
+	if want := work + "\nPWD=" + work + "\n"; out != want {
+		t.Errorf("a session asked to start in %s said %q, want %q", work, out, want)
+	}
+	if got := read(t, filepath.Join(work, "here")); got != "made\n" {
+		t.Errorf("the file the session wrote where it started holds %q", got)
+	}
+
+	out, code = session(a, dirB, "pwd; ls")
+	if code == 0 {
+		t.Fatalf("a session of one sandbox started in the folder of another and said %q", out)
+	}
+	if !strings.Contains(out, "permission denied") || strings.Contains(out, dirB+"\n") {
+		t.Errorf("a session asked to start in the folder of another sandbox said %q, want the kernel's refusal and nothing of that folder", out)
+	}
+	// The same where the other sandbox opened its folder to every user:
+	// its mode lets the user in, and Landlock gives the sandbox no access.
+	if out, code := session(b, "", "chmod 777 ."); code != 0 {
+		t.Fatalf("opening the folder of the other sandbox: %d, %q", code, out)
+	}
+	out, code = session(a, dirB, "pwd; ls")
+	if code == 0 || !strings.Contains(out, "permission denied") || strings.Contains(out, dirB+"\n") {
+		t.Errorf("a session asked to start in a folder of another sandbox that is open to every user ended with %d and said %q, want no start and the kernel's refusal", code, out)
+	}
+
+	// A program of that name in the open folder comes first on the PATH.
+	// Its mode lets the user run it and Landlock does not, so the next one
+	// on the PATH runs, as execvp has it.
+	if out, code := session(b, "", `printf '#!/bin/sh\necho from-the-other-sandbox\n' >sh && chmod 755 sh`); code != 0 {
+		t.Fatalf("writing a program in the other sandbox: %d, %q", code, out)
+	}
+	stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"sh", "-c", "echo the-next-one"}, Env: []string{"PATH=" + dirB + ":/usr/bin:/bin"}})
+	if err != nil {
+		t.Fatalf("starting sh with the other folder first on the PATH: %v", err)
+	}
+	var got []byte
+	buf := make([]byte, 4096)
+	for {
+		n, _, err := stream.Next(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	code, err = stream.Wait(ctx)
+	stream.Close()
+	if err != nil || code != 0 || string(got) != "the-next-one\n" {
+		t.Errorf("sh with the other folder first on the PATH ended with %d (%v) and said %q, want the next sh on the PATH", code, err, got)
+	}
+	if _, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", "pwd"}, WorkingDir: "work"}); !errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("a directory that is not a path was taken, or refused as %v", err)
+	}
+
+	// A name that no directory of the PATH holds starts nothing, and the
+	// error output says where it was looked for.
+	out, code = started(a, "", "no-such-program-of-the-container", "--version")
+	if code == 0 || !strings.Contains(out, "no directory of the PATH of the sandbox") {
+		t.Errorf("a program that is not there ended with %d and said %q", code, out)
+	}
+	// A path with a slash is that path, from where the program starts.
+	if out, code := session(a, "", `printf '#!/bin/sh\necho from-the-folder\n' >work/tool && chmod 755 work/tool`); code != 0 {
+		t.Fatalf("writing a program in the folder: %d, %q", code, out)
+	}
+	if out, code := started(a, work, "./tool"); code != 0 || out != "from-the-folder\n" {
+		t.Errorf("./tool in %s ended with %d and said %q", work, code, out)
+	}
+}
+
+// The launcher uses what a client chose, the directory to start in and the
+// name and the PATH of the program, only after it is the sandbox: its user,
+// no new privileges, Landlock and the seccomp filter. Two uses show it.
+// The look-up runs as the user of the sandbox: a program in a directory
+// that only root can enter is not found, where root would find it and the
+// exec would then fail. And the directory to start in is checked where the
+// change of directory led, after the user: a folder of the engine that is
+// not the sandbox's own is no place to start, whatever its mode.
+func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	a := createSandbox(t, e, "boxfork-sbx_ordera")
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_orderb")
+	startSandbox(t, e, b)
+
+	run := func(id, cwd string, env []string, argv ...string) (string, int) {
+		t.Helper()
+		stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: argv, Env: env, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting %q: %v", argv, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", argv, err)
+		}
+		return string(out), code
+	}
+
+	rootOnly := filepath.Join(t.TempDir(), "root-only")
+	if err := os.Mkdir(rootOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rootOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootOnly, "held-by-root"), []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, code := run(a, "", []string{"PATH=" + rootOnly}, "held-by-root")
+	if code == 0 || !strings.Contains(out, "no directory of the PATH of the sandbox") || strings.Contains(out, "permission denied") {
+		t.Errorf("a program that only root can reach ended with %d and said %q, want the look-up of the user of the sandbox, which finds nothing", code, out)
+	}
+
+	if out, code := run(b, "", nil, "sh", "-c", "chmod 777 ."); code != 0 {
+		t.Fatalf("opening the folder of the other sandbox: %d, %q", code, out)
+	}
+	out, code = run(a, boxOf(t, e, b).Dir, nil, "sh", "-c", "echo started")
+	if code == 0 || strings.Contains(out, "started") || !strings.Contains(out, "permission denied") {
+		t.Errorf("a session in a folder that its mode opens and Landlock does not ended with %d and said %q, want no start", code, out)
+	}
+}
+
+// A program of a sandbox can swap a directory or a file of its folder for a
+// link while a snapshot copies the folder, and a program that slipped past
+// the stop does it in the middle of the copy. The copy follows no link, so
+// nothing from outside the folder gets into it, however many times the
+// program tries. It needs no root: the copy runs as this user here.
+func TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	src := filepath.Join(base, "folder")
+	for _, d := range []string{filepath.Join(outside, "dir"), filepath.Join(src, "swap")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const secret = "a file of the daemon, outside the folder\n"
+	for path, body := range map[string]string{
+		filepath.Join(outside, "key"):        secret,
+		filepath.Join(outside, "dir", "key"): secret,
+		filepath.Join(src, "swap", "key"):    "of the sandbox\n",
+		filepath.Join(src, "key"):            "of the sandbox\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The program: a directory and a file of the folder, each swapped for
+	// a link to the same name outside it, and back, without end.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dir, file := filepath.Join(src, "swap"), filepath.Join(src, "key")
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			os.Rename(dir, dir+".away")
+			os.Symlink(filepath.Join(outside, "dir"), dir)
+			os.Rename(file, file+".away")
+			os.Symlink(filepath.Join(outside, "key"), file)
+			for i := 0; i < 50; i++ {
+				runtime.Gosched()
+			}
+			os.Remove(dir)
+			os.Rename(dir+".away", dir)
+			os.Remove(file)
+			os.Rename(file+".away", file)
+		}
+	}()
+	defer func() { close(stop); <-done }()
+
+	uid, gid := os.Getuid(), os.Getgid()
+	links := 0
+	for round := 0; round < 3000; round++ {
+		to := filepath.Join(base, "copy", strconv.Itoa(round))
+		if err := copyTree(src, to, uid, gid); err != nil {
+			t.Fatalf("round %d: the copy failed: %v", round, err)
+		}
+		err := filepath.WalkDir(to, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				links++
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if string(body) == secret {
+				return fmt.Errorf("%s of the copy holds the file from outside the folder", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+	}
+	if links == 0 {
+		t.Fatal("no copy caught a link, so the program never swapped in the middle of one and this test proves nothing")
+	}
+}
+
+// A session and a command of the helper keep to one rule for the directory
+// they start in: not in a folder of the engine that is not the sandbox's
+// own, such as the folder of another sandbox that opened it to every user,
+// and anywhere else, / and /tmp included. A volume of the sandbox is its
+// own.
+func TestASessionAndACommandStartWhereTheRuleLetsThem(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	if _, err := e.CreateVolume(ctx, "v", nil); err != nil {
+		t.Fatal(err)
+	}
+	roots := filepath.Join(t.TempDir(), "roots")
+	if err := os.Mkdir(roots, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(roots), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mount := filepath.Join(roots, "vol")
+	a := createSandbox(t, e, "boxfork-sbx_rulea", func(s *engine.CreateSpec) { s.Mounts = []engine.Mount{{Volume: "v", Path: mount}} })
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_ruleb")
+	startSandbox(t, e, b)
+	dirB := boxOf(t, e, b).Dir
+	if err := os.Chmod(dirB, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	// session starts pwd as a terminal session does; command, as a command
+	// of a client does, through the helper's run.
+	session := func(cwd string) (string, bool) {
+		stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting a session in %s: %v", cwd, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		return string(out), err == nil && code == 0
+	}
+	command := func(cwd string) (string, bool) {
+		stream, err := e.Exec(ctx, a, engine.ExecSpec{Argv: []string{guest.Path, "run"}})
+		if err != nil {
+			t.Fatalf("starting the helper's run: %v", err)
+		}
+		defer stream.Close()
+		spec, _ := json.Marshal(guest.RunSpec{Argv: []string{"pwd"}, Cwd: cwd})
+		guest.WriteFrame(stream.Stdin, guest.FrameSpec, spec)
+		guest.WriteFrame(stream.Stdin, guest.FrameStdinEOF, nil)
+		var out []byte
+		for {
+			typ, p, err := guest.ReadFrame(stream.Stdout)
+			if err != nil {
+				return string(out), false
+			}
+			switch typ {
+			case guest.FrameStdout:
+				out = append(out, p...)
+			case guest.FrameExit:
+				var x guest.Exit
+				json.Unmarshal(p, &x)
+				if x.Error != "" {
+					out = append(out, x.Error...)
+				}
+				return string(out), x.Error == "" && x.ExitCode == 0
+			}
+		}
+	}
+	for name, start := range map[string]func(string) (string, bool){"a session": session, "a command": command} {
+		for _, cwd := range []string{"/", "/tmp", mount} {
+			if out, ok := start(cwd); !ok {
+				t.Errorf("%s did not start in %s: %q", name, cwd, out)
+			}
+		}
+		out, ok := start(dirB)
+		if ok || strings.Contains(out, dirB+"\n") || !strings.Contains(out, "permission denied") {
+			t.Errorf("%s in the folder of another sandbox that is open to every user gave %v and %q, want no start and the refusal", name, ok, out)
+		}
+	}
+}
+
+// A copy of a folder keeps the time of change of each file, directory and
+// link, as a build tool that reads them expects of a snapshot, a fork and a
+// reset. It needs no root.
+func TestACopyKeepsTheTimeOfEachEntry(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "folder")
+	if err := os.MkdirAll(filepath.Join(src, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "dir", "file"), []byte("of the sandbox\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("dir/file", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2020, 3, 4, 5, 6, 7, 800000000, time.UTC)
+	var st syscall.Stat_t
+	if err := syscall.Lstat(filepath.Join(src, "link"), &st); err != nil {
+		t.Fatal(err)
+	}
+	st.Atim, st.Mtim = syscall.NsecToTimespec(old.UnixNano()), syscall.NsecToTimespec(old.Add(time.Hour).UnixNano())
+	if err := setTimes(filepath.Join(src, "link"), &st, true); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []string{filepath.Join(src, "dir", "file"), filepath.Join(src, "dir"), src} {
+		at := old.Add(time.Duration(i+2) * time.Hour)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := filepath.Join(base, "copy")
+	if err := copyTree(src, to, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".", "dir", "dir/file", "link"} {
+		a, errA := os.Lstat(filepath.Join(src, rel))
+		b, errB := os.Lstat(filepath.Join(to, rel))
+		if errA != nil || errB != nil {
+			t.Fatalf("%s: %v, %v", rel, errA, errB)
+		}
+		if !a.ModTime().Equal(b.ModTime()) {
+			t.Errorf("%s changed at %v, and its copy at %v", rel, a.ModTime(), b.ModTime())
+		}
+	}
 }
 
 // newEngine is an engine on a folder of its own, for a test that needs one

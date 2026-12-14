@@ -378,7 +378,7 @@ func TestAFileBeingReadKeepsItsSandbox(t *testing.T) {
 	if _, err := e.m.WriteFile(ctx, sb.ID, path, 0o644, strings.NewReader("contents")); err != nil {
 		t.Fatal(err)
 	}
-	r, _, err := e.m.ReadFile(ctx, sb.ID, path)
+	r, _, err := e.m.ReadFile(ctx, sb.ID, path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

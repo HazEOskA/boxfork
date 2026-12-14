@@ -14,6 +14,16 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
   It gives each route of `/v1` with the fields of its request and of its answer, the statuses, the error codes and the API key.
   A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
   A test makes the file from the code and fails when the two differ. A second test holds it against the answers of a test daemon, and `make docs-check` holds it against the reference page.
+- `boxfork run` works with a daemon of the process isolation mode ([#155](https://github.com/mvplab-ai/boxfork/issues/155)).
+  The agent is a program of the container of the daemon, and the command installs nothing and runs nothing as root.
+  If the program is not on the `PATH` of the sandbox, the command stops before the copy and says what to install in the container.
+  The project goes to `work` in the folder of the sandbox, and a setup line runs as the user of the sandbox.
+
+  The snapshot of a setup is a copy of the folder. The first line of such a run says that the sandbox shares the kernel of the container.
+  [A run in the process isolation mode](docs/reference/cli.md#a-run-in-the-process-isolation-mode) gives each flag, and [decision 40](docs/decisions.md#40-boxfork-run-in-the-process-isolation-mode-an-agent-of-the-container-the-project-in-work-of-the-folder-and-a-launcher-that-enters-a-directory-and-finds-a-program) gives the reason.
+- In the process isolation mode, a terminal session starts in its `cwd`. It finds a program by its name on the `PATH` of the sandbox.
+  `boxfork shell --cwd <dir>` and `boxfork shell <id> -- <program>` thus work in that mode as well.
+  The launcher does both as the user of the sandbox, after Landlock. The helper is now version 8.
 
 - Environments for reinforcement learning and evaluation in the Python SDK: `Env` with `reset()` and `step(action)` on a sandbox, and `VecEnv` for N environments at the same time ([#15](https://github.com/mvplab-ai/boxfork/issues/15)).
   You give a function that brings a fresh sandbox to the start state, and a function that runs one action and returns a `Step`.
@@ -161,6 +171,25 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Fixed
 
+- `boxfork run --out` and `boxfork cp` of a directory follow no link of the sandbox.
+  Before, a program in the sandbox changed a file to a link after the listing.
+  The copy then got the file that the link named.
+  The routes `GET /v1/sandboxes/{id}/files` and `GET /v1/sandboxes/{id}/files/list` take the new parameter `within` for that rule.
+  A sandbox that an earlier build made keeps its helper, which follows such a link.
+- `boxfork run --out` and `boxfork cp` of a directory leave a file or a directory whose name holds a control character in the sandbox.
+  Before, `ls` printed such a name on your terminal as it was, and the name set the title and the colors of the terminal.
+- `boxfork run --out` and `boxfork cp` of a directory leave a name that is not UTF-8 in the sandbox, and go on.
+  Before, such a name stopped the copy, and the printed command that gets the work stopped the same way.
+- `boxfork cp` copies a volume of a sandbox of the process isolation mode from the path of its mount.
+- In the process isolation mode, the daemon stops a sandbox for a copy of its folder in one step that a fork cannot race.
+  Before, a program that started a new process at each step ran on through the copy. A sandbox that does not stop within 1 second is not copied.
+  The copy keeps the time of each file, directory and link.
+- In the process isolation mode, a snapshot, a fork, a reset and a wake copy the folder of a sandbox without a link.
+  Before, a process that ran past the stop changed a directory to a link in the middle of the copy.
+  The copy then followed the link as root.
+- In the process isolation mode, the launcher refuses a spec with a field that it does not know, and starts nothing.
+  A session and a command start in no folder of the engine that is not the folder of the sandbox or one of its volumes.
+  It tries the next program on the `PATH` where Landlock refuses one.
 - The async Python client read an end of a bridge with a reset right after it as an ordinary end. That end is a FIN, or over HTTPS an end without the goodbye of TLS.
   It now asks for the state of the connection at the end, as the sync client does, in `recv` and in `forward`.
 - A signal sometimes made `boxfork shell` print `boxfork: context canceled`, when it came before the answer of the daemon.

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -235,10 +236,10 @@ func init() {
 			fl.StringVar(&opt.image, "image", "", "image to start from, in the place of a recipe; needs the program after --")
 			fl.StringVar(&opt.setup, "setup", "", "one line of shell that installs the program in that image")
 			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again and keep the result as one more snapshot; the snapshot that is there stays, the next run uses the newest, and boxfork rmsnapshot removes the others")
-			fl.StringVar(&opt.dir, "dir", "", "directory to copy to /work (default: this directory)")
+			fl.StringVar(&opt.dir, "dir", "", "directory to copy to /work, or to work in the folder of a sandbox of the process isolation mode (default: this directory)")
 			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
 			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
-			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
+			fl.StringVar(&opt.out, "out", "", "copy the work (/work, or work in the folder of a sandbox of the process isolation mode) into this directory when the program ends; it must be empty or missing")
 			fl.BoolVar(&opt.withGit, "with-git", false, "copy each git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: 4h, or the most this daemon permits)")
@@ -830,10 +831,28 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string, lim copyLi
 		return fmt.Errorf("the sandbox said nothing about %s for %v", shown(srcPath), lim.stall)
 	case err != nil:
 		return fmt.Errorf("reading %s of the sandbox: %s", shown(srcPath), fromSandbox(err))
-	case e.Type == "dir":
+	case e.Type == "dir", e.Type == "symlink" && isVolume(ctx, c, srcID, srcPath):
 		return copyTreeOut(ctx, c, srcID, srcPath, dst, lim)
 	}
 	return oneFileOut(ctx, c, srcID, srcPath, dst, lim)
+}
+
+// isVolume reports whether a path of a sandbox is where it mounts a volume.
+// In the process isolation mode a volume is a link that the daemon made at
+// that path, in a folder that only root changes, to the folder of the
+// volume, so the path is a link and the volume is a tree. The daemon's
+// record of the sandbox says which paths those are.
+func isVolume(ctx context.Context, c *client.Client, id, at string) bool {
+	sb, err := c.Get(ctx, id)
+	if err != nil {
+		return false
+	}
+	for _, m := range sb.Volumes {
+		if path.Clean(m.Path) == path.Clean(at) {
+			return true
+		}
+	}
+	return false
 }
 
 // copyTreeIn copies a directory of this machine into a sandbox, with the

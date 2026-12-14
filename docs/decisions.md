@@ -35,7 +35,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
-| 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
+| 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 40 adds `boxfork run`. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
 | 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
@@ -47,6 +47,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
 | 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
 | 39 | Environments with `reset()` and `step()` in the Python SDK: a new sandbox for each episode, and a vector that truncates the episode of a failed environment | Accepted on 13 December 2026 |
+| 40 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1168,7 +1169,7 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   A volume is a folder of the machine, which a sandbox reaches at the path of the mount through a link.
 - A sandbox writes only in its folder and its writable volumes. Each sandbox, in each mode, reports `workdir`, the directory where a command starts.
   The daemon refuses a file request that writes outside those paths, and the message names the folder.
-  `boxfork run` copies a project into `/work`, so the CLI refuses it against a daemon of this mode.
+  `boxfork run` copies a project into `/work`, so the CLI refused it against a daemon of this mode until decision 40.
 - Each sandbox gets a range of TCP ports of its own, and `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give it.
   A sandbox without a network connects to no TCP port at all.
 - The daemon needs root in its container, Landlock that the kernel enforces, a seccomp filter and `/proc`.
@@ -1930,3 +1931,115 @@ An environment of OpenEnv is a server on port 8000 in the image. Here, the envir
 - `close()` waits for each call of `start` and `act` in progress. A call that does not use its sandbox, for example a call to a model, delays `close()`.
 - A create whose answer never arrived can make its sandbox after `close()` read the list. That sandbox stays until its timeout.
 - Each `close()` lists all sandboxes of the daemon one time.
+
+## 40. `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program
+
+**Context.** Decision 28 made a mode for a container that you rent, and the CLI refused `boxfork run` against it.
+A run installs the agent as root in an image, and it copies the project into `/work`.
+In that mode a sandbox has no image and runs nothing as root. It writes only in its folder.
+
+So a person on a rented GPU container did the three steps of a run by hand.
+Issue [#155](https://github.com/mvplab-ai/boxfork/issues/155) asks for the command in that mode.
+
+The engine of the mode had two more limits. Its launcher started each process in the folder of the sandbox.
+It also started only a program that a path names.
+So a terminal session with another `cwd`, or with a program by its name, was refused.
+`boxfork shell <id> -- claude` was thus refused too, and the old refusal of a run told the person to use it.
+
+**Decision.**
+
+- The CLI reads the isolation from `GET /v1/info`. In the process isolation mode a recipe gets the image `process:local` and no setup line.
+- The agent is a program of the container. Before the setup and the copy, the command runs `command -v` in the sandbox, as its user.
+  If the program is not there, the command stops with status 1 and removes the sandbox.
+  The message names the program and what to install in the container: for a recipe, its setup line.
+- The project goes to `work` in the folder of the sandbox, which the sandbox reports as `workdir`.
+  The session starts there, and `--out`, the end of the run and the printed `boxfork cp` read it.
+- A setup line of the person runs as the user of the sandbox, in its folder.
+  Its snapshot is a copy of the folder. The cache has the same mark as on a daemon with images, and the next run of the same line starts from it.
+- The first line of such a run says that the sandbox shares the kernel of the container. A run on a daemon of another mode does not say it.
+- The launcher `guest confine` gets the field `cwd` in its spec.
+  After the user and Landlock, it enters that directory. Then it finds a program without a `/` on the `PATH` of the environment of the spec, as that user.
+  The engine now refuses only a `cwd` that is not an absolute path, and a process with no program. The helper is version 8.
+- The launcher uses the `cwd`, the name and the `PATH` only after all of its steps.
+  These are the user, no new privileges, Landlock and the seccomp filter.
+  It tries each program of that name on the `PATH` in turn, as `execvp` does.
+  It refuses a spec with a field that it does not know.
+- A session and a command keep to one rule for the directory to start in, after each link of its path.
+  Below the folder of the engine, only the folder of the sandbox and its volumes are permitted. Each other directory is permitted.
+- The command takes an answer of `command -v` only where the answer is an absolute path.
+- Each copy of a folder of this mode follows no link: a snapshot, a fork, a reset, a wake and a copy that `Tag` makes.
+  The copy opens each name through the descriptor of its directory, with `O_NOFOLLOW`, and it keeps the times of each entry.
+- The daemon stops a sandbox for a copy in one step: a process of its user calls `kill(-1, SIGSTOP)`.
+  A sandbox with a process that does not stop within 1 second is not copied, and each way out lets the sandbox carry on.
+- The copy out of a sandbox, for `--out` and for `boxfork cp` of a directory, gives the directory of the work as `within`.
+  It gives it to each listing and each read.
+  The helper then follows no link at that directory or below it. A volume of this mode is the one link that it follows, at the top only.
+  In each mode, the copy leaves a file or a directory in the sandbox whose name holds a control character or is not UTF-8.
+- Each flag of a run works the same, or the daemon refuses it and says why: `--image` other than `process:local`, `--cpus` and `--memory-mb`.
+  [reference/cli.md](reference/cli.md#a-run-in-the-process-isolation-mode) gives the table.
+
+**Reason.**
+
+- **The launcher, and not a shell in the CLI.** The two limits of the launcher had no reason in the mode.
+  The launcher enters the directory and finds the program after the user and Landlock.
+  So the directory and the search give the sandbox no access that it did not have.
+  `boxfork shell --cwd` and `boxfork shell <id> -- <program>` then work in the mode as well.
+- **`work`, and not the folder itself.** The folder is also the home of the program, and an agent keeps its login and its caches there.
+  A copy of the project in the folder mixes the two, and `--out` then brings the login of the agent out with the work.
+- **The check before the copy.** A program that the container does not have is the first failure of most people.
+  The check says what to install before a large project is copied for nothing.
+- **The check in the sandbox.** The session finds the program there, with the `PATH` of the sandbox and its rules, and not on the machine of the person.
+- **The line one time, and first.** The person reads it before the agent can do anything. A daemon with gVisor needs no such line.
+- **The order of the launcher.** A value that a client chose reaches the program only after the sandbox has all of its limits.
+  The look-up then reaches no file that the sandbox cannot reach.
+- **A rule for the directory, and not a read of it.** Landlock does not govern a change of directory, so a check is needed.
+  A read under Landlock refused `/` and `/tmp`, which are on the way to the folder of the engine, and which a command can use.
+  The rule keeps a program only out of the folders of the engine that are not the sandbox's own.
+- **A strict spec.** A later field can make the confinement stronger, as `cwd` did. A launcher that dropped such a field without a word confines less than the daemon asked.
+- **A stop in one step.** A list of the processes and a signal to each one is a step behind a program that starts a new process at each step.
+  The kill to -1 of the kernel reaches each process of the user in one pass, and it undoes a fork that is under way.
+  It runs as the user of the sandbox, so it reaches no other process.
+- **A copy that does not depend on the stop.** A process can still run past the stop, for example one that waits for a disk.
+  A copy by path then follows a link that such a process put in.
+  So the API key of the daemon can get into a snapshot.
+  A copy by descriptor holds whatever the processes do. The stop makes the copy a copy of one moment.
+- **`within`, and not a read that never follows a link.** A client that reads `/etc/os-release` of an image gets the file that the link names, and many images have such links.
+  So only the copy out asks for the rule, with a new parameter that an earlier daemon ignores.
+- **A name with a control character stays.** `ls` and a shell print a name of the disk as it is.
+  A name that sets the title of a terminal is thus a way from the sandbox to the terminal of the person.
+
+**Cost.**
+
+- The check needs `/bin/sh` in the container. Without it, the command stops and gives the reason.
+- The command does not look for two programs, and the session finds them itself.
+  The first is a path with a `/` that does not start at `/`, which is a program of the project.
+  The second is each program of a run whose `--env` gives `PATH`.
+  A value of `--env` goes into no other request.
+  A program that the session does not find ends the session with the status 1 of the launcher, and not with 127.
+- Each sandbox has a folder of its own. A path of the folder that a setup line wrote into a file is thus wrong in the next run.
+  A program that the setup line installs in the folder is not on the `PATH` of the sandbox.
+  The person names such a program by a path or through a shell.
+- The snapshot of a setup holds each file that the setup wrote in the home, as on a daemon with images.
+- A daemon of this mode refuses `--cpus` and `--memory-mb`, so a run cannot ask for either.
+- A daemon and a launcher of two builds can disagree about the spec.
+  Where the spec of the daemon has a field that the launcher does not know, the launcher starts nothing.
+  They are one build in practice: the daemon puts its own launcher on the machine at its start, before the first process of any sandbox.
+  Only a launcher that another hand put there meets the refusal.
+- `within` needs the helper and the daemon of this build. A sandbox that an earlier build made keeps its helper, which follows each link.
+- The cache of a setup line is shared. Each client with the API key can list it and remove it.
+  Such a client can also make a snapshot with its mark, and the next run starts from that snapshot.
+- A file whose name holds a control character or is not UTF-8 does not come out, also where the person wants it. `boxfork shell` and `boxfork exec` can rename it.
+  A name that holds U+FFFD itself stays as well, because a listing gives a byte that is not UTF-8 as U+FFFD.
+- A sandbox with a process in a long wait of the kernel cannot be copied until that wait ends.
+- The copy keeps no extended attribute and no access control list.
+
+**Other choices.**
+
+- The project in the folder itself. Not selected: see the reason above.
+- A shell around the program in the CLI, `sh -c 'cd work && exec "$@"'`, with no change of the engine.
+  Not selected: it goes around two limits that have no reason in the mode, and `boxfork shell` keeps both.
+- The CLI starts the path that `command -v` gives, with no search in the launcher.
+  Not selected: a run with `--env PATH` then needs the value of `--env` in a second request.
+- A setup line of a recipe that installs the agent as the user of the sandbox, for example `npm install --prefix`.
+  Not selected: the issue asks for a program of the container, and the `PATH` of a sandbox does not hold its folder.
+- A refusal of the run, as before. Not selected: the three steps by hand are the steps of the command, without its rules for the copy and the end.

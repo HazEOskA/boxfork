@@ -233,6 +233,44 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	return r, nil
 }
 
+// signalAll sends a signal to every process of a sandbox in one step: the
+// helper's signal command, started through the launcher as the sandbox's
+// own user and with its confinement, calls kill(-1), which the kernel gives
+// to each process of that user in one pass that a fork cannot race (see
+// runSignal in internal/guest/signal.go). sig is STOP or CONT.
+//
+// It is started while the sandbox takes no command (frozen), so it is not
+// one of the sandbox's processes in procs: it ends before the call returns,
+// and nothing else waits for it.
+func (e *Engine) signalAll(b *Box, sig string) error {
+	cmd, specR, specW, err := launcher([]string{guest.Path, "signal", sig})
+	if err != nil {
+		return err
+	}
+	defer specW.Close()
+	said := &safeBuffer{}
+	cmd.Stderr = said
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	started.starting.Lock()
+	err = cmd.Start()
+	if err == nil {
+		started.add(cmd.Process.Pid)
+	}
+	started.starting.Unlock()
+	specR.Close()
+	if err != nil {
+		return fmt.Errorf("starting the signal to sandbox %s: %w", b.Name, err)
+	}
+	specW.Write(guest.EncodeConfineSpec(b.confine(nil, false)))
+	specW.Close()
+	err = cmd.Wait()
+	started.drop(cmd.Process.Pid)
+	if err != nil {
+		return fmt.Errorf("signalling the processes of sandbox %s: %w: %s", b.Name, err, strings.TrimSpace(said.text()))
+	}
+	return nil
+}
+
 // startInit starts a sandbox's first process: the helper's init, which
 // collects the sandbox's processes that lose their parent.
 func (e *Engine) startInit(b *Box) (proc, error) {
@@ -315,16 +353,16 @@ func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, er
 	if n.frozen {
 		return nil, errSaving(b)
 	}
-	if spec.WorkingDir != "" && spec.WorkingDir != b.Dir {
-		return nil, fmt.Errorf("%w: in the process isolation mode the working directory of a sandbox is its folder, %s, and not %s", engine.ErrUnsupported, b.Dir, spec.WorkingDir)
+	if spec.WorkingDir != "" && !strings.HasPrefix(spec.WorkingDir, "/") {
+		return nil, fmt.Errorf("%w: a process of a sandbox starts in a directory named by its path, and %q is not one", engine.ErrUnsupported, spec.WorkingDir)
 	}
 	// Whatever is asked for runs through the launcher as the sandbox's own
-	// user, so the program itself is not this engine's business. It has to
-	// be named by a path: the launcher execs it and looks in no search
-	// path of its own.
+	// user, so the program itself is not this engine's business. A name
+	// without a slash is looked for on the PATH of the sandbox, by the
+	// launcher and as that user, as a shell looks for it.
 	argv := spec.Argv
-	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") {
-		return nil, fmt.Errorf("%w: a process of a sandbox is started by its path, and %v is not one", engine.ErrUnsupported, argv)
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf("%w: a process of a sandbox needs a program, and %v names none", engine.ErrUnsupported, argv)
 	}
 	if argv[0] == guest.Path && len(argv) > 1 {
 		switch argv[1] {
@@ -471,7 +509,7 @@ func (e *Engine) Exec(_ context.Context, id string, spec engine.ExecSpec) (*engi
 		io.Copy(errBuf, errR)
 		errR.Close()
 	}()
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), inR, outW, errW, nil)
 	// The ends the process holds are the process's own from here on.
 	inR.Close()
 	outW.Close()
@@ -514,7 +552,7 @@ func (e *Engine) ExecPipes(_ context.Context, id string, spec engine.ExecSpec) (
 		outW.Close()
 		return nil, err
 	}
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), inR, outW, errW, nil)
 	inR.Close()
 	outW.Close()
 	errW.Close()
@@ -562,7 +600,7 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 		slave.Close()
 		return nil, fmt.Errorf("setting the size of the sandbox's terminal: %w", err)
 	}
-	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), nil, nil, nil, slave)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env, spec.WorkingDir), nil, nil, nil, slave)
 	// The terminal belongs to the program from here on. This daemon holds
 	// only the other end of it.
 	slave.Close()

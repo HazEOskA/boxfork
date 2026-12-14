@@ -1,9 +1,15 @@
 package guest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 )
 
 // The launcher of the process isolation mode.
@@ -33,6 +39,17 @@ type ConfineSpec struct {
 	// Dir is the sandbox's folder: the working directory and the home of
 	// everything that runs in the sandbox.
 	Dir string `json:"dir"`
+	// Cwd is the directory the target starts in, where it is not Dir: a
+	// session that a client started in a directory of its own. The launcher
+	// enters it as the sandbox's user and under Landlock, so it is no right
+	// of its own: a directory that user may not enter stops the target, and
+	// one it may enter is no more open to it for being where it starts.
+	Cwd string `json:"cwd,omitempty"`
+	// Private is the folder of the engine: the folders of all sandboxes,
+	// the snapshots and the volumes. No process of this sandbox starts in a
+	// directory below it, except below a path of Write or Read that is
+	// below it too: the sandbox's own folder and its volumes. See StartRule.
+	Private string `json:"private,omitempty"`
 	// Write are the paths the sandbox may write under, Read the paths it
 	// may read and run, and Devices the device files it may read, write
 	// and send an ioctl to. A path that is not under one of them cannot
@@ -95,6 +112,77 @@ const ConfineSpecFD = 3
 // kilobytes; a spec that runs on past this is not one the daemon wrote.
 const maxConfineSpec = 1 << 20
 
+// StartRule is where a process of a sandbox may start: in each directory
+// outside Private, and below Private only below one of Own that is below
+// Private as well. The directory is the one that a path names after each
+// link in it is followed.
+//
+// Landlock does not govern a change of directory, so a user enters each
+// directory that its mode lets it enter, the folder of another sandbox that
+// opened it to every user among them. The sandbox has no access there, and
+// the rule keeps a program from starting there all the same.
+type StartRule struct {
+	Private string   `json:"private"`
+	Own     []string `json:"own"`
+}
+
+// Refuses reports whether no process of the sandbox may start in dir.
+func (r StartRule) Refuses(dir string) bool {
+	if r.Private == "" || !below(dir, r.Private) {
+		return false
+	}
+	for _, p := range r.Own {
+		if below(p, r.Private) && below(dir, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// below reports whether path is dir or a path below it.
+func below(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// startRuleEnv carries the start rule from the launcher to a helper that
+// starts commands itself, which unsets it at once (loadStartRule).
+const startRuleEnv = "BOXFORK_START_RULE"
+
+// startRule is the rule of this helper, where the launcher gave it one.
+var startRule StartRule
+
+// loadStartRule reads the rule that the launcher gave this helper, and
+// takes it out of the environment, so that no command of the sandbox gets
+// it.
+func loadStartRule() {
+	raw, ok := os.LookupEnv(startRuleEnv)
+	if !ok {
+		return
+	}
+	os.Unsetenv(startRuleEnv)
+	json.Unmarshal([]byte(raw), &startRule)
+}
+
+// startDir checks the directory that a command of the helper starts in
+// against the rule of the launcher. It resolves the links of the path as
+// the user of the sandbox; a link that the sandbox swaps after this check
+// can still take the command to another directory, where the sandbox has
+// no access either.
+func startDir(dir string) error {
+	if startRule.Private == "" || dir == "" {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		// The start itself says why such a directory is no place to start.
+		return nil
+	}
+	if startRule.Refuses(resolved) {
+		return fmt.Errorf("entering %s to start in it: %w", dir, syscall.EACCES)
+	}
+	return nil
+}
+
 // EncodeConfineSpec packs a spec for the launcher's descriptor.
 func EncodeConfineSpec(spec ConfineSpec) []byte {
 	b, _ := json.Marshal(spec)
@@ -102,10 +190,24 @@ func EncodeConfineSpec(spec ConfineSpec) []byte {
 }
 
 // DecodeConfineSpec unpacks what EncodeConfineSpec wrote.
+//
+// A field that this launcher does not know is refused, and the launcher
+// then starts nothing. A later field can tighten the confinement, as cwd
+// changed where a program starts, and a launcher of an earlier build that
+// dropped it would run the program with less than the daemon asked for.
+// The daemon puts its own launcher on the machine before it starts a
+// process, so the two are one build; a refusal here is a launcher that
+// some other hand put there.
 func DecodeConfineSpec(raw []byte) (ConfineSpec, error) {
 	var spec ConfineSpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&spec); err != nil {
 		return ConfineSpec{}, fmt.Errorf("the confinement spec cannot be read: %w", err)
+	}
+	// One spec and nothing after it, as json.Unmarshal had it.
+	if _, err := d.Token(); err != io.EOF {
+		return ConfineSpec{}, errors.New("the confinement spec cannot be read: it holds more than one spec")
 	}
 	return spec, nil
 }
@@ -153,6 +255,8 @@ func checkConfineSpec(spec ConfineSpec) error {
 		return fmt.Errorf("the confinement spec names user %d and group %d; nothing of a sandbox runs as root", spec.UID, spec.GID)
 	case spec.Dir == "" || spec.Dir[0] != '/':
 		return fmt.Errorf("the confinement spec names %q as the sandbox's folder, which is not an absolute path", spec.Dir)
+	case spec.Cwd != "" && spec.Cwd[0] != '/':
+		return fmt.Errorf("the confinement spec names %q as the directory to start in, which is not an absolute path", spec.Cwd)
 	case len(spec.Read) == 0:
 		return fmt.Errorf("the confinement spec names no path the sandbox may read, so nothing in it could run")
 	case spec.AnyPort && !spec.Network:
