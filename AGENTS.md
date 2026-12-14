@@ -14,6 +14,8 @@ Do not lower this bar to make a change pass:
 - **Compatibility.** A new daemon works with old clients, old helpers in sandboxes that run, and old state files.
   Do not remove or rename a route, a field or an error code of the HTTP API. Do not change the meaning of a frame or a helper command.
   Add a field of the state file with `omitempty`. See [Compatibility](CONTRIBUTING.md#compatibility).
+- **The OpenAPI file.** A change to a route, a field or an error code of the HTTP API changes [docs/reference/openapi.json](docs/reference/openapi.json).
+  `make test-go` then fails, and the message names each difference. Run `go test ./internal/api -run TestOpenAPIFile -update`, read the change of the file, and change [docs/reference/http-api.md](docs/reference/http-api.md) to match. `make docs-check` compares the two.
 - **Documentation.** Change the documentation in the same pull request as the code.
   All pages follow ASD-STE100 as [docs/STYLE.md](docs/STYLE.md) gives it. `make docs-check` must pass.
   Take each statement from the code, and give the source file as a link.

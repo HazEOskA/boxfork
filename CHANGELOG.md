@@ -10,6 +10,11 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- An OpenAPI file of the HTTP API, [docs/reference/openapi.json](docs/reference/openapi.json), in OpenAPI 3.1 JSON ([#152](https://github.com/mvplab-ai/boxfork/issues/152)).
+  It gives each route of `/v1` with the fields of its request and of its answer, the statuses, the error codes and the API key.
+  A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
+  A test makes the file from the code and fails when the two differ. A second test holds it against the answers of a test daemon, and `make docs-check` holds it against the reference page.
+
 - The client for macOS in each release: `boxfork-darwin-arm64.tar.gz` for an Apple chip and `boxfork-darwin-amd64.tar.gz` for an Intel chip ([#150](https://github.com/mvplab-ai/boxfork/issues/150)).
   The program is the CLI and the MCP server `boxfork mcp`. A coding agent on a Mac can now use a daemon on a Linux machine with no build from the source.
   This command puts it in `~/.local/bin`, without `sudo`, and installs no daemon:

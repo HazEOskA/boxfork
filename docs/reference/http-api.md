@@ -56,6 +56,35 @@ Source:
 | `GET /v1/tools` | List the tools for a model. |
 | `POST /v1/tools/{name}` | Do one tool call. |
 
+## The OpenAPI file
+
+[openapi.json](openapi.json) gives the same routes in OpenAPI 3.1 JSON, for a program that makes a client and for an agent that calls the API.
+The site serves it at <https://boxfork.dev/openapi.json>.
+
+For each route, the file gives the fields of the request and of the answer, the statuses, and the API key.
+The schema `ErrorCode` has the field `x-boxfork-codes`: each error code that the daemon sends, with its statuses.
+A client must accept a code that it does not know. A control service and a later release can send other codes.
+
+A test makes the file from the code. These checks keep the file true:
+
+| Check | It compares the file with | Command |
+|---|---|---|
+| `TestOpenAPIFile` in [internal/api/openapi_test.go](../../internal/api/openapi_test.go) | The routes of the server, the type that each handler reads, the fields of the Go types, and the error codes of `WriteError` | `go test ./internal/api -run TestOpenAPIFile` |
+| `TestOpenAPIFileHoldsForTheAnswersOfTheServer` in [internal/api/openapi_answers_test.go](../../internal/api/openapi_answers_test.go) | The real answers of a test daemon: the status, the headers and the body of each kind of call to each route | `go test ./internal/api -run TestOpenAPI` |
+| [scripts/openapi_check.py](../../scripts/openapi_check.py) | This page: the table of routes, the table of errors, and the sections that the file links to | `make docs-check` |
+
+After a change to a route, a field or an error code, `TestOpenAPIFile` fails.
+Run `go test ./internal/api -run TestOpenAPIFile -update`, and read the change of the file before you commit it.
+
+The API service of the Kubernetes operator runs the same code, so the file is true for it too.
+Where its engine cannot do an operation, for example a pause, the answer is 501 `unsupported`.
+
+The file does not give these things:
+
+- The stream after the upgrade of a terminal session or a port bridge. The file gives the request and the answer before the upgrade. See [Terminals](#terminals) and [Ports](#ports).
+- The routes and the codes that only a control service has. See [Through a control service](#through-a-control-service).
+- Each error that a route can give. For each route, the file names the statuses that its test makes happen. Another error has the answer `default`, with the same body.
+
 ## General rules
 
 The daemon listens on `127.0.0.1:7070` unless `boxfork serve --listen` gives a different address.
@@ -73,7 +102,7 @@ The examples on this page use `http://127.0.0.1:7070` and the environment variab
 - A duration is a JSON number of seconds. A fraction is permitted.
 - The daemon changes a positive duration smaller than 1 millisecond to 1 millisecond.
 - The daemon changes a duration larger than 100 years to 100 years.
-- The daemon does not send a redirect.
+- The daemon sends a redirect only for a path that is not clean. A path with `//`, `.` or `..` gets 307 with the clean path in `Location`, before the check of the API key.
 
 The identifiers have these forms:
 
@@ -134,6 +163,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 |---|---|---|---|---|
 | `unauthorized` | 401 | The API key is missing or wrong. | Yes. The daemon checks the key before the route runs. | Send the key of the daemon in `Authorization: Bearer`. See [The API answers 401](../troubleshooting.md#the-api-answers-401). |
 | `invalid_request` | 400 | The request is wrong. The message tells you which field. | Yes. The daemon checks the fields before it does the work, or it removes the container that it started. | Correct the field that the message names. |
+| `upgrade_required` | 400 | A request for a terminal session or a port bridge does not have the headers `Connection: Upgrade` and `Upgrade`. | Yes. The daemon starts nothing. | Send the two headers over HTTP/1.1. See [Limits](#limits). |
 | `not_found` | 404 | The method and the path are not a route. Also: a file or a directory does not exist in the sandbox. | | Correct the path of the route, or the path in the sandbox. |
 | `sandbox_not_found` | 404 | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. | | Create a new sandbox. A snapshot that you made before keeps the files. |
 | `snapshot_not_found` | 404 | No snapshot has that identifier. | Yes. The daemon looks for the snapshot before it starts a container, or it removes the container. | Use an identifier from `GET /v1/snapshots`. |
@@ -690,8 +720,8 @@ The request body is JSON:
 | `env` | object | None | Environment variables, on top of those of the sandbox. |
 | `cwd` | string | The directory of the image | The directory to start in. |
 | `tty` | boolean | `true` | Give the program a terminal. With `false` the session has none. |
-| `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. A session with `tty` false refuses it. |
-| `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. A session with `tty` false refuses it. |
+| `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. 0 gives the default. A session with `tty` false refuses a value other than 0. |
+| `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. 0 gives the default. A session with `tty` false refuses a value other than 0. |
 
 #### The two kinds of session
 
@@ -876,13 +906,16 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | Status | Code | Reason |
 |---|---|---|
 | 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
-| 400 | `invalid_request` | A size is not from 1 to 65535, a field is not known, or `env` sets a variable that the daemon sets. |
+| 400 | `invalid_request` | A size is below 0 or above 65535, a field is not known, or `env` sets a variable that the daemon sets. |
 | 401 | `unauthorized` | The API key is absent or wrong. |
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `helper_too_old` | On Kubernetes: the pod of the sandbox carries a helper of a build before the session command. Create the sandbox again, or make it again from a snapshot of it. |
+| 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
+| 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
+| 502 | `gpu_check_failed` | The sandbox was suspended, and the new container failed its GPU check. The sandbox stays suspended, with its files. |
 | 503 | `daemon_stopping` | The daemon stops. It ends the sessions that it has, so it opens no new one. The sandboxes keep running. |
 
 A control service serves this route too, with its own address and its own key.
@@ -1047,9 +1080,12 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
 | 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. On Kubernetes, also a helper before the session command. Create the sandbox again, or make it again from a snapshot of it. |
+| 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
+| 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 | 429 | `limit_reached` | The sandbox has `--max-sessions` terminal sessions and port bridges open: by default 128 on a daemon and 32 on Kubernetes. Close one. A session that just closed gives its place back within a few seconds, and the answer has `Retry-After: 5`. On Kubernetes, also: the list of the exec policy is full and left out the pod of this sandbox. |
 | 500 | `internal` | The sandbox did not say whether the port is open. The message gives what went wrong: no answer in 30 seconds, an answer longer than 4 KiB with no end of a line, an answer that is neither `OK` nor `ERR`, or a helper that could not run at all. |
 | 502 | `port_closed` | Nothing in the sandbox listens on that port. The message gives what the sandbox said. Start the program that serves the port, and then open the bridge again. |
+| 502 | `gpu_check_failed` | The sandbox was suspended, and the new container failed its GPU check. The sandbox stays suspended, with its files. |
 | 501 | `unsupported` | This engine holds no connection that lasts into a sandbox. Kubernetes before 1.30 answers this, and so does a cluster whose API server or proxy refuses the exec over a WebSocket. |
 | 503 | `daemon_stopping` | The daemon stops. It ends the connections that it has, so it opens no new one. The sandboxes keep running. |
 
