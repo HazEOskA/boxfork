@@ -62,6 +62,10 @@ func portOf(raw string) (int, error) {
 	return n, nil
 }
 
+// portBody is the body of a request for a port bridge: the route has no
+// options.
+type portBody struct{}
+
 func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	// First of all, and before anything starts in the sandbox: the answer
 	// of this route is the upgrade, and a client that did not ask for it
@@ -74,7 +78,7 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The route has no options at all, so a body with a field in it is a
 	// client that means something the daemon does not do.
-	var body struct{}
+	var body portBody
 	if err := decode(w, r, &body); err != nil {
 		return err
 	}

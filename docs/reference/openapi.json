@@ -1,0 +1,3040 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "boxfork HTTP API",
+    "version": "0.4.1",
+    "summary": "The HTTP API of the boxfork daemon, which gives sandboxes for AI agents.",
+    "description": "This file comes from the code of internal/api: go test ./internal/api -run TestOpenAPIFile -update writes it, and the same test fails when the file and the code differ. Do not change it by hand. The API service of the Kubernetes operator runs the same code, so the file is true for it as well; where its engine cannot do an operation, for example a pause, the answer is 501 with the code unsupported. A control service (boxfork-control) serves these routes for many daemons, and adds GET /v1/clusters and codes of its own: https://boxfork.dev/reference/http-api/#through-a-control-service gives the differences. The terminal session and the port bridge are upgrades of the HTTP/1.1 connection. The file gives their requests and their answers before the upgrade, and not the stream after it.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    }
+  },
+  "externalDocs": {
+    "description": "The reference page of the HTTP API",
+    "url": "https://boxfork.dev/reference/http-api/"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:7070",
+      "description": "The address of the daemon unless boxfork serve --listen gives another."
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    },
+    {
+      "apiKey": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Info"
+    },
+    {
+      "name": "Sandboxes"
+    },
+    {
+      "name": "Commands"
+    },
+    {
+      "name": "Terminals"
+    },
+    {
+      "name": "Ports"
+    },
+    {
+      "name": "Files"
+    },
+    {
+      "name": "Snapshots"
+    },
+    {
+      "name": "Pools"
+    },
+    {
+      "name": "Volumes"
+    },
+    {
+      "name": "GPU"
+    },
+    {
+      "name": "Tools"
+    }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Tell if the daemon answers.",
+        "tags": [
+          "Info"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1health"
+        },
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The daemon answers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/info": {
+      "get": {
+        "operationId": "getInfo",
+        "summary": "Describe the daemon.",
+        "tags": [
+          "Info"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1info"
+        },
+        "responses": {
+          "200": {
+            "description": "The daemon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/gpus": {
+      "get": {
+        "operationId": "listGPUs",
+        "summary": "List the GPUs of the host.",
+        "tags": [
+          "GPU"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1gpus"
+        },
+        "responses": {
+          "200": {
+            "description": "The GPUs, and the sandbox that holds each.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GPUList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes": {
+      "post": {
+        "operationId": "createSandbox",
+        "summary": "Create a sandbox.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxes"
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSandboxRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The sandbox runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listSandboxes",
+        "summary": "List the sandboxes.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1sandboxes"
+        },
+        "responses": {
+          "200": {
+            "description": "The sandboxes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}": {
+      "get": {
+        "operationId": "getSandbox",
+        "summary": "Get one sandbox.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1sandboxesid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sandbox.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "killSandbox",
+        "summary": "Kill a sandbox.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#delete-v1sandboxesid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The sandbox is gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/pause": {
+      "post": {
+        "operationId": "pauseSandbox",
+        "summary": "Pause a sandbox.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidpause"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sandbox is paused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/resume": {
+      "post": {
+        "operationId": "resumeSandbox",
+        "summary": "Resume a sandbox.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidresume"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sandbox runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/timeout": {
+      "post": {
+        "operationId": "setSandboxTimeout",
+        "summary": "Set a new timeout.",
+        "tags": [
+          "Sandboxes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidtimeout"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimeoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The sandbox with its new timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/exec": {
+      "post": {
+        "operationId": "exec",
+        "summary": "Run a command.",
+        "tags": [
+          "Commands"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidexec"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The command ended. With \"stream\": true, the body is one ExecEvent for each line, as the command runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecResult"
+                }
+              },
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/shell": {
+      "post": {
+        "operationId": "openShell",
+        "summary": "Open a terminal in a sandbox.",
+        "tags": [
+          "Terminals"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidshell"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Connection",
+            "in": "header",
+            "required": true,
+            "description": "A list that has the token Upgrade.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Upgrade",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "boxfork-shell"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShellRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "101": {
+            "description": "The connection is now the terminal session. It carries frames in the two directions. OpenAPI cannot describe this stream: https://boxfork.dev/reference/http-api/#the-frames gives the frames.",
+            "headers": {
+              "Connection": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "Upgrade"
+                  ]
+                }
+              },
+              "Upgrade": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "boxfork-shell"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/ports/{port}": {
+      "post": {
+        "operationId": "openPort",
+        "summary": "Open a connection to a port of a sandbox.",
+        "tags": [
+          "Ports"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidportsport"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          {
+            "name": "Connection",
+            "in": "header",
+            "required": true,
+            "description": "A list that has the token Upgrade.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Upgrade",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "boxfork-port"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "101": {
+            "description": "The connection now carries the bytes of the port in the two directions. OpenAPI cannot describe this stream: https://boxfork.dev/reference/http-api/#what-the-connection-carries gives it.",
+            "headers": {
+              "Connection": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "Upgrade"
+                  ]
+                }
+              },
+              "Upgrade": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "boxfork-port"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "502": {
+            "$ref": "#/components/responses/502"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/snapshot": {
+      "post": {
+        "operationId": "createSnapshot",
+        "summary": "Create a snapshot.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidsnapshot"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/fork": {
+      "post": {
+        "operationId": "forkSandbox",
+        "summary": "Fork a sandbox.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidfork"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The snapshot of the fork and the new sandboxes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fork"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/reset": {
+      "post": {
+        "operationId": "resetSandbox",
+        "summary": "Put a sandbox back to the files of a snapshot.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidreset"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The sandbox, with the files of the snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/snapshots": {
+      "get": {
+        "operationId": "listSnapshots",
+        "summary": "List the snapshots.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1snapshots"
+        },
+        "responses": {
+          "200": {
+            "description": "The snapshots.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/snapshots/{id}": {
+      "get": {
+        "operationId": "getSnapshot",
+        "summary": "Get one snapshot.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1snapshotsid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSnapshot",
+        "summary": "Delete a snapshot.",
+        "tags": [
+          "Snapshots"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#delete-v1snapshotsid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The snapshot is gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/volumes": {
+      "post": {
+        "operationId": "createVolume",
+        "summary": "Create a volume.",
+        "tags": [
+          "Volumes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1volumes"
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The volume.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Volume"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listVolumes",
+        "summary": "List the volumes.",
+        "tags": [
+          "Volumes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1volumes"
+        },
+        "responses": {
+          "200": {
+            "description": "The volumes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/volumes/{name}": {
+      "delete": {
+        "operationId": "deleteVolume",
+        "summary": "Delete a volume.",
+        "tags": [
+          "Volumes"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#delete-v1volumesname"
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The volume is gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/pools": {
+      "post": {
+        "operationId": "setPool",
+        "summary": "Create a pool, or change the size of a pool.",
+        "tags": [
+          "Pools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1pools"
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A pool of that start and shape exists, and now has the size of the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "A new pool.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listPools",
+        "summary": "List the pools.",
+        "tags": [
+          "Pools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1pools"
+        },
+        "responses": {
+          "200": {
+            "description": "The pools.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/pools/{id}": {
+      "get": {
+        "operationId": "getPool",
+        "summary": "Get one pool.",
+        "tags": [
+          "Pools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1poolsid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pool.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "resizePool",
+        "summary": "Change the size of a pool.",
+        "tags": [
+          "Pools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#patch-v1poolsid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResizePoolRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pool with its new size.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePool",
+        "summary": "Delete a pool.",
+        "tags": [
+          "Pools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#delete-v1poolsid"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The pool and its waiting sandboxes are gone."
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files": {
+      "get": {
+        "operationId": "readFile",
+        "summary": "Download a file.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1sandboxesidfiles"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The absolute path in the sandbox.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "within",
+            "in": "query",
+            "description": "A directory at the path or above it. The helper then follows no symbolic link at that directory or below it, so a name that became a link brings nothing from outside it.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The content of the file.",
+            "headers": {
+              "Content-Length": {
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "X-Boxfork-Mode": {
+                "required": true,
+                "description": "The permission bits of the file, in octal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-7]{4}$"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "put": {
+        "operationId": "writeFile",
+        "summary": "Upload a file.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#put-v1sandboxesidfiles"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The absolute path in the sandbox.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "The permission bits of the file, in octal, for example 644 or 755.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file is written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileWritten"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeFile",
+        "summary": "Remove a file or a directory.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#delete-v1sandboxesidfiles"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The absolute path in the sandbox.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The path is gone."
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files/stat": {
+      "get": {
+        "operationId": "statFile",
+        "summary": "Describe one path.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1sandboxesidfilesstat"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The absolute path in the sandbox.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The path.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files/list": {
+      "get": {
+        "operationId": "listDirectory",
+        "summary": "List a directory.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1sandboxesidfileslist"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The absolute path in the sandbox.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "within",
+            "in": "query",
+            "description": "A directory at the path or above it. The helper then follows no symbolic link at that directory or below it, so a name that became a link brings nothing from outside it.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries of the directory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileEntryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files/mkdir": {
+      "post": {
+        "operationId": "makeDirectory",
+        "summary": "Make a directory.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidfilesmkdir"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MkdirRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The directory exists."
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files/rename": {
+      "post": {
+        "operationId": "renameFile",
+        "summary": "Move a file or a directory.",
+        "tags": [
+          "Files"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1sandboxesidfilesrename"
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The path is moved."
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/tools": {
+      "get": {
+        "operationId": "listTools",
+        "summary": "List the tools for a model.",
+        "tags": [
+          "Tools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#get-v1tools"
+        },
+        "responses": {
+          "200": {
+            "description": "The tools, each with the JSON Schema of its arguments.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    },
+    "/v1/tools/{name}": {
+      "post": {
+        "operationId": "callTool",
+        "summary": "Do one tool call.",
+        "tags": [
+          "Tools"
+        ],
+        "externalDocs": {
+          "url": "https://boxfork.dev/reference/http-api/#post-v1toolsname"
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The arguments of the tool. The input_schema of the tool in GET /v1/tools gives them.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The result of the call. A call that failed is also a 200: is_error says how it went.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/default"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The API key of the daemon in the header Authorization: Bearer."
+      },
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "The API key of the daemon. A request with Authorization: Bearer uses that header and not this one."
+      }
+    },
+    "responses": {
+      "400": {
+        "description": "The request is not valid.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "401": {
+        "description": "The API key is missing or wrong.",
+        "headers": {
+          "WWW-Authenticate": {
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "Bearer realm=\"boxfork\""
+              ]
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "The object, the tool or the file does not exist.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "The state of the object does not permit the request.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "502": {
+        "description": "Nothing in the sandbox listens on the port.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "default": {
+        "description": "Another error. The code in the body names it.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "CreateSandboxRequest": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "cpus": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "gpu": {
+            "$ref": "#/components/schemas/GPURequestField"
+          },
+          "timeout_seconds": {
+            "type": "number"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "suspend_after_seconds": {
+            "type": "number"
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MountRequest"
+            }
+          },
+          "placement": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "description": "The body of each answer with a status of 400 or more.",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              "message": {
+                "type": "string",
+                "description": "Text for a person."
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "A stable name of the error, for a program. x-boxfork-codes gives each code that the daemon sends, with its statuses. A control service also sends codes of its own (https://boxfork.dev/reference/http-api/#errors), and a later release can add a code, so a client must accept a code that it does not know.",
+        "x-boxfork-codes": {
+          "already_exists": [
+            409
+          ],
+          "daemon_stopping": [
+            503
+          ],
+          "gpu_check_failed": [
+            502
+          ],
+          "gpu_unavailable": [
+            409
+          ],
+          "helper_too_old": [
+            409
+          ],
+          "in_use": [
+            409
+          ],
+          "internal": [
+            500
+          ],
+          "invalid_argument": [
+            400
+          ],
+          "invalid_request": [
+            400
+          ],
+          "io_error": [
+            500
+          ],
+          "is_directory": [
+            400
+          ],
+          "limit_reached": [
+            429
+          ],
+          "not_directory": [
+            400
+          ],
+          "not_found": [
+            404
+          ],
+          "not_permitted": [
+            403
+          ],
+          "permission_denied": [
+            403
+          ],
+          "pool_not_found": [
+            404
+          ],
+          "port_closed": [
+            502
+          ],
+          "sandbox_not_found": [
+            404
+          ],
+          "sandbox_paused": [
+            409
+          ],
+          "sandbox_reset": [
+            409
+          ],
+          "sandbox_stuck": [
+            409
+          ],
+          "snapshot_not_found": [
+            404
+          ],
+          "too_large": [
+            413,
+            422
+          ],
+          "unauthorized": [
+            401
+          ],
+          "unknown_tool": [
+            404
+          ],
+          "unsupported": [
+            501
+          ],
+          "upgrade_required": [
+            400
+          ],
+          "volume_not_found": [
+            404
+          ]
+        }
+      },
+      "ExecEvent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "data": {
+            "type": "string",
+            "contentEncoding": "base64"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "signal": {
+            "type": "string"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "ExecRequest": {
+        "description": "Give exactly one of cmd and argv. Give stdin or stdin_base64, not both.",
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "timeout_seconds": {
+            "type": "number"
+          },
+          "stdin": {
+            "type": "string"
+          },
+          "stdin_base64": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecResult": {
+        "type": "object",
+        "properties": {
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "signal": {
+            "type": "string"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stdout",
+          "stderr",
+          "exit_code"
+        ]
+      },
+      "FileEntry": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "mtime": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "type",
+          "size",
+          "mode",
+          "mtime"
+        ]
+      },
+      "FileEntryList": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            }
+          }
+        },
+        "required": [
+          "entries"
+        ]
+      },
+      "FileWritten": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "size"
+        ]
+      },
+      "Fork": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "type": "string"
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sandbox"
+            }
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "sandboxes"
+        ]
+      },
+      "ForkRequest": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "type": "number"
+          },
+          "gpu": {
+            "$ref": "#/components/schemas/GPURequestField"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "isolation": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GPUDevice": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "uuid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "uuid",
+          "name",
+          "memory_mb"
+        ]
+      },
+      "GPUList": {
+        "type": "object",
+        "properties": {
+          "gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GPUStatus"
+            }
+          }
+        },
+        "required": [
+          "gpus"
+        ]
+      },
+      "GPURequest": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "min_memory_mb": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GPURequestField": {
+        "description": "The GPUs of the sandbox: a count, true for one GPU, or an object with filters. 0, false or null gives no GPU.",
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "$ref": "#/components/schemas/GPURequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "GPUStatus": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "uuid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "sandbox_id": {
+            "type": "string"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "suspect": {
+            "type": "boolean"
+          },
+          "memory_used_mb": {
+            "type": "integer"
+          },
+          "utilization_pct": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "uuid",
+          "name",
+          "memory_mb",
+          "memory_used_mb",
+          "utilization_pct"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "Info": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "network_isolated": {
+            "type": "boolean"
+          },
+          "metadata_blocked": {
+            "type": "boolean"
+          },
+          "snapshots": {
+            "type": "boolean"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "engine_version": {
+            "type": "string"
+          },
+          "gpus": {
+            "type": "integer"
+          },
+          "sandboxes": {
+            "type": "integer"
+          },
+          "name_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kernel": {
+            "$ref": "#/components/schemas/KernelInfo"
+          },
+          "name_servers_from": {
+            "type": "string"
+          },
+          "allow_trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "isolation",
+          "network_isolated",
+          "metadata_blocked",
+          "snapshots",
+          "engine",
+          "engine_version",
+          "gpus",
+          "sandboxes",
+          "allow_trusted"
+        ]
+      },
+      "KernelInfo": {
+        "type": "object",
+        "properties": {
+          "release": {
+            "type": "string"
+          },
+          "landlock_abi": {
+            "type": "integer"
+          },
+          "ports": {
+            "type": "boolean"
+          },
+          "ports_why": {
+            "type": "string"
+          },
+          "ports_from": {
+            "type": "integer"
+          },
+          "ports_to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "release",
+          "landlock_abi",
+          "ports",
+          "ports_from",
+          "ports_to"
+        ]
+      },
+      "MkdirRequest": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "Mount": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ]
+      },
+      "MountRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "Pool": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "cpus": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ready": {
+            "type": "integer"
+          },
+          "last_error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "size",
+          "cpus",
+          "memory_mb",
+          "network",
+          "created_at",
+          "ready"
+        ]
+      },
+      "PoolList": {
+        "type": "object",
+        "properties": {
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pool"
+            }
+          }
+        },
+        "required": [
+          "pools"
+        ]
+      },
+      "PoolRequest": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "cpus": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "placement": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "PortRequest": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "RenameRequest": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "ResetRequest": {
+        "type": "object",
+        "properties": {
+          "snapshot": {
+            "type": "string"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "snapshot"
+        ],
+        "additionalProperties": false
+      },
+      "ResizePoolRequest": {
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "Sandbox": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "isolation": {
+            "type": "string"
+          },
+          "cpus": {
+            "type": "number"
+          },
+          "memory_mb": {
+            "type": "integer"
+          },
+          "gpus": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GPUDevice"
+            }
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "gpu_verified": {
+            "type": "boolean"
+          },
+          "suspend_after_seconds": {
+            "type": "integer"
+          },
+          "unsaved_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Mount"
+            }
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "workdir": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stuck": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "image",
+          "state",
+          "isolation",
+          "cpus",
+          "memory_mb",
+          "network",
+          "created_at"
+        ]
+      },
+      "SandboxList": {
+        "type": "object",
+        "properties": {
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sandbox"
+            }
+          }
+        },
+        "required": [
+          "sandboxes"
+        ]
+      },
+      "ShellRequest": {
+        "type": "object",
+        "properties": {
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "tty": {
+            "type": "boolean"
+          },
+          "cols": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sandbox_id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "temporary": {
+            "type": "boolean"
+          },
+          "excluded_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isolation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "sandbox_id",
+          "image",
+          "created_at"
+        ]
+      },
+      "SnapshotList": {
+        "type": "object",
+        "properties": {
+          "snapshots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Snapshot"
+            }
+          }
+        },
+        "required": [
+          "snapshots"
+        ]
+      },
+      "SnapshotRequest": {
+        "type": "object",
+        "properties": {
+          "metadata": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimeoutRequest": {
+        "type": "object",
+        "properties": {
+          "timeout_seconds": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "timeout_seconds"
+        ],
+        "additionalProperties": false
+      },
+      "Tool": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "destructive": {
+            "type": "boolean"
+          },
+          "session_sandbox": {
+            "type": "boolean"
+          },
+          "longest_seconds": {
+            "type": "number"
+          },
+          "takes_metadata": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "input_schema",
+          "read_only",
+          "destructive",
+          "session_sandbox",
+          "takes_metadata"
+        ]
+      },
+      "ToolList": {
+        "type": "object",
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          }
+        },
+        "required": [
+          "tools"
+        ]
+      },
+      "ToolResult": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "data": {},
+          "is_error": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "created": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "text",
+          "is_error"
+        ]
+      },
+      "Volume": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "created_at",
+          "sandboxes"
+        ]
+      },
+      "VolumeList": {
+        "type": "object",
+        "properties": {
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            }
+          }
+        },
+        "required": [
+          "volumes"
+        ]
+      },
+      "VolumeRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "placement": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

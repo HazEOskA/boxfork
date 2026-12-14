@@ -29,7 +29,7 @@ import (
 // order: create a sandbox, run a setup line in it, keep the result as a
 // snapshot, copy the project in, open a session for the program, and copy
 // the work back. Decision 25 in docs/decisions.md gives the reason for each
-// part, and decision 38 gives a run against a daemon of the process
+// part, and decision 40 gives a run against a daemon of the process
 // isolation mode, where the agent is a program of the container.
 //
 // Three things are worth knowing before you read on:

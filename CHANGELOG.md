@@ -10,13 +10,17 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 ### Added
 
+- An OpenAPI file of the HTTP API, [docs/reference/openapi.json](docs/reference/openapi.json), in OpenAPI 3.1 JSON ([#152](https://github.com/mvplab-ai/boxfork/issues/152)).
+  It gives each route of `/v1` with the fields of its request and of its answer, the statuses, the error codes and the API key.
+  A program can make a client from it, and an agent can read it. The site serves it at <https://boxfork.dev/openapi.json>, and `llms.txt` links to it.
+  A test makes the file from the code and fails when the two differ. A second test holds it against the answers of a test daemon, and `make docs-check` holds it against the reference page.
 - `boxfork run` works with a daemon of the process isolation mode ([#155](https://github.com/mvplab-ai/boxfork/issues/155)).
   The agent is a program of the container of the daemon, and the command installs nothing and runs nothing as root.
   If the program is not on the `PATH` of the sandbox, the command stops before the copy and says what to install in the container.
   The project goes to `work` in the folder of the sandbox, and a setup line runs as the user of the sandbox.
 
   The snapshot of a setup is a copy of the folder. The first line of such a run says that the sandbox shares the kernel of the container.
-  [A run in the process isolation mode](docs/reference/cli.md#a-run-in-the-process-isolation-mode) gives each flag, and [decision 38](docs/decisions.md#38-boxfork-run-in-the-process-isolation-mode-an-agent-of-the-container-the-project-in-work-of-the-folder-and-a-launcher-that-enters-a-directory-and-finds-a-program) gives the reason.
+  [A run in the process isolation mode](docs/reference/cli.md#a-run-in-the-process-isolation-mode) gives each flag, and [decision 40](docs/decisions.md#40-boxfork-run-in-the-process-isolation-mode-an-agent-of-the-container-the-project-in-work-of-the-folder-and-a-launcher-that-enters-a-directory-and-finds-a-program) gives the reason.
 - In the process isolation mode, a terminal session starts in its `cwd`. It finds a program by its name on the `PATH` of the sandbox.
   `boxfork shell --cwd <dir>` and `boxfork shell <id> -- <program>` thus work in that mode as well.
   The launcher does both as the user of the sandbox, after Landlock. The helper is now version 8.

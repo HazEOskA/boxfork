@@ -38,6 +38,7 @@ function rewrite(target, fileRel) {
     return "/" + slugOf(rel) + "/" + (hash ? "#" + hash : "");
   }
   if (abs === "ROADMAP.md") return "/roadmap/" + (hash ? "#" + hash : "");
+  if (abs === "docs/reference/openapi.json") return "/openapi.json";
   return blob + abs + (hash ? "#" + hash : "");
 }
 
@@ -113,3 +114,9 @@ if (!existsSync(join(out, "index.mdx"))) throw new Error("index.mdx is missing")
 const skill = join(repo, "skills", "boxfork", "SKILL.md");
 if (!existsSync(skill)) throw new Error("skills/boxfork/SKILL.md is missing");
 writeFileSync(resolve(here, "..", "public", "skill.md"), readFileSync(skill));
+
+// The OpenAPI file of the HTTP API has one source, docs/reference/openapi.json. The site serves the same bytes at
+// /openapi.json, and a link of a page to the file goes there, so that the check of the links finds the file.
+const openapi = join(src, "reference", "openapi.json");
+if (!existsSync(openapi)) throw new Error("docs/reference/openapi.json is missing");
+writeFileSync(resolve(here, "..", "public", "openapi.json"), readFileSync(openapi));

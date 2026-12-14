@@ -35,7 +35,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
-| 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 38 adds `boxfork run`. |
+| 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 40 adds `boxfork run`. |
 | 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
 | 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
@@ -45,7 +45,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 35 | A sandbox keeps its isolation: the daemon gives it no container of another isolation | Accepted on 13 December 2026 |
 | 36 | A session on Kubernetes is an exec of the API server over a WebSocket, and the helper carries its program in frames | Accepted on 13 December 2026. Through a control service with decision 37. |
 | 37 | A session through the control service: one tunnel of the cluster for each session, and a reset for each end that the session did not make | Accepted on 13 December 2026 |
-| 38 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
+| 38 | The OpenAPI file of the API comes from the code, through a test | Accepted on 13 December 2026 |
+| 40 | `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program | Accepted on 13 December 2026. For your own code only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1167,7 +1168,7 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   A volume is a folder of the machine, which a sandbox reaches at the path of the mount through a link.
 - A sandbox writes only in its folder and its writable volumes. Each sandbox, in each mode, reports `workdir`, the directory where a command starts.
   The daemon refuses a file request that writes outside those paths, and the message names the folder.
-  `boxfork run` copies a project into `/work`, so the CLI refused it against a daemon of this mode until decision 38.
+  `boxfork run` copies a project into `/work`, so the CLI refused it against a daemon of this mode until decision 40.
 - Each sandbox gets a range of TCP ports of its own, and `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give it.
   A sandbox without a network connects to no TCP port at all.
 - The daemon needs root in its container, Landlock that the kernel enforces, a seccomp filter and `/proc`.
@@ -1839,7 +1840,44 @@ An ordinary end is the end that the program in the sandbox made, and a reset is 
   A reader with a closed window still answers each probe, so that detector does not cut it.
 - More tunnels from the daemon, or a faster refill. Not tried: it changes each daemon, and the bounds above hold for daemons of this release as they are.
 
-## 38. `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program
+## 38. The OpenAPI file of the API comes from the code, through a test
+
+**Context.** Issue [#152](https://github.com/mvplab-ai/boxfork/issues/152) asks for an OpenAPI file of the HTTP API that cannot be different from the code.
+A program that makes a client and an agent that calls the API read it.
+The module of the daemon has no dependency outside the standard library, and must keep none.
+
+**Decision.**
+
+- The file is [reference/openapi.json](reference/openapi.json), OpenAPI 3.1 in JSON. The tests read it with `encoding/json`, so no YAML library is necessary.
+- A test of `internal/api` makes the file. It takes the routes from the list of the server, and the fields from the Go types.
+  It takes the type of each JSON request from the call of `decode` in the handler, and the error codes from the calls of `WriteError`.
+  A table in the test adds the words, the query parameters and the type of each answer.
+- The test fails when the file in the repository is not what the code gives. `-update` writes it again.
+- A second test holds the file against the answers of a test daemon, and `make docs-check` holds it against the reference page.
+- The file describes the daemon. The API service of the Kubernetes operator runs the same code. The routes and the codes that only a control service has stay on the reference page.
+- An error code is a string, and `x-boxfork-codes` gives each code of the daemon with its statuses. The file has no `enum` for it.
+
+**Reason.**
+
+- A file from the code cannot name a field or a code that the daemon does not have. A file that a person writes can.
+- A test that makes the file is a tool that a reviewer runs again. It needs no program to install.
+- The test of the answers finds what the types do not say: a field that is `null`, a status, a header, a required field.
+- A client from the file talks to a control service and to a later daemon too. Those send codes that this file does not name, and a client that has an `enum` refuses such a code.
+
+**Other choices.**
+
+- A file that a person writes, and a test that only compares it with the code. Not selected: a person types each field again, and the test finds the mistakes only afterward.
+- A generator program, such as one that reads comments of the code. Not selected: it is a dependency, or a tool that each contributor must install.
+- One file for the daemon and the control service, with `x-` fields for the differences. Not selected: no test of the control service holds the file, so those parts can be wrong.
+
+**Cost.**
+
+- A change to a route, a field or an error code needs a run of the test with `-update`. It also needs a change to the reference page.
+- A change to the words of the file is a change to the table in the test, not to the file.
+
+Source: [internal/api/openapi_test.go](../internal/api/openapi_test.go), [internal/api/openapi_answers_test.go](../internal/api/openapi_answers_test.go) and [scripts/openapi_check.py](../scripts/openapi_check.py).
+
+## 40. `boxfork run` in the process isolation mode: an agent of the container, the project in `work` of the folder, and a launcher that enters a directory and finds a program
 
 **Context.** Decision 28 made a mode for a container that you rent, and the CLI refused `boxfork run` against it.
 A run installs the agent as root in an image, and it copies the project into `/work`.
