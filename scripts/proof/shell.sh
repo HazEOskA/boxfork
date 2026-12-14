@@ -585,7 +585,9 @@ echo "== 12. a client that reads slowly keeps its output and its exit status"
 # machine to machine, so whether a long pause leaves the API service
 # waiting is not fixed: a pause of 55 seconds may end either way on
 # Kubernetes. A pause shorter than the 45 seconds of the API service never
-# gets a cut, and a daemon cuts no pause at all.
+# gets a cut, and a daemon cuts no pause at all: not one of 90 seconds,
+# which the user timeout of TCP cut at 60 seconds, directly and through a
+# control service.
 # slow_session <seconds> <program>: a session whose reader reads nothing
 # for so long.
 slow_session() {
@@ -601,7 +603,7 @@ slow_session() {
 	slow=$(wc -c <"$T/slow.out" | tr -d " ")
 }
 answer='head -c 2000000 /dev/urandom | base64; exit 5'
-for stall in 5 25 40 55; do
+for stall in 5 25 40 55 90; do
 	slow_session "$stall" "$answer"
 	check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= $stall - 1) }"
 	if [ "$status" = 5 ] && [ "$slow" -gt 2700000 ]; then
