@@ -309,7 +309,7 @@ func (b *Box) writePaths() []string {
 // is what one command adds to the sandbox's own environment.
 func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 	spec := guest.ConfineSpec{
-		UID: b.UID, GID: b.GID, Dir: b.Dir,
+		UID: b.UID, GID: b.GID, Dir: b.Dir, Private: string(b.engineRoot()),
 		Read: b.readable(), Write: b.writable(), Devices: b.devices(),
 		// Its own ports and no others: a server of this sandbox cannot take
 		// a port of the next one, and the port a bridge reaches is this

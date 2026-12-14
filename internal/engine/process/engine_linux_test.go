@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1479,9 +1480,9 @@ func TestASessionFindsItsProgramAndStartsInItsDirectory(t *testing.T) {
 // no new privileges, Landlock and the seccomp filter. Two uses show it.
 // The look-up runs as the user of the sandbox: a program in a directory
 // that only root can enter is not found, where root would find it and the
-// exec would then fail. And the directory to start in is opened under
-// Landlock: a directory that its mode opens to every user and Landlock
-// does not is no place to start.
+// exec would then fail. And the directory to start in is checked where the
+// change of directory led, after the user: a folder of the engine that is
+// not the sandbox's own is no place to start, whatever its mode.
 func TestTheLauncherUsesWhatAClientChoseOnlyAsTheSandbox(t *testing.T) {
 	e := newEngine(t)
 	ctx := context.Background()
@@ -1623,6 +1624,95 @@ func TestACopyOfAFolderReadsNothingThroughALinkSwappedIntoIt(t *testing.T) {
 	}
 	if links == 0 {
 		t.Fatal("no copy caught a link, so the program never swapped in the middle of one and this test proves nothing")
+	}
+}
+
+// A session and a command of the helper keep to one rule for the directory
+// they start in: not in a folder of the engine that is not the sandbox's
+// own, such as the folder of another sandbox that opened it to every user,
+// and anywhere else, / and /tmp included. A volume of the sandbox is its
+// own.
+func TestASessionAndACommandStartWhereTheRuleLetsThem(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	if _, err := e.CreateVolume(ctx, "v", nil); err != nil {
+		t.Fatal(err)
+	}
+	roots := filepath.Join(t.TempDir(), "roots")
+	if err := os.Mkdir(roots, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(roots), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mount := filepath.Join(roots, "vol")
+	a := createSandbox(t, e, "boxfork-sbx_rulea", func(s *engine.CreateSpec) { s.Mounts = []engine.Mount{{Volume: "v", Path: mount}} })
+	startSandbox(t, e, a)
+	b := createSandbox(t, e, "boxfork-sbx_ruleb")
+	startSandbox(t, e, b)
+	dirB := boxOf(t, e, b).Dir
+	if err := os.Chmod(dirB, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	// session starts pwd as a terminal session does; command, as a command
+	// of a client does, through the helper's run.
+	session := func(cwd string) (string, bool) {
+		stream, err := e.ExecPipes(ctx, a, engine.ExecSpec{Argv: []string{"pwd"}, WorkingDir: cwd})
+		if err != nil {
+			t.Fatalf("starting a session in %s: %v", cwd, err)
+		}
+		defer stream.Close()
+		var out []byte
+		buf := make([]byte, 4096)
+		for {
+			n, _, err := stream.Next(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		code, err := stream.Wait(ctx)
+		return string(out), err == nil && code == 0
+	}
+	command := func(cwd string) (string, bool) {
+		stream, err := e.Exec(ctx, a, engine.ExecSpec{Argv: []string{guest.Path, "run"}})
+		if err != nil {
+			t.Fatalf("starting the helper's run: %v", err)
+		}
+		defer stream.Close()
+		spec, _ := json.Marshal(guest.RunSpec{Argv: []string{"pwd"}, Cwd: cwd})
+		guest.WriteFrame(stream.Stdin, guest.FrameSpec, spec)
+		guest.WriteFrame(stream.Stdin, guest.FrameStdinEOF, nil)
+		var out []byte
+		for {
+			typ, p, err := guest.ReadFrame(stream.Stdout)
+			if err != nil {
+				return string(out), false
+			}
+			switch typ {
+			case guest.FrameStdout:
+				out = append(out, p...)
+			case guest.FrameExit:
+				var x guest.Exit
+				json.Unmarshal(p, &x)
+				if x.Error != "" {
+					out = append(out, x.Error...)
+				}
+				return string(out), x.Error == "" && x.ExitCode == 0
+			}
+		}
+	}
+	for name, start := range map[string]func(string) (string, bool){"a session": session, "a command": command} {
+		for _, cwd := range []string{"/", "/tmp", mount} {
+			if out, ok := start(cwd); !ok {
+				t.Errorf("%s did not start in %s: %q", name, cwd, out)
+			}
+		}
+		out, ok := start(dirB)
+		if ok || strings.Contains(out, dirB+"\n") || !strings.Contains(out, "permission denied") {
+			t.Errorf("%s in the folder of another sandbox that is open to every user gave %v and %q, want no start and the refusal", name, ok, out)
+		}
 	}
 }
 

@@ -59,6 +59,7 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | session | hangup [<NAME>=<value>] | procs | gpus | dns [server...] | own [path...] | signal STOP|CONT | confine -- <command> [argument...] | version")
 		return 2
 	}
+	loadStartRule()
 	switch args[0] {
 	case "init":
 		return runInit()

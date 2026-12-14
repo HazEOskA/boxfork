@@ -4,6 +4,7 @@ package guest
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -377,16 +378,20 @@ func confine(spec ConfineSpec, argv []string) error {
 		if err := syscall.Chdir(spec.Cwd); err != nil {
 			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
 		}
-		// Landlock does not govern a change of directory, so the user enters
-		// each directory that its mode lets it enter, also one to which
-		// Landlock gives the sandbox no access, such as the folder of
-		// another sandbox that opened it to every user. A program starts
-		// only in a directory that the sandbox can read.
-		fd, err := syscall.Open(".", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+		// Where the change of directory led, after each link: see StartRule.
+		here, err := syscall.Getwd()
 		if err != nil {
 			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, err)
 		}
-		syscall.Close(fd)
+		if ruleOf(spec).Refuses(here) {
+			return fmt.Errorf("entering %s to start in it: %w", spec.Cwd, syscall.EACCES)
+		}
+	}
+	if spec.Private != "" && argv[0] == Path {
+		// A helper that starts commands itself, as the one that serves the
+		// commands of a client does, keeps them to the same rule.
+		raw, _ := json.Marshal(ruleOf(spec))
+		spec.Env = append(spec.Env, startRuleEnv+"="+string(raw))
 	}
 	progs, err := lookPath(argv[0], spec.Env)
 	if err != nil {
@@ -395,6 +400,12 @@ func confine(spec ConfineSpec, argv []string) error {
 	// Last of all, and on this same thread, so that the program starts with
 	// every one of the steps above.
 	return execFirst(progs, argv, spec.Env)
+}
+
+// ruleOf is the start rule of a spec: the folder of the engine, and the
+// paths that Landlock gives the sandbox.
+func ruleOf(spec ConfineSpec) StartRule {
+	return StartRule{Private: spec.Private, Own: append(append([]string{}, spec.Write...), spec.Read...)}
 }
 
 // execFirst runs the first of progs that the kernel lets this process run,
