@@ -1,0 +1,16 @@
+{
+  "name": "boxfork",
+  "description": "The boxfork plugin for Claude Code: isolated sandboxes on a machine that you control.",
+  "owner": {
+    "name": "mvplab.ai",
+    "url": "https://github.com/mvplab-ai"
+  },
+  "plugins": [
+    {
+      "name": "boxfork",
+      "source": "./skills/boxfork",
+      "description": "The boxfork skill and the MCP server boxfork mcp, which runs from your PATH.",
+      "category": "development"
+    }
+  ]
+}

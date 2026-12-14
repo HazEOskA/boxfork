@@ -92,7 +92,8 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | Job | Command | Measured time |
 |---|---|---|
 | Put a coding agent in a fresh sandbox, with a copy of your project | `boxfork run --env ANTHROPIC_API_KEY claude` | Not measured |
-| Give a sandbox to Claude Code or a different MCP client | `claude mcp add boxfork -- boxfork mcp` | Not measured |
+| Give a sandbox and the skill to Claude Code | `claude plugin install boxfork --marketplace mvplab-ai/boxfork` | Not measured |
+| Give a sandbox to a different MCP client | `boxfork mcp` | Not measured |
 | Prepare one environment, then copy it for tries in parallel | `boxfork fork <sandbox> --count 4` | About 490 ms for a fork into one copy |
 | Put a sandbox back to a snapshot between two episodes of reinforcement learning | `boxfork reset <sandbox> <snapshot>` | 64 ms from a pool of the snapshot, 168 ms without a pool |
 | Run a job on a whole NVIDIA GPU | `boxfork create --gpu 1` | 452 ms to start, in one run on an NVIDIA L4 |
@@ -106,7 +107,8 @@ The time of the fork is one early run on that machine. The GPU time is one run o
 | You use | How boxfork connects |
 |---|---|
 | **A coding agent in a sandbox** | `boxfork run claude` puts Claude Code, or the Codex CLI, in a fresh sandbox with a copy of this directory. |
-| **Claude Code, Cursor and other MCP clients** | `claude mcp add boxfork -- boxfork mcp`. All other MCP clients start the same command. |
+| **Claude Code** | The plugin `boxfork` gives Claude Code the MCP server and the skill in one command. See [The plugin for Claude Code](docs/reference/mcp-and-tools.md#the-plugin-for-claude-code). |
+| **Cursor, Codex and other MCP clients** | They start `boxfork mcp`. The skill for the agent is [skills/boxfork/SKILL.md](skills/boxfork/SKILL.md). |
 | **A model that calls tools** | The tool kit gives the tools in the formats of OpenAI-compatible APIs, of the Anthropic API and of the Gemini API. |
 | **Python** | `pip install boxfork`. There is a client with threads and a client for `asyncio`. |
 | **TypeScript** | The [TypeScript SDK](sdk/typescript) in this repository. |
@@ -249,11 +251,14 @@ The recipe `codex` does the same for the OpenAI Codex CLI, with `OPENAI_API_KEY`
 The [user guide](docs/guide.md#run-a-coding-agent-in-a-sandbox) gives the recipes and each rule.
 
 An agent app that speaks MCP starts `boxfork mcp`.
-In Claude Code, use this command:
+In Claude Code, install the plugin `boxfork` from this repository. It gives the MCP server and the skill that tells the agent how to use the sandboxes:
 
 ```sh
-claude mcp add boxfork -- boxfork mcp
+claude plugin install boxfork --marketplace mvplab-ai/boxfork
 ```
+
+The plugin needs the client on the `PATH`, and `BOXFORK_URL` and `BOXFORK_API_KEY` in the environment of Claude Code. It installs nothing and asks for no key.
+[The plugin for Claude Code](docs/reference/mcp-and-tools.md#the-plugin-for-claude-code) gives the steps, and the command with two steps for Claude Code before 2.1.292.
 
 The agent gets a sandbox of its own on its first call.
 It sees and uses only the sandboxes of its session, so two agents on one daemon do not touch the work of each other.
@@ -343,7 +348,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
 | **Next** | One GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)). The trusted isolation level for your own code is built ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) |
-| **Next** | A plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). The OpenAPI file of the API is built ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
+| **Next** | The plugin for Claude Code is built ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). The OpenAPI file of the API is built ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
 [ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.

@@ -619,7 +619,7 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
 - **A container that you rent hosts only code that you trust.** `--isolation process` runs there ([#79](https://github.com/mvplab-ai/boxfork/issues/79)), but a sandbox of that mode uses the kernel of the machine, and nothing limits its memory or its CPU.
 - **No refusal of a second daemon on the same Docker** ([#32](https://github.com/mvplab-ai/boxfork/issues/32)).
 - **Sandboxes can reach the services of the machine** ([#33](https://github.com/mvplab-ai/boxfork/issues/33)).
-- **The certificate comes from certbot, and not from the daemon** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). certbot needs port 80 free on the machine at each renewal. A machine with a web server on port 80 needs a proxy in front of the daemon ([decision 41](decisions.md#41-https-for-a-domain-certbot-of-the-distribution-gets-the-certificate-and-the-daemon-reads-a-renewed-certificate-with-no-restart)).
+- **The certificate comes from certbot, and not from the daemon** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). certbot needs port 80 free on the machine at each renewal. A machine with a web server on port 80 needs a proxy in front of the daemon ([decision 42](decisions.md#42-https-for-a-domain-certbot-of-the-distribution-gets-the-certificate-and-the-daemon-reads-a-renewed-certificate-with-no-restart)).
 - **No check of the version of gVisor** ([#113](https://github.com/mvplab-ai/boxfork/issues/113)).
 - **The daemon runs as root** ([#117](https://github.com/mvplab-ai/boxfork/issues/117) is the item for the least rights).
 - **No dashboard** ([#21](https://github.com/mvplab-ai/boxfork/issues/21)), and no route for metrics. The roadmap has no item for the route for metrics.

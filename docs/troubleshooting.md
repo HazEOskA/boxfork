@@ -35,6 +35,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | macOS does not open `boxfork`, because Apple cannot examine it | The program has the quarantine mark of a browser download, and it has no signature of Apple. | [A file that a browser downloaded](install.md#a-file-that-a-browser-downloaded) |
 | `command not found: boxfork` after `install-client.sh` | `~/.local/bin` is not on the `PATH` of the shell. | [Install the client on a Mac](install.md#install-the-client-on-a-mac) |
 | An agent app does not start `boxfork mcp` | An app that starts from the Dock or the Finder does not read the `PATH` of your shell. | [An agent on a Mac](reference/mcp-and-tools.md#an-agent-on-a-mac-with-the-daemon-on-a-linux-machine) |
+| The plugin `boxfork` of Claude Code shows `Failed to connect`, or a tool call says `boxfork mcp cannot call a daemon` | The client is not on the `PATH`, or a variable is not set in the environment of Claude Code. | [When the tools do not work](reference/mcp-and-tools.md#when-the-tools-do-not-work) |
 
 ## Where to find the log and the data
 
