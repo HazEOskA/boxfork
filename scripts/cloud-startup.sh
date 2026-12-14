@@ -45,8 +45,11 @@ ARCHIVE_SHA256_ARM64="${ARCHIVE_SHA256_ARM64:-}"
 export BOXFORK_TLS_DOMAIN="${BOXFORK_TLS_DOMAIN:-}"
 export BOXFORK_TLS_EMAIL="${BOXFORK_TLS_EMAIL:-}"
 export BOXFORK_TLS_ACME_SERVER="${BOXFORK_TLS_ACME_SERVER:-}"
+# With a domain and no address of the person's, the installer itself moves
+# the API to 0.0.0.0:443 and records the address before, which --no-tls
+# then goes back to.
 if [ -n "$BOXFORK_TLS_DOMAIN" ]; then
-	export BOXFORK_LISTEN="${BOXFORK_LISTEN:-0.0.0.0:443}"
+	export BOXFORK_LISTEN="${BOXFORK_LISTEN:-}"
 else
 	export BOXFORK_LISTEN="${BOXFORK_LISTEN:-127.0.0.1:7070}"
 fi

@@ -1952,6 +1952,9 @@ status 0
 called "certbot certonly --standalone --non-interactive --agree-tos --cert-name box.example.com -d box.example.com"
 file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=/etc/letsencrypt/live/box.example.com/fullchain.pem"
 file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:443"
+# The move is the installer's, so --no-tls later goes back to the loopback.
+install --from "$M/boxfork" --no-tls
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"
 done_t
 
 t "a later boot: nothing is downloaded or changed"
