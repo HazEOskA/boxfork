@@ -73,7 +73,7 @@ MARK_KEY = "boxfork.session"
 OWN_KEY = "boxfork.session_sandbox"
 # The first release of the daemon whose tools keep the marks. The tools of
 # an earlier daemon refuse metadata, and their definitions say nothing of it.
-_MARK_SINCE = "0.4.2"
+_MARK_SINCE = "0.5.0"
 _log = logging.getLogger(__name__)
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # What the daemon says of a sandbox or a snapshot that does not exist. The
@@ -121,7 +121,7 @@ class Toolkit:
     its sandboxes hold at once (0: no cap). ``session`` names the toolkit: a
     later toolkit of the same name takes back what this one left, and
     unless ``keep`` is set the toolkit then leaves its sandboxes, where the
-    daemon keeps the name on them (0.4.2 or later). ``all_sandboxes`` lets the model see and
+    daemon keeps the name on them (0.5.0 or later). ``all_sandboxes`` lets the model see and
     use every sandbox of the daemon, not only the toolkit's. A toolkit may be
     used from several threads at once. Once closed it carries out no more
     calls.

@@ -38,9 +38,9 @@ A release contains these files:
 | File | What it is |
 |---|---|
 | `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the program `boxfork` for Linux, for each chip type: the daemon, the CLI and the MCP server |
-| `boxfork-darwin-amd64.tar.gz`, `boxfork-darwin-arm64.tar.gz` | the program `boxfork` for macOS, for an Intel chip and for an Apple chip: the client. From release 0.4.2. |
+| `boxfork-darwin-amd64.tar.gz`, `boxfork-darwin-arm64.tar.gz` | the program `boxfork` for macOS, for an Intel chip and for an Apple chip: the client. From release 0.5.0. |
 | `install.sh` | the installer of the daemon on Linux. It contains the address of its release. |
-| `install-client.sh` | the installer of the client on a Mac, with the address of its release and the checksums of the two archives for macOS in it. From release 0.4.2. |
+| `install-client.sh` | the installer of the client on a Mac, with the address of its release and the checksums of the two archives for macOS in it. From release 0.5.0. |
 | `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with the address and the checksums of this release in it |
 | `*.sha256` | the checksum of each archive, of `install.sh` and of `install-client.sh`, one file for each |
 | `SHA256SUMS` | the checksums of the archives, `install.sh`, `install-client.sh` and `cloud-startup.sh` |
@@ -162,7 +162,9 @@ Run `sh install.sh --help` to see the options.
 
 The installer does not install the NVIDIA *driver* itself, so start from a machine image that includes the driver.
 
-When you run the installer again, it upgrades boxfork in place: the sandboxes continue to run, and the service keeps its settings.
+When you run the installer again, it upgrades boxfork in place: the sandboxes continue to run with their files, and the service keeps its settings.
+The restart of the daemon ends each open terminal session, each connection of a port bridge, and each command that runs at that time.
+After the upgrade, open the terminal session again. [Restarts and upgrades](self-hosting.md#restarts-and-upgrades) gives each case.
 
 If the service that the installer set up does not answer, the installer gives a warning and still ends with success.
 If a script must know about this condition, add `--require-daemon`: with it, a service that does not answer is a failure.
@@ -218,7 +220,7 @@ On a Mac, install the client first, as the next section tells.
 
 ### Install the client on a Mac
 
-From release 0.4.2, a release has the program `boxfork` for macOS, for an Apple chip and for an Intel chip.
+From release 0.5.0, a release has the program `boxfork` for macOS, for an Apple chip and for an Intel chip.
 On a Mac, the program is the client: the CLI, and the MCP server `boxfork mcp` that a coding agent starts.
 The daemon stays on the Linux machine. Release 0.4.1 and the releases before it have no program for macOS. With them, build it from the source with `make build`.
 
@@ -558,7 +560,7 @@ sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz \
 ```
 
 The daemon creates the volume on the first start and keeps it during upgrades.
-The section about volumes in the README shows how to fill it.
+[One model cache for every sandbox](guide.md#one-model-cache-for-every-sandbox) in the guide shows how to fill it.
 The volume is in the storage of Docker, so the disk of that storage needs the space, and `docker volume inspect boxfork-vol-models` shows the location.
 
 ## As a container
@@ -1214,7 +1216,7 @@ For the client on a Mac, these items ran on 13 December 2026, on a Mac with an A
 - The amd64 program, unpacked from its archive, gave the same answers under Rosetta.
 - [scripts/install_client_test.sh](../scripts/install_client_test.sh) runs the script against a stand-in Mac with `sh` and `dash`.
 
-From release 0.4.2, the workflow `release` does the same checks before it publishes. It uses a GitHub runner with an Apple chip and a runner with an Intel chip.
+From release 0.5.0, the workflow `release` does the same checks before it publishes. It uses a GitHub runner with an Apple chip and a runner with an Intel chip.
 After it publishes, it installs the client with the command of the release notes on the two runners.
 These items did not run:
 

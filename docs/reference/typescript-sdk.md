@@ -17,8 +17,20 @@ Source:
 - [sdk/typescript/src/errors.ts](../../sdk/typescript/src/errors.ts) has the errors of the HTTP API.
 - [sdk/typescript/src/http.ts](../../sdk/typescript/src/http.ts) has the connection to the daemon.
 
-The test [sdk/typescript/test/examples.test.ts](../../sdk/typescript/test/examples.test.ts) runs each TypeScript example of this page against the test server.
-The test server runs each command on the machine of the test. So the test puts the paths `/work` and `/data` of an example in a folder of its own, and it serves port 8000 itself.
+Each example of this page is also plain JavaScript, so it runs as printed on Node 20 and on Bun:
+
+- On Node 20 and later, put the example in a file with the extension `.mjs`, and run `node example.mjs`.
+- On Bun, and on a Node that strips the types of TypeScript, a file with the extension `.ts` also works.
+- In a project with `strict` TypeScript, add the types that the compiler asks for.
+- Only the example of [Kill a sandbox at the end of a block](#kill-a-sandbox-at-the-end-of-a-block) needs a newer runtime.
+
+Two checks keep the examples true:
+
+- The test [sdk/typescript/test/examples.test.ts](../../sdk/typescript/test/examples.test.ts) runs each TypeScript example of this page against the test server.
+  The test server runs each command on the machine of the test. So the test puts the paths `/work` and `/data` of an example in a folder of its own, and it serves port 8000 itself.
+- The proof script [scripts/proof/docs_examples.py](../../scripts/proof/docs_examples.py) runs each example against a real daemon.
+  Node 20 runs each example as a `.mjs` file. The newest Node and Bun run it as a `.ts` file.
+  [testing.md](../testing.md#the-examples-of-the-documentation) gives the runs.
 
 ## Installation
 
@@ -40,14 +52,25 @@ The build needs the network one time, for the TypeScript compiler.
    npm install /path/to/boxfork/sdk/typescript
    ```
 
+3. The examples use `await` outside a function, which only an ES module permits. Make your project an ES module:
+
+   ```sh
+   npm pkg set type=module
+   ```
+
 The package name is `boxfork`. The version in `package.json` is the version of the release of the clone.
 
+<!-- example: ts; prints: hello -->
 ```ts
 import { Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create({ image: "python:3.12" });
-await sbx.files.write("/work/hello.py", "print('hello')");
-console.log((await sbx.run("python3 /work/hello.py")).stdout);
+const sbx = await Sandbox.create({ image: "python:3.12" });
+try {
+  await sbx.files.write("/work/hello.py", "print('hello')");
+  console.log((await sbx.run("python3 /work/hello.py")).stdout);
+} finally {
+  await sbx.kill();
+}
 ```
 
 ## Public names
@@ -117,13 +140,37 @@ A `Sandbox` object controls one sandbox.
 | `info()` | `Promise<SandboxInfo>` | Ask the daemon for the current state. |
 | `gpus` | `GPU[]` | The GPUs from the last state that the object got. It does not ask the daemon. |
 
-With `await using sbx = await Sandbox.create()`, the end of the block kills the sandbox.
+Kill each sandbox that you create. The examples on this page do it in a `finally` block, so that an error also kills the sandbox.
+
+### Kill a sandbox at the end of a block
+
+A `Sandbox`, a `Toolkit`, a `PortForward` and a `PortStream` also close at the end of an `await using` block.
+For a sandbox, the end of the block kills it.
+Not each runtime reads `await using`:
+
+| Runtime | `await using` |
+|---|---|
+| Node 24 and later | Yes |
+| Bun | Yes |
+| Node 20 and Node 22 | No. The program stops with `SyntaxError: Unexpected identifier`. |
+| TypeScript 5.2 and later | Yes, with a `target` before `ESNext` and `ESNext.Disposable` in `lib`. The compiler changes it into code that Node 20 runs. |
+
+We compiled the example below with TypeScript 5.9.3, `--target ES2022` and `--lib ES2022,ESNext.Disposable,DOM`, and Node 20.20 ran it.
+
+<!-- example: ts node-newest bun; prints: hello -->
+```ts
+import { Sandbox } from "boxfork";
+
+await using sbx = await Sandbox.create({ image: "python:3.12" });
+await sbx.files.write("/work/hello.py", "print('hello')");
+console.log((await sbx.run("python3 /work/hello.py")).stdout);
+```
 
 ### `Sandbox.create`
 
 ```text
-Sandbox.create({ image, snapshot, gpu, cpus, memoryMb, timeout, env, metadata, network,
-                 suspendAfter, volumes, placement, url, apiKey } = {}): Promise<Sandbox>
+Sandbox.create({ image, snapshot, isolation, gpu, cpus, memoryMb, timeout, env, metadata,
+                 network, suspendAfter, volumes, placement, url, apiKey } = {}): Promise<Sandbox>
 ```
 
 This static method creates a sandbox and returns when the sandbox runs.
@@ -155,6 +202,7 @@ Errors:
 | `TypeError` | A string in `volumes` does not have the correct form. |
 | `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
 
+<!-- example: ts; prints: sbx_ -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -178,6 +226,7 @@ Sandbox.list({ url, apiKey } = {}): Promise<SandboxInfo[]>
 `connect` returns a `Sandbox` object for a sandbox that exists. It throws `NotFound` if the sandbox does not exist.
 `list` lists the sandboxes of the host, the oldest first. Use `connect` to control one of them.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
@@ -193,7 +242,7 @@ await sbx.kill();
 |---|---|---|
 | `run(cmd, options)` | `Promise<CommandResult>` | Run a command. The same as `commands.run`. |
 | `snapshot({ metadata })` | `Promise<Snapshot>` | Save the files of the sandbox. The snapshot does not contain the processes. |
-| `fork(count = 1, { gpu, timeout, metadata })` | `Promise<Sandbox[]>` | Make new sandboxes with the same files. |
+| `fork(count = 1, { gpu, timeout, metadata, isolation })` | `Promise<Sandbox[]>` | Make new sandboxes with the same files. |
 | `reset(snapshot, { env })` | `Promise<void>` | Put the sandbox back to the files of a snapshot. The ID stays. |
 | `pause()` | `Promise<void>` | Pause the sandbox. The timeout clock stops. |
 | `resume()` | `Promise<void>` | Resume a paused sandbox. |
@@ -229,22 +278,29 @@ A download whose data started to arrive before the reset throws `BoxforkError` w
 A paused sandbox throws `APIError` with the code `sandbox_paused`.
 [internals/reset.md](../internals/reset.md) gives the full list of what stays and what goes.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create({ image: "python:3.12" });
-await sbx.run("echo installed > /work/deps", { check: true });
-const snapshot = await sbx.snapshot({ metadata: { step: "deps" } });
-for (let episode = 0; episode < 3; episode++) {
-  await sbx.reset(snapshot); // the same id, the files of the snapshot
-  await sbx.run("cat /work/deps");
+const sbx = await Sandbox.create({ image: "python:3.12" });
+let snapshot;
+try {
+  await sbx.run("mkdir -p /work && echo installed > /work/deps", { check: true });
+  snapshot = await sbx.snapshot({ metadata: { step: "deps" } });
+  for (let episode = 0; episode < 3; episode++) {
+    await sbx.reset(snapshot); // the same id, the files of the snapshot
+    await sbx.run("cat /work/deps");
+  }
+  for (const copy of await sbx.fork(3)) await copy.kill();
+  await sbx.pause();
+  await sbx.resume();
+  await sbx.setTimeout(1800);
+  const later = await Sandbox.create({ snapshot });
+  await later.kill();
+} finally {
+  await sbx.kill();
+  await snapshot?.delete(); // after the kill: after a reset, the sandbox uses the snapshot
 }
-for (const copy of await sbx.fork(3)) await copy.kill();
-await sbx.pause();
-await sbx.resume();
-await sbx.setTimeout(1800);
-const later = await Sandbox.create({ snapshot });
-await later.kill();
 ```
 
 ## Commands
@@ -288,16 +344,21 @@ Errors:
 | `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. A proxy that gives 502, 503 or 504 also gives this error, with `code` `http_error`. |
 | `DaemonUnreachable` | The connection ended before the answer came. The daemon can have run the command, and the SDK did not send it again. |
 
+<!-- example: ts -->
 ```ts
 import { Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create({ image: "python:3.12" });
-const result = await sbx.run("ls /etc | wc -l");
-console.log(result.stdout, result.exitCode);
-await sbx.run(["python3", "-c", "import sys; print(sys.version)"], { check: true });
-await sbx.run("echo installed", { onStdout: (text) => process.stdout.write(text), timeout: 300 });
-await sbx.run("wc -c", { stdin: new Uint8Array([0, 1, 2]) });
-await sbx.run("pwd", { cwd: "/work", env: { STAGE: "test" } });
+const sbx = await Sandbox.create({ image: "python:3.12" });
+try {
+  const result = await sbx.run("ls /etc | wc -l");
+  console.log(result.stdout, result.exitCode);
+  await sbx.run(["python3", "-c", "import sys; print(sys.version)"], { check: true });
+  await sbx.run("echo installed", { onStdout: (text) => process.stdout.write(text), timeout: 300 });
+  await sbx.run("wc -c", { stdin: new Uint8Array([0, 1, 2]) });
+  await sbx.run("pwd", { cwd: "/tmp", env: { STAGE: "test" } });
+} finally {
+  await sbx.kill();
+}
 ```
 
 ### How long a command can run
@@ -374,18 +435,23 @@ Notes:
 - A path that does not exist throws `NotFound` with the code `not_found`.
 - Other file errors throw `APIError`. `code` is `permission_denied`, `is_directory`, `not_directory`, `invalid_argument` or `io_error`.
 
+<!-- example: ts; prints: ok -->
 ```ts
 import { Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create();
-await sbx.files.write("/work/run.sh", "#!/bin/sh\necho ok\n", { executable: true });
-console.log(await sbx.files.read("/work/run.sh"));
-await sbx.files.makeDir("/work/out");
-await sbx.files.rename("/work/run.sh", "/work/out/run.sh");
-for (const entry of await sbx.files.list("/work")) console.log(entry.name, entry.type, entry.size, entry.mode);
-await sbx.files.download("/work/out/run.sh", "./run.sh");
-await sbx.files.upload("./run.sh", "/work/run-again.sh");
-if (await sbx.files.exists("/work/out/run.sh")) await sbx.files.remove("/work/out");
+const sbx = await Sandbox.create();
+try {
+  await sbx.files.write("/work/run.sh", "#!/bin/sh\necho ok\n", { executable: true });
+  console.log(await sbx.files.read("/work/run.sh"));
+  await sbx.files.makeDir("/work/out");
+  await sbx.files.rename("/work/run.sh", "/work/out/run.sh");
+  for (const entry of await sbx.files.list("/work")) console.log(entry.name, entry.type, entry.size, entry.mode);
+  await sbx.files.download("/work/out/run.sh", "./run.sh");
+  await sbx.files.upload("./run.sh", "/work/run-again.sh");
+  if (await sbx.files.exists("/work/out/run.sh")) await sbx.files.remove("/work/out");
+} finally {
+  await sbx.kill();
+}
 ```
 
 ### `Entry`
@@ -441,16 +507,25 @@ Since then each round of each row gave `BridgeCut` ([ports.ts](../../sdk/typescr
 Anything that speaks to that address speaks to the port in the sandbox.
 A client of HTTP, a client of a WebSocket or a program of your own all work.
 
+<!-- example: ts; prints: 200 -->
 ```ts
 import { Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create({ image: "python:3.12" });
-// The server needs a moment to listen, and the first connection to a port that
-// nothing listens on is an error. So the command waits for it.
-await sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done");
-await using ports = await sbx.forward(8000);
-console.log(ports.url); // http://127.0.0.1:52341
-console.log((await fetch(ports.url)).status);
+const sbx = await Sandbox.create({ image: "python:3.12" });
+try {
+  // The server needs a moment to listen, and the first connection to a port that
+  // nothing listens on is an error. So the command waits for it.
+  await sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done");
+  const ports = await sbx.forward(8000);
+  try {
+    console.log(ports.url); // http://127.0.0.1:52341
+    console.log((await fetch(ports.url)).status);
+  } finally {
+    await ports.close();
+  }
+} finally {
+  await sbx.kill();
+}
 ```
 
 | Argument | Type | Default | Meaning |
@@ -492,22 +567,31 @@ A connection that gets its bridge clears `lastError`, so a failure that is over 
 
 `openPort` gives one connection, for code that speaks the protocol of the port itself and wants no local listener.
 
+<!-- example: ts; prints: HTTP/1.0 200 -->
 ```ts
 import { BridgeCut, Sandbox } from "boxfork";
 
-await using sbx = await Sandbox.create({ image: "python:3.12" });
-await sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done");
-await using stream = await sbx.openPort(8000);
-await stream.sendAll("GET / HTTP/1.0\r\n\r\n");
-stream.endInput();
-const pieces: Uint8Array[] = [];
+const sbx = await Sandbox.create({ image: "python:3.12" });
 try {
-  for (let piece = await stream.recv(); piece.length; piece = await stream.recv()) pieces.push(piece);
-} catch (e) {
-  if (!(e instanceof BridgeCut)) throw e;
-  console.log("the answer is not whole:", e.message);
+  await sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done");
+  const stream = await sbx.openPort(8000);
+  try {
+    await stream.sendAll("GET / HTTP/1.0\r\n\r\n");
+    stream.endInput();
+    const pieces = [];
+    try {
+      for (let piece = await stream.recv(); piece.length; piece = await stream.recv()) pieces.push(piece);
+    } catch (e) {
+      if (!(e instanceof BridgeCut)) throw e;
+      console.log("the answer is not whole:", e.message);
+    }
+    console.log(new TextDecoder().decode(Buffer.concat(pieces)));
+  } finally {
+    await stream.close();
+  }
+} finally {
+  await sbx.kill();
 }
-console.log(new TextDecoder().decode(Buffer.concat(pieces)));
 ```
 
 | Member | Returns | Meaning |
@@ -656,14 +740,20 @@ This is the limit of the async client of the Python SDK under `asyncio`.
 `sbx.snapshot()` creates a snapshot. `Sandbox.create({ snapshot })` creates a sandbox from it.
 `delete()` throws `APIError` with the code `in_use` while a sandbox or a pool uses the snapshot.
 
+<!-- example: ts -->
 ```ts
 import { Sandbox, Snapshot } from "boxfork";
 
-await using sbx = await Sandbox.create();
-const saved = await sbx.snapshot({ metadata: { why: "before the risky step" } });
-for (const snap of await Snapshot.list()) console.log(snap.id, snap.sandboxId, snap.createdAt, snap.metadata);
-const copy = await Sandbox.create({ snapshot: saved.id });
-await copy.kill();
+const sbx = await Sandbox.create();
+try {
+  const saved = await sbx.snapshot({ metadata: { why: "before the risky step" } });
+  for (const snap of await Snapshot.list()) console.log(snap.id, snap.sandboxId, snap.createdAt, snap.metadata);
+  const copy = await Sandbox.create({ snapshot: saved.id });
+  await copy.kill();
+  await saved.delete();
+} finally {
+  await sbx.kill();
+}
 ```
 
 ## `Volume` and `Mount`
@@ -692,19 +782,27 @@ A `Mount` has the fields `name`, `path` and `readOnly`. `readOnly` is `false` wh
 `parseMount(text)` reads a string of the form `"name:/path"`, `"name:/path:ro"` or `"name:/path:rw"` and returns a `Mount`.
 It throws `TypeError` for a string of a different form.
 
+<!-- example: ts; prints: kept -->
 ```ts
 import { Sandbox, Volume } from "boxfork";
 
 const data = await Volume.create("data");
-{
-  await using sbx = await Sandbox.create({ volumes: [data.at("/data")] });
-  await sbx.run("echo kept > /data/note");
+try {
+  const writer = await Sandbox.create({ volumes: [data.at("/data")] });
+  try {
+    await writer.run("echo kept > /data/note");
+  } finally {
+    await writer.kill();
+  }
+  const reader = await Sandbox.create({ volumes: ["data:/data:ro"] });
+  try {
+    console.log((await reader.run("cat /data/note")).stdout);
+  } finally {
+    await reader.kill();
+  }
+} finally {
+  await data.delete();
 }
-{
-  await using sbx = await Sandbox.create({ volumes: ["data:/data:ro"] });
-  console.log((await sbx.run("cat /data/note")).stdout);
-}
-await data.delete();
 ```
 
 ## `Pool`
@@ -766,6 +864,7 @@ It throws a `DOMException` with the name `TimeoutError` after `timeout` seconds.
 
 The fields of a `Pool` object do not change. `refresh`, `wait` and `resize` return a new object.
 
+<!-- example: ts -->
 ```ts
 import { Pool, Sandbox } from "boxfork";
 
@@ -804,6 +903,7 @@ hostInfo({ url, apiKey } = {}): Promise<HostInfo>
 
 In `SandboxInfo.gpus`, only the first five fields have values from the daemon.
 
+<!-- example: ts -->
 ```ts
 import { gpus, hostInfo } from "boxfork";
 
@@ -881,12 +981,13 @@ Errors:
 | `TypeError` | `steps` is one string, `steps` is empty, or `maxRestarts` is less than 0. |
 | Each other error | It reaches the caller as it is. The helper does not start a new sandbox for it. |
 
+<!-- example: ts; prints: prepared -->
 ```ts
 import { runSteps, StepFailed, TooManyRestarts } from "boxfork";
 
 try {
-  const out = await runSteps(["echo prepared > /work/state", "cat /work/state"], { image: "python:3.12", timeout: 3600 });
-  console.log(out.results.at(-1)!.stdout, "new starts:", out.restarts);
+  const out = await runSteps(["mkdir -p /work && echo prepared > /work/state", "cat /work/state"], { image: "python:3.12", timeout: 3600 });
+  console.log(out.results.at(-1).stdout, "new starts:", out.restarts);
 } catch (e) {
   if (e instanceof StepFailed) console.log("step", e.step, "failed with", e.result.exitCode, e.result.stderr);
   else if (e instanceof TooManyRestarts) console.log("step", e.step, "lost", e.restarts + 1, "sandboxes; the last end:", e.reason.message);
@@ -904,6 +1005,7 @@ Then the `reason` of the signal reaches the caller, by default a `DOMException` 
 - A create of a sandbox or a save of the files ends first. Then the helper has their identifiers, and the cleanup removes them.
   So a stop during a save can take as long as the save.
 
+<!-- example: ts; prints: 2 -->
 ```ts
 import { runSteps } from "boxfork";
 
@@ -927,10 +1029,11 @@ The helper sets `cause` of the error of the task to the `LeftBehind`.
 If that error had a `cause` already, the `LeftBehind` gets it as its own `cause`, so the chain keeps it.
 Walk the chain:
 
+<!-- example: ts; prints: undefined -->
 ```ts
 import { LeftBehind } from "boxfork";
 
-function leftBehind(error: unknown): LeftBehind | undefined {
+function leftBehind(error) {
   for (let e = error; e instanceof Error; e = e.cause) if (e instanceof LeftBehind) return e;
   return undefined;
 }
@@ -988,12 +1091,17 @@ The SDK also throws these errors of the platform:
 | The `reason` of the signal | `runSteps` after a stop of its `signal`. |
 | An error of the runtime with a `code` | `files.upload` and `files.download` for an error with the local file, and `forward` for a local port that is taken. |
 
+<!-- example: ts; prints: no GPU: -->
 ```ts
 import { APIError, CommandError, GPUUnavailable, Sandbox } from "boxfork";
 
 try {
-  await using sbx = await Sandbox.create({ image: "python:3.12", gpu: 1 });
-  await sbx.run("python3 -c 'raise SystemExit(3)'", { check: true });
+  const sbx = await Sandbox.create({ image: "python:3.12", gpu: 1 });
+  try {
+    await sbx.run("python3 -c 'raise SystemExit(3)'", { check: true });
+  } finally {
+    await sbx.kill();
+  }
 } catch (e) {
   if (e instanceof GPUUnavailable) console.log("no GPU:", e.message);
   else if (e instanceof APIError) console.log(e.status, e.code, e.message);
@@ -1023,7 +1131,7 @@ new Toolkit({ url, apiKey, image, gpu = 0, idleTimeout = 1800, maxSandboxes = 16
 | `idleTimeout` | `number` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `maxSandboxes` | `number` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
 | `maxGPUs` | `number` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `maxGPUs` that is not 0, throws `BoxforkError`. |
-| `keep` | `boolean` | Absent | `true` does not kill the sandboxes at `close()`. When absent, a tool kit with a `session` name on a daemon of 0.4.2 or later keeps them, and each other tool kit kills them. |
+| `keep` | `boolean` | Absent | `true` does not kill the sandboxes at `close()`. When absent, a tool kit with a `session` name on a daemon of 0.5.0 or later keeps them, and each other tool kit kills them. |
 | `session` | `string` | A new name | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. |
 | `allSandboxes` | `boolean` | `false` | `true` lets the model see and use all sandboxes and snapshots of the daemon. |
 
@@ -1045,17 +1153,22 @@ A call that fails does not throw. The result has `isError` set, and `text` tells
 The codes of a result are those of `run_tool` in the [tool kit of the Python SDK](python-sdk.md#tool-kit).
 `ToolResult` has the fields `text`, `data`, `isError`, `code` and `callId`, and the methods `asOpenAIMessage()` and `asAnthropicBlock()`.
 
+<!-- example: ts; prints: 42 -->
 ```ts
 import { Toolkit } from "boxfork";
 
-await using kit = new Toolkit({ image: "python:3.12" });
-const tools = await kit.tools("openai"); // give these to the model
-console.log(tools.length);
-// A tool call as the Chat Completions API returns it:
-const call = { id: "call_1", type: "function", function: { name: "sandbox_exec", arguments: '{"command": "python3 --version"}' } };
-const result = await kit.runToolCall(call);
-console.log(result.asOpenAIMessage()); // append this to the messages
-console.log(await kit.runCodeBlocks("Run this:\n```python\nprint(6 * 7)\n```\n", { workdir: "/work" }));
+const kit = new Toolkit({ image: "python:3.12" });
+try {
+  const tools = await kit.tools("openai"); // give these to the model
+  console.log(tools.length);
+  // A tool call as the Chat Completions API returns it:
+  const call = { id: "call_1", type: "function", function: { name: "sandbox_exec", arguments: '{"command": "python3 --version"}' } };
+  const result = await kit.runToolCall(call);
+  console.log(result.asOpenAIMessage()); // append this to the messages
+  console.log(await kit.runCodeBlocks("Run this:\n```python\nprint(6 * 7)\n```\n", { workdir: "/work" }));
+} finally {
+  await kit.close();
+}
 ```
 
 ## What the Python SDK has and this SDK does not

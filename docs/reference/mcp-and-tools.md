@@ -63,7 +63,7 @@ The command reads MCP messages on its standard input and writes the answers on i
 It writes its log on the standard error output. The standard output has only protocol messages.
 The command calls the daemon through the HTTP API. It does not start a daemon.
 
-`boxfork mcp` is a command of the program `boxfork`. From release 0.4.2, a release has that program for Linux and for macOS.
+`boxfork mcp` is a command of the program `boxfork`. From release 0.5.0, a release has that program for Linux and for macOS.
 On a Mac, this command puts it in `~/.local/bin`, without `sudo`:
 
 ```sh
@@ -185,7 +185,7 @@ Give the agent a session name if it must find them again:
 Two agents with the same session name share their sandboxes. Give each agent that runs at the same time its own name.
 `--max-gpus 1` keeps one agent from the other GPUs of the host. See [Limit on GPUs](#limit-on-gpus).
 
-On a daemon of 0.4.2 or later, a session with a name does not kill its sandboxes at its end. They expire when the idle time passes with no use.
+On a daemon of 0.5.0 or later, a session with a name does not kill its sandboxes at its end. They expire when the idle time passes with no use.
 A daemon of 0.4.1 or earlier does not keep the name. See [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
 
 #### An agent on a Mac, with the daemon on a Linux machine
@@ -290,6 +290,7 @@ The agent reads the same text as you, and the skill tells it what to do. These a
 | `claude mcp list` shows `Failed to connect` with `ENOENT: Executable not found in $PATH` | `boxfork` is not on the `PATH` of the shell that started Claude Code. | Install the client, or add its folder to the `PATH`. Then start Claude Code again. |
 | A tool call gives `boxfork mcp cannot call a daemon: no API key` | No key in the environment, and no key file of a local daemon. | Set `BOXFORK_API_KEY`. For a daemon on a different machine, set `BOXFORK_URL` also. Then start Claude Code again. |
 | A tool call gives `could not be reached` | No daemon answers at the address. If the text says `This is the default address`, `BOXFORK_URL` is not set. | Start the daemon or the tunnel, or set `BOXFORK_URL`. Then start Claude Code again. |
+| A tool call gives `could not be reached` with `tls: failed to verify certificate` | The daemon serves HTTPS with a certificate that no authority that this computer trusts signed. | Copy the certificate file of the daemon to this computer, and set `BOXFORK_PIN_CERT` to its path. The installer names the file in its last lines: `The API is served over HTTPS, with <file>`. Then start Claude Code again. |
 | A tool call gives `The boxfork daemon refused the call:` and the key is wrong | The daemon does not accept the key. | Set the correct key in `BOXFORK_API_KEY`. Then start Claude Code again. |
 
 A variable that you set after the start does not get to the running `boxfork mcp`. Thus each fix needs a new start of Claude Code.
@@ -461,7 +462,7 @@ A session with a name continues an earlier session with the same name:
 - `sandbox_list` lists them.
 - It does not kill its sandboxes at its end, unless you give `--keep=false`. See [End of the session](#end-of-the-session).
 
-This needs a daemon of 0.4.2 or later. A daemon of 0.4.1 or earlier does not keep the name; see [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
+This needs a daemon of 0.5.0 or later. A daemon of 0.4.1 or earlier does not keep the name; see [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
 A sandbox that the session takes back is a managed sandbox if it has a timeout. A sandbox without a timeout keeps no timeout.
 
 To give the agent one sandbox that a person made, create it with the metadata `boxfork.session` set to the session name.
@@ -480,20 +481,20 @@ It still puts its name on what it makes, and its limits count only the sandboxes
 
 The tools of a daemon of 0.4.1 or earlier refuse `metadata`. Thus that daemon cannot keep the session name on what the session makes.
 The session learns this from the daemon before its first create, fork or snapshot. It reads the field `takes_metadata` of `sandbox_create` in `GET /v1/tools`, one time.
-A daemon of 0.4.2 or later gives `true`. A daemon of 0.4.1 or earlier does not give the field.
+A daemon of 0.5.0 or later gives `true`. A daemon of 0.4.1 or earlier does not give the field.
 
 With such a daemon, the session does these things:
 
 - It sends no `metadata`. Each create, fork and snapshot works.
 - It knows its sandboxes and snapshots from the identifiers that its calls gave back. It keeps them in the memory of its process.
 - It still shows and accepts only its own sandboxes and snapshots, and `--max-gpus` still applies.
-- A session with a name writes one warning to its log, the standard error output. The warning says that a later session of that name cannot take back the sandboxes, and that this needs a daemon of 0.4.2 or later.
+- A session with a name writes one warning to its log, the standard error output. The warning says that a later session of that name cannot take back the sandboxes, and that this needs a daemon of 0.5.0 or later.
 - A session with a name kills its sandboxes at its end, unless you give `--keep`. A later session cannot find them, so they only wait for their timeout.
 
 This is an example of the warning:
 
 ```text
-level=WARN msg="the daemon does not keep the name of a session on what the session makes, so a later session of this name cannot take back its sandboxes; that needs a daemon of 0.4.2 or later" session=my-project removed_at_the_end=true
+level=WARN msg="the daemon does not keep the name of a session on what the session makes, so a later session of this name cannot take back its sandboxes; that needs a daemon of 0.5.0 or later" session=my-project removed_at_the_end=true
 ```
 
 The tool kits do the same. The Python tool kit writes the warning to the logger `boxfork.toolkit`, and the TypeScript tool kit writes it with `console.warn`.
@@ -507,7 +508,7 @@ Invalid arguments: unknown field "isolation"
 
 The result has `is_error` and the code `invalid_request`.
 
-The other direction also works. `boxfork mcp` of 0.4.1 or earlier, or a tool kit of that release, sends no `metadata` to a daemon of 0.4.2 or later.
+The other direction also works. `boxfork mcp` of 0.4.1 or earlier, or a tool kit of that release, sends no `metadata` to a daemon of 0.5.0 or later.
 Such a session applies none of the rules of this section. Its agent sees and uses each sandbox of the daemon, also those of new sessions.
 
 A new session does not see the sandboxes of the old one.
@@ -685,7 +686,7 @@ Without `--keep`, the session decides in step 4:
 | Session | Daemon | Step 4 |
 |---|---|---|
 | Without a name | Each | Kills the sandboxes of the session. |
-| With a name | 0.4.2 or later | Kills no sandbox. The sandboxes stay for a later session with the same name, and expire when the idle time passes with no use. |
+| With a name | 0.5.0 or later | Kills no sandbox. The sandboxes stay for a later session with the same name, and expire when the idle time passes with no use. |
 | With a name | 0.4.1 or earlier | Kills the sandboxes of the session, because a later session cannot find them. |
 
 `--keep` kills no sandbox, and `--keep=false` kills them all. With `--keep=false`, step 4 also kills the sandboxes that the session took back from an earlier session.
@@ -1340,8 +1341,8 @@ stdout:
 - Two sessions with the same name share their sandboxes. A session finds a sandbox of the other session at its next use of that identifier, or at its next `sandbox_list`.
 - A session with a name finds the sandboxes of an earlier session only while they exist. A sandbox expires when the idle time passes with no use.
 - With a daemon of 0.4.1 or earlier, a session with a name cannot find its sandboxes after a restart. The rule and the limits still apply. See [A daemon of 0.4.1 or earlier](#a-daemon-of-041-or-earlier).
-- A session of 0.4.1 or earlier applies no rule of a session, also on a daemon of 0.4.2 or later.
-- The version 0.4.2 on this page is the first release that is planned to have this change.
+- A session of 0.4.1 or earlier applies no rule of a session, also on a daemon of 0.5.0 or later.
+- The version 0.5.0 on this page is the first release that is planned to have this change.
 - A session counts 0 GPUs for a suspended sandbox that it takes back from an earlier session, until the sandbox holds GPUs again. A suspended sandbox shows no GPUs.
 - The tools cannot create or mount a volume, pause or resume a sandbox, create or change a pool, or delete a snapshot. No tool lists snapshots.
 - The snapshots that an agent makes stay after the session. A person must delete them, for example with `boxfork rmsnapshot`.

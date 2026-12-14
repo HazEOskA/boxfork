@@ -22,16 +22,24 @@ The repository also has a TypeScript SDK in `sdk/typescript`, with the calls of 
 ## Installation
 
 The SDK needs Python 3.9 or later. It has no dependencies.
-Install it from PyPI:
+Install it from PyPI, in a virtual environment:
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install boxfork
 ```
+
+The virtual environment is necessary on a system that manages its own Python, for example Ubuntu 24.04.
+There, `pip install` outside a virtual environment stops with the error `externally-managed-environment`.
+On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv`. Install it one time with `sudo apt install python3-venv`.
+A new Ubuntu 24.04 also has no `pip` command until you activate the environment.
 
 The package name is `boxfork`. Each release of boxfork publishes the package with the version of the release.
 The version is also available as `boxfork.__version__`.
 To install the SDK of a clone of the repository, run `pip install ./sdk/python` in its root directory.
 
+<!-- example: python; prints: hello -->
 ```python
 from boxfork import Sandbox
 
@@ -153,6 +161,7 @@ Exceptions:
 | `TypeError` | An item of `volumes` is not a `Mount` or a string. Or `placement` is not a mapping of strings to strings. |
 | `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
 
+<!-- example: python; prints: sbx_ -->
 ```python
 from boxfork import Sandbox
 
@@ -170,6 +179,7 @@ The sandbox then has its files. It does not have the processes that ran before.
 **Caution:** A trusted sandbox has no gVisor, and the kernel of the machine is open to the code in it. Run only your own code in it.
 The page [../security.md](../security.md#the-trusted-level-of-one-sandbox) gives what the level protects and what it does not protect.
 
+<!-- example: python; prints: 403 not_permitted -->
 ```python
 import boxfork
 from boxfork import APIError, Sandbox
@@ -265,6 +275,7 @@ with Sandbox.create("python:3.12") as env:
         env.run("python3 /work/episode.py")
 ```
 
+<!-- example: python; first: from boxfork import Sandbox -->
 ```python
 with Sandbox.create("python:3.12") as sbx:
     sbx.run("pip install -q numpy", check=True)
@@ -281,6 +292,7 @@ with Sandbox.create("python:3.12") as sbx:
 
 later = Sandbox.create(snapshot=snapshot)
 later.kill()
+snapshot.delete()
 ```
 
 ## Commands
@@ -326,6 +338,7 @@ Exceptions:
 | `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. A proxy that gives 502, 503 or 504 also gives this exception, with `code` `http_error`. |
 | `DaemonUnreachable` | The connection ended before the answer came. The daemon can have run the command, and the SDK did not send it again. |
 
+<!-- example: python; in: python:3.12 -->
 ```python
 result = sbx.run("ls /etc | wc -l")
 print(result.stdout, result.exit_code)
@@ -333,7 +346,7 @@ print(result.stdout, result.exit_code)
 sbx.run(["python3", "-c", "import sys; print(sys.version)"], check=True)
 sbx.run("pip install numpy", on_stdout=print, timeout=300)
 sbx.run("wc -c", stdin=b"\x00\x01\x02")
-sbx.run("make test", cwd="/work", env={"STAGE": "test"})
+sbx.run("pwd", cwd="/tmp", env={"STAGE": "test"})
 ```
 
 ### How long a command can run
@@ -447,6 +460,7 @@ The bytes pass through the helper.
 Anything that speaks to that address speaks to the port in the sandbox.
 A client of HTTP, a client of a WebSocket or a program of your own all work.
 
+<!-- example: python; first: from boxfork import Sandbox; prints: 200 -->
 ```python
 import urllib.request
 
@@ -685,6 +699,7 @@ Create such a sandbox again, or make it again from a snapshot of it.
 
 `AsyncSandbox` has the same two calls. `forward` gives an object to `await`, or to use in an `async with` block, as `AsyncSandbox.create` does.
 
+<!-- example: python; prints: http://127.0.0.1: -->
 ```python
 import asyncio
 from boxfork import AsyncSandbox
@@ -865,6 +880,7 @@ A volume is storage that stays when a sandbox goes. Sandboxes that mount the sam
 `Mount.parse(text)` is a class method. It reads a string of the form `"name:/path"`, `"name:/path:ro"` or `"name:/path:rw"` and returns a `Mount`.
 It raises `ValueError` for a string of a different form.
 
+<!-- example: python; prints: kept -->
 ```python
 from boxfork import Sandbox, Volume
 
@@ -936,6 +952,7 @@ It raises the built-in `TimeoutError` after `timeout` seconds.
 
 A `Pool` object is frozen. `refresh`, `wait` and `resize` return a new object.
 
+<!-- example: python; time: 600 -->
 ```python
 from boxfork import Pool, Sandbox
 
@@ -973,6 +990,7 @@ boxfork.host_info(*, url=None, api_key=None) -> Dict[str, Any]
 
 In `SandboxInfo.gpus`, only the first five fields have values from the daemon.
 
+<!-- example: python -->
 ```python
 import boxfork
 
@@ -1153,6 +1171,7 @@ You give two functions:
 - `start(sandbox)` brings a fresh sandbox to the start state and returns the first observation.
 - `act(sandbox, action)` runs one action in the sandbox and returns a `Step`.
 
+<!-- example: python; prints: 5 right 1.0 -->
 ```python
 from boxfork import Env, Step
 
@@ -1271,6 +1290,7 @@ boxfork.VecEnv(n, start, act, *, max_parallel=None, reuse=False, **options)
 | `close()` | Kills all sandboxes and stops the threads. See [What `close()` does](#what-close-does). |
 | `envs` | The `Env` objects. Read their `running` and `sandbox`. Do not call their methods while a call of the vector runs. |
 
+<!-- example: python; prints: [1.0, 1.0, 0.0, 1.0] | [False, True, False, False] | [None, 'start\n', None, None] -->
 ```python
 from boxfork import Step, VecEnv
 
@@ -1357,6 +1377,7 @@ signal.signal(signal.SIGTERM, signal.default_int_handler)
 - Each method is a coroutine. Use `await`, and `async with` in place of `with`.
 - `max_parallel` limits the calls with a semaphore. All calls run on one event loop and one thread.
 
+<!-- example: none; why: it starts 32 sandboxes at the same time -->
 ```python
 import asyncio
 from boxfork import AsyncVecEnv, Step
@@ -1439,6 +1460,7 @@ The SDK also raises these built-in exceptions:
 | `UnicodeDecodeError` | `files.read` for a file that is not valid UTF-8. |
 | `OSError` | `files.upload` and `files.download` for an error with the local file. |
 
+<!-- example: python; prints: no GPU: -->
 ```python
 from boxfork import APIError, CommandError, GPUUnavailable, NotFound, Sandbox
 
@@ -1474,6 +1496,7 @@ The async client has the calls of the sync client for `asyncio`. Use it to contr
 | `Env`, `VecEnv` | `AsyncEnv`, `AsyncVecEnv`. See [The async forms](#the-async-forms). |
 | `sbx.commands`, `sbx.files` | `sbx.commands`, `sbx.files`, with the same methods |
 
+<!-- example: none; why: it starts 100 sandboxes at the same time -->
 ```python
 import asyncio
 from boxfork import AsyncSandbox
@@ -1557,7 +1580,7 @@ Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
 | `idle_timeout` | `float` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `max_sandboxes` | `int` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
 | `max_gpus` | `int` | `0` | The maximum number of GPUs that the sandboxes of the tool kit hold at one time. `0` means no limit. A negative number, or a `gpu` above a `max_gpus` that is not 0, is an error. |
-| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. With `None`, a tool kit with a `session` name on a daemon of 0.4.2 or later keeps them, and each other tool kit kills them. |
+| `keep` | `Optional[bool]` | `None` | `True` does not kill the sandboxes at `close()`. With `None`, a tool kit with a `session` name on a daemon of 0.5.0 or later keeps them, and each other tool kit kills them. |
 | `session` | `Optional[str]` | `None` | The session name: 1 to 64 letters, digits, `.`, `_` and `-`. A later tool kit with the same name takes back the sandboxes and snapshots of this one. `None` gives a new name. |
 | `all_sandboxes` | `bool` | `False` | `True` lets the model see and use all sandboxes and snapshots of the daemon. |
 
@@ -1697,6 +1720,7 @@ If a call is in progress during `close()`, the tool kit kills the sandboxes of t
 
 The loop below uses a client of the Chat Completions API. The names `client`, `model` and `messages` come from your program.
 
+<!-- example: none; why: it needs the client of a model API (client, model and messages) -->
 ```python
 from boxfork import Toolkit
 
@@ -1710,12 +1734,14 @@ with Toolkit(image="python:3.12") as kit:
         messages.append(result.as_openai_message())
 ```
 
-A direct call, without a model:
+A direct call, without a model. The image must have the programs that the calls run.
+The default image of a daemon with its defaults, `ubuntu:24.04`, has no `python3`, so this example gives the image:
 
+<!-- example: python; prints: Python 3 | 42 -->
 ```python
 from boxfork import Toolkit
 
-with Toolkit() as kit:
+with Toolkit(image="python:3.12-slim") as kit:
     result = kit.run_tool("sandbox_exec", {"command": "python3 --version"})
     print(result.text)
     print(result.is_error, result.code, kit.sandboxes)

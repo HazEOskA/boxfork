@@ -88,6 +88,7 @@ Without gVisor, a sandbox is a plain container. Run only code that you trust in 
 
 1. Create a sandbox. The command prints its ID:
 
+   {/* example: sh; keeps */}
    ```console
    $ boxfork create --image python:3.12
    sbx_uulezsidjhktd4lb
@@ -97,6 +98,7 @@ Without gVisor, a sandbox is a plain container. Run only code that you trust in 
 
 2. Run a command in the sandbox:
 
+   {/* example: sh; keeps */}
    ```console
    $ boxfork exec sbx_uulezsidjhktd4lb -- python3 -c 'print(6 * 7)'
    42
@@ -104,6 +106,7 @@ Without gVisor, a sandbox is a plain container. Run only code that you trust in 
 
 3. Copy a file into the sandbox:
 
+   {/* example: sh; first: echo a,b > data.csv; keeps */}
    ```sh
    boxfork cp ./data.csv sbx_uulezsidjhktd4lb:/work/data.csv
    ```
@@ -117,6 +120,7 @@ A sandbox has a timeout. When the timeout ends, the daemon kills the sandbox.
 
 A fork makes new sandboxes with the same files. This command makes three copies:
 
+{/* example: sh; keeps */}
 ```console
 $ boxfork fork --count 3 sbx_uulezsidjhktd4lb
 sbx_ww35nl5skarr6d2y
@@ -130,14 +134,18 @@ Each copy has `/work/data.csv`. A change in one copy does not go to the other co
 
 <Steps>
 
-1. Install the Python SDK from PyPI:
+1. Install the Python SDK from PyPI, in a virtual environment.
+   On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv` first: `sudo apt install python3-venv`.
 
    ```sh
+   python3 -m venv .venv
+   . .venv/bin/activate
    pip install boxfork
    ```
 
 2. Run this program:
 
+   {/* example: python; prints: hello */}
    ```python
    from boxfork import Sandbox
 

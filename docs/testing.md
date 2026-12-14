@@ -426,6 +426,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 | [scripts/proof/trusted.sh](../scripts/proof/trusted.sh) | The HTTP API, the CLI, the tool routes and `boxfork mcp`, with `docker` to look from the outside | The trusted level of one sandbox, with `--allow-trusted` and without it, and a restart of the daemon without it. See [What `trusted.sh` proves](#what-trustedsh-proves). |
 | [scripts/proof/upgrade.sh](../scripts/proof/upgrade.sh) | The HTTP API and the CLI, with `docker` to look from the outside | An upgrade from a daemon of 0.4.1 or earlier and a downgrade back, on one data directory and one Docker. See [What `upgrade.sh` proves](#what-upgradesh-proves). |
+| [scripts/proof/docs_examples.py](../scripts/proof/docs_examples.py) | The Python SDK, the TypeScript SDK on three runtimes, the CLI and `boxfork mcp` | Each example of the documentation that a marker names runs as printed, prints what the page says, and leaves nothing. See [The examples of the documentation](#the-examples-of-the-documentation). |
 | [scripts/proof/control-cuts.sh](../scripts/proof/control-cuts.sh) | A bridge of the Python SDK and a session of the CLI, through a control service | Five cuts, each with bytes on their way in each direction: a kill of the sandbox, a kill of the daemon or the API service, a break of the join connections alone, a kill of the control service and a stop of it. Each client must read a cut, and no session, no connection and no helper of a session may be left. The header of the script gives the command of each cut. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
@@ -688,6 +689,59 @@ It ran on arm64 in a nested container with Docker 29.10.2 and gVisor `release-20
 Before the check of `boxfork info` was in the script, the build of `main` before decision 43 failed 8 checks as the new build. They are the checks of the names, of the mark and of section 4.
 A GPU sandbox did not run in the script, because that machine has no GPU.
 
+### The examples of the documentation
+
+[scripts/proof/docs_examples.py](../scripts/proof/docs_examples.py) runs the examples of the pages against a real daemon, as a new person types them.
+A unit test cannot do this. The test server has `/work` and each program of the computer of the test, and a real image does not.
+
+A line before a fenced block marks the block as an example. The checker of the style ignores the line, and GitHub and the site do not show it.
+A page of the site (`.mdx`) writes the marker as `{/* example: ... */}`.
+
+```text
+<!-- example: python; prints: hello -->
+<!-- example: ts -->
+<!-- example: sh; first: sb=$(boxfork create --timeout 1h); keeps -->
+<!-- example: mcp sandbox_exec; prints: exit code: 0 | 42 -->
+<!-- example: none; why: it needs a GPU -->
+```
+
+The first word is the kind of the block. The fields after it give what the page promises:
+
+| Kind | How the script runs it |
+|---|---|
+| `python` | The block is a program. It runs with the Python SDK of the checkout. `in: <image>` runs a part of a program with a sandbox `sbx` of that image. |
+| `ts` | The block is a program. Node 20 runs it as a `.mjs` file. The newest Node and Bun run it as a `.ts` file. Names after `ts` limit the runtimes. |
+| `sh` | A block with `$ ` lines is a session. Each such line is a command, and the lines after it are what the page says that it prints. `...` in such a line stands for any text. An ID in the page stands for the ID that the run printed in its place. Another block runs with `bash -e`. `sandbox: <image>` gives the block a sandbox for each ID of a sandbox in it. |
+| `mcp <tool>` | The block holds the arguments of one call of the tool. The script starts `boxfork mcp` with no flags, as the plugin does. |
+| `none` | The block does not run. `why` gives the reason, and the report counts it. |
+
+Each run must end with the status 0 and contain each text of `prints`.
+The script lists the sandboxes, snapshots, pools and volumes before and after each run, and a run that leaves one fails.
+`keeps` permits that for the next blocks of the page, and the script removes them at the end of the page.
+`first` gives what the page did before the block, for example a file of the reader.
+
+This command runs the examples of all pages. Without the variable of a runtime, the script reports the runs of that runtime as not run:
+
+```sh
+BOXFORK_URL=http://127.0.0.1:7070 BOXFORK_API_KEY=abx_... \
+  PYTHON=/path/to/venv/bin/python NODES="/path/to/node20/bin/node /path/to/node26/bin/node" \
+  BUN=/path/to/bun TS_SDK=$PWD/sdk/typescript \
+  python3 -I scripts/proof/docs_examples.py
+```
+
+On 14 December 2026, the script ran on arm64 in a nested container: Docker 29.10.2, gVisor `release-20261207.4`, and the daemon that `install.sh` installs with its defaults.
+It used Python 3.12.3, Node 20.20.2, Node 26.15.0 and Bun 1.4.5.
+With the marks on the pages of `main` at `45083ad`, 28 of 78 runs failed, in 20 of 49 marked blocks.
+With the corrected pages, the 85 runs of 54 marked blocks passed, and 6 blocks of the kind `none` did not run.
+
+The script cannot prove these examples:
+
+- An example with a model in the loop. It needs the key of a model API.
+- An example on a GPU, because the machines of the runs have no GPU.
+- `boxfork run` with a coding agent, which needs the key of a model and the package registry. [scripts/proof/recipes.sh](../scripts/proof/recipes.sh) proves the recipes.
+- An example that starts 32 or 100 sandboxes at the same time.
+- A block that is not marked. The marks are on the quick starts, the SDK pages, the guide, the page of the CLI, the quickstart of the site and the skill.
+
 ### When you write a proof script
 
 - Start with a comment that says what the script proves, and give an example command.
@@ -754,6 +808,11 @@ It is not one of the required checks.
 Each recipe installs a real program from a real package registry, and a registry that is down must not block each pull request.
 The job also does not run for a release, because [release.yml](../.github/workflows/release.yml) calls this workflow and waits for each job in it.
 The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
+
+The job `the examples of the documentation` installs a release with the defaults of the installer, and makes sure that the isolation is gVisor.
+Then it installs the two SDKs as the pages install them, and runs [scripts/proof/docs_examples.py](../scripts/proof/docs_examples.py) with Python, Node 20, the newest Node and the newest Bun.
+It is not one of the required checks, for the reason that the recipes job gives. The examples pull images, and install packages from PyPI and npm.
+The job also does not run for a release. [The examples of the documentation](#the-examples-of-the-documentation) gives what it proves.
 
 The job `a provider of OpenEnv` installs the package `integrations/openenv`, runs `make test-openenv`, builds and checks the package with [scripts/openenv_package.sh](../scripts/openenv_package.sh), installs a release and runs [scripts/proof/openenv.sh](../scripts/proof/openenv.sh).
 The package check is here because a release publishes `boxfork-openenv` to PyPI, and nothing takes the place of a version that PyPI holds.

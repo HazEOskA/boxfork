@@ -37,31 +37,35 @@ One binary changes a Linux machine into a sandbox service.
 
 The host is a Linux machine or a Linux VM.
 The installer needs root, and it sets up gVisor.
-On macOS, a daemon runs too: the program for macOS of a release from 0.4.2, or a build from the source with `make build`.
+On macOS, a daemon runs too: the program for macOS of a release from 0.5.0, or a build from the source with `make build`.
 The sandboxes are then plain containers, and gVisor does not run.
 Run only code that you trust in those containers.
 
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh # the CLI and boxfork mcp on a Mac
-pip install boxfork                                                                             # the Python SDK
+python3 -m venv .venv && . .venv/bin/activate && pip install boxfork                            # the Python SDK
 ```
 
-Your laptop needs only a client. From release 0.4.2, the second command puts the CLI and `boxfork mcp` in `~/.local/bin` on a Mac, without `sudo`.
+Your laptop needs only a client. From release 0.5.0, the second command puts the CLI and `boxfork mcp` in `~/.local/bin` on a Mac, without `sudo`.
 It installs no daemon. With release 0.4.1 and the releases before it, build the client on a Mac from the source with Go.
 [Which machine needs what](docs/self-hosting.md#which-machine-needs-what) gives each part.
 
+<!-- example: python; prints: hello -->
 ```python
 from boxfork import Sandbox
 
 with Sandbox.create("python:3.12") as sbx:
     sbx.files.write("/work/hello.py", "print('hello')")
     print(sbx.run("python3 /work/hello.py").stdout)
-    copies = sbx.fork(2)          # two sandboxes with the same files
+    for copy in sbx.fork(2):      # two sandboxes with the same files
+        print(copy.run("python3 /work/hello.py").stdout)
+        copy.kill()
 ```
 
 On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
 
+<!-- example: none; why: it needs a host with a free NVIDIA GPU -->
 ```python
 with Sandbox.create("python:3.12", gpu=1) as sbx: print(sbx.run("python3 -c 'print(6 * 7)'").stdout)
 ```
@@ -198,7 +202,7 @@ The section [Self-hosting](#self-hosting-for-the-person-who-runs-the-machine) be
 
 ### Use it from a terminal
 
-On the Linux machine, the installer put `boxfork` on the `PATH`. On a Mac, install the client with this command, from release 0.4.2:
+On the Linux machine, the installer put `boxfork` on the `PATH`. On a Mac, install the client with this command, from release 0.5.0:
 
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
@@ -219,9 +223,12 @@ boxfork kill <id>
 ### Use it from Python
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install boxfork
 ```
 
+<!-- example: python; prints: hello -->
 ```python
 from boxfork import Sandbox
 
@@ -263,7 +270,7 @@ The plugin needs the client on the `PATH`, and `BOXFORK_URL` and `BOXFORK_API_KE
 The agent gets a sandbox of its own on its first call.
 It sees and uses only the sandboxes of its session, so two agents on one daemon do not touch the work of each other.
 When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
-With `--session <name>` and a daemon of 0.4.2 or later, the sandboxes stay, and the agent finds them again after a restart. `--max-gpus` limits the GPUs of one agent.
+With `--session <name>` and a daemon of 0.5.0 or later, the sandboxes stay, and the agent finds them again after a restart. `--max-gpus` limits the GPUs of one agent.
 
 A model that calls tools gets the same tools as plain JSON Schema:
 
@@ -348,7 +355,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
 | **Next** | One GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)). The trusted isolation level for your own code is built ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) |
-| **Next** | The plugin for Claude Code is built ([#151](https://github.com/mvplab-ai/boxfork/issues/151)). The OpenAPI file of the API is built ([#152](https://github.com/mvplab-ai/boxfork/issues/152)). The client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) comes with release 0.4.2. |
+| **In 0.5.0** | The plugin for Claude Code ([#151](https://github.com/mvplab-ai/boxfork/issues/151)), the OpenAPI file of the API ([#152](https://github.com/mvplab-ai/boxfork/issues/152)) and the client for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)) |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
 [ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.
@@ -424,12 +431,12 @@ boxfork kill $id
 ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
 export BOXFORK_URL=http://127.0.0.1:7070
 export BOXFORK_API_KEY=<the key from step 2>
-pip install boxfork
+python3 -m venv .venv && . .venv/bin/activate && pip install boxfork
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh
 ```
 
 [Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
-The CLI on your own computer is the same program, built for your computer. From release 0.4.2, `install-client.sh` puts it in `~/.local/bin` on a Mac, without `sudo`.
+The CLI on your own computer is the same program, built for your computer. From release 0.5.0, `install-client.sh` puts it in `~/.local/bin` on a Mac, without `sudo`.
 On Linux, the archive of a release has it. Elsewhere, `make build` puts it in `bin/boxfork`.
 
 ### Serve the API over HTTPS

@@ -4,8 +4,13 @@ This is the Python SDK for [boxfork](https://github.com/mvplab-ai/boxfork), whic
 The SDK uses only the standard library and needs Python 3.9 or later.
 
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
 pip install boxfork
 ```
+
+A system that manages its own Python, for example Ubuntu 24.04, refuses `pip install` outside a virtual environment.
+On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv`.
 
 From a clone of the repository, use `pip install ./sdk/python`.
 

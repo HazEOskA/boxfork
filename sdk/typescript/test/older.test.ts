@@ -46,7 +46,7 @@ test("a toolkit works on a daemon of 0.4.1 and keeps to its own", async () => {
     await a.close();
     await b.close();
     expect(warn).toHaveBeenCalledTimes(1);
-    for (const say of ["agent-1", "0.4.2 or later"]) expect(String(warn.mock.calls[0]![0])).toContain(say);
+    for (const say of ["agent-1", "0.5.0 or later"]) expect(String(warn.mock.calls[0]![0])).toContain(say);
     expect(await Sandbox.list(at)).toEqual([]);
     for (const s of await Snapshot.list(at)) await s.delete();
   } finally {

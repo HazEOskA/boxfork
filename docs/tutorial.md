@@ -199,9 +199,12 @@ The daemon removes the snapshot of a fork when it kills the last copy.
 
 Your own programs and agents use the SDK, not the CLI, so this part does the same steps from Python.
 
-1. Install the Python SDK from PyPI:
+1. Install the Python SDK from PyPI, in a virtual environment.
+   On Ubuntu and Debian, `python3 -m venv` needs the package `python3-venv` first: `sudo apt install python3-venv`.
 
    ```sh
+   python3 -m venv .venv
+   . .venv/bin/activate
    pip install boxfork
    ```
 

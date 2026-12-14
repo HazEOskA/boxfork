@@ -2424,7 +2424,7 @@ class TestToolkitOnADaemonOf041(unittest.TestCase):
             a.close()
         warnings_ = [r for r in logs.records if r.levelno == logging.WARNING]
         self.assertEqual(len(warnings_), 1, logs.output)
-        for say in ("agent-1", "0.4.2 or later"):
+        for say in ("agent-1", "0.5.0 or later"):
             self.assertIn(say, logs.output[0])
         self.assertEqual(Sandbox.list(url=self.url, api_key=self.key), [])
         for s in Snapshot.list(url=self.url, api_key=self.key):

@@ -36,7 +36,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon, on Kubernetes with decision 36, and through a control service with decision 37. |
 | 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. Decision 40 adds `boxfork run`. |
-| 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.4.2 |
+| 29 | The client for macOS is an archive in the release, with an installer that holds the checksums | Accepted on 13 December 2026, for release 0.5.0 |
 | 30 | The TypeScript SDK refuses a proxy for a local daemon and names the line that goes around it | Accepted on 13 December 2026 |
 | 31 | The TypeScript SDK sends a request that changes something on a connection of its own under Bun | Accepted on 13 December 2026 |
 | 32 | An MCP session keeps to its own sandboxes, with its name in their metadata | Accepted on 13 December 2026 |
@@ -581,7 +581,7 @@ A checksum from the address of the file does not prove this. A person who can ch
 - A tag `vMAJOR.MINOR.PATCH` on `main` starts [.github/workflows/release.yml](../.github/workflows/release.yml). [releasing.md](releasing.md) gives the steps.
 - The files go to a GitHub Release of the tag: the two archives and `install.sh`, each with a `.sha256` file. Also `cloud-startup.sh`, `SHA256SUMS` and the attestation bundle.
   `cloud-startup.sh` has no `.sha256` file, because a user often changes it before use. `SHA256SUMS` has its checksum.
-  From release 0.4.2, the release also has the client for macOS: see [decision 29](#29-the-client-for-macos-is-an-archive-in-the-release-with-an-installer-that-holds-the-checksums).
+  From release 0.5.0, the release also has the client for macOS: see [decision 29](#29-the-client-for-macos-is-an-archive-in-the-release-with-an-installer-that-holds-the-checksums).
 - The images go to GHCR as `ghcr.io/mvplab-ai/<name>:<version>`, for amd64 and arm64: `boxfork`, `boxfork-operator`, `boxfork-helper` and `boxfork-control`.
 - Each file and each image gets a provenance attestation from [actions/attest-build-provenance](https://github.com/actions/attest-build-provenance).
   The attestation is signed keyless with Sigstore: the certificate names the workflow, the commit and the tag. It goes to the public transparency log.

@@ -579,10 +579,14 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"7"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"8"`.
 Version 7 added the mode `session`, which the Kubernetes engine uses for a terminal session and a port bridge.
 On a pod with a helper of an earlier build, that engine gives the code `helper_too_old`.
 Version 7 also reads the mark of `hangup` from its input.
+
+Version 8 added the command `signal`, with which the process isolation mode stops and continues all processes of a sandbox in one step.
+Version 8 also changed the launcher of that mode. It starts its program in the directory of its spec.
+It finds a program name without a slash on the `PATH` of the spec.
 
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon does not compare the value at this time.

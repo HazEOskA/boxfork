@@ -31,7 +31,7 @@ Do these checks in this sequence, and stop at the first one that applies:
 3. If `boxfork info` says `could not be reached`, no daemon answers at that address. Tell the person. Do not install or start a daemon yourself.
 4. If it says `no API key`, the person must give the key in `BOXFORK_API_KEY`. Ask the person to set it. Do not read the key file yourself.
 5. If the command `boxfork` is missing, run `python3 -c "import boxfork"`. If that works, use the Python SDK.
-   If neither is there on a Mac, the person can install the CLI and `boxfork mcp` without `sudo`, from release 0.4.2.
+   If neither is there on a Mac, the person can install the CLI and `boxfork mcp` without `sudo`, from release 0.5.0.
    Give the person this command, and run it only after a yes: `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install-client.sh | sh`.
    It puts the program in `~/.local/bin/boxfork`, and it installs no daemon.
 6. If you have no shell and no boxfork tools, stop. Tell the person that boxfork needs a machine that they control. Give the link <https://boxfork.dev/self-hosting/>.
@@ -77,17 +77,30 @@ Do the work in these steps:
 3. Read the output and the files.
 4. Kill each sandbox that you created.
 
-With the MCP tools, the first call without a `sandbox_id` creates the sandbox of the session.
+With the MCP tools, the first call without a `sandbox_id` creates the sandbox of the session, from the default image.
 
+<!-- example: mcp sandbox_exec; prints: exit code: 0 | 42 -->
 ```json
-{"command": "python3 -c 'print(6 * 7)'"}
+{"command": "echo $((6 * 7))"}
 ```
 
 Send these arguments to `sandbox_exec`. The result starts with `exit code: 0` and has `42` in `stdout`.
-Call `sandbox_create` only for a specific image, a GPU, more memory or a second sandbox. Then give its `sandbox_id` in each call.
+
+On a daemon with its defaults, the default image is `ubuntu:24.04`.
+It has `sh`, `bash`, `perl`, `ps`, `tar`, `grep`, `sed` and the other core tools.
+It does not have `python3`, `pip`, `node`, `git`, `curl` or `make`, and it has no folder `/work`. A write of a file makes the folders of its path.
+
+Call `sandbox_create` for a specific image, a GPU, more memory or a second sandbox. Then give its `sandbox_id` in each call.
+For Python, create the sandbox with these arguments, and run `python3` in it:
+
+<!-- example: mcp sandbox_create; prints: sbx_ -->
+```json
+{"image": "python:3.12-slim"}
+```
 
 With the CLI:
 
+<!-- example: sh; first: printf 'open("/work/out.txt", "w").write("42")\n' > main.py -->
 ```sh
 id=$(boxfork create --image python:3.12 --timeout 30m)
 boxfork cp ./main.py $id:/work/main.py
@@ -98,6 +111,7 @@ boxfork kill $id
 
 With the Python SDK:
 
+<!-- example: python; prints: 42 -->
 ```python
 from boxfork import Sandbox
 

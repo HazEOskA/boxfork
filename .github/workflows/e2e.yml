@@ -206,6 +206,67 @@ jobs:
           fi
           echo "no container of boxfork is left"
 
+  # Each marked example of the docs, as a new person types it, against a
+  # daemon that the installer set up with its defaults. The examples pull
+  # images and install packages from PyPI and npm, so, as the recipes job,
+  # this job is not one of the required checks and does not run for a
+  # release. Node 20 is the lowest Node that the TypeScript SDK names.
+  docs-examples:
+    name: the examples of the documentation
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      URL: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - name: the lowest Node
+        run: echo "NODE_LOW=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: latest
+      - name: the newest Node
+        run: echo "NODE_NEW=$(command -v node)" >> "$GITHUB_ENV"
+
+      - name: build and install a release, with the defaults of the installer
+        run: |
+          make dist VERSION="ci-${GITHUB_SHA::12}"
+          sudo sh dist/install.sh --from dist/boxfork-linux-amd64.tar.gz --require-daemon
+          sudo boxfork info | grep -E '^isolation +gvisor$'
+      - name: hide the API key in the logs
+        run: echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+
+      - name: the SDKs, as the pages install them
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install ./sdk/python
+          cd sdk/typescript && npm install && npm run build
+
+      - name: "each marked example (scripts/proof/docs_examples.py)"
+        run: |
+          BOXFORK_URL="$URL" BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)" \
+            PYTHON="$RUNNER_TEMP/venv/bin/python" NODES="$NODE_LOW $NODE_NEW" BUN="$(command -v bun)" \
+            TS_SDK="$PWD/sdk/typescript" python3 -I scripts/proof/docs_examples.py
+
+      - name: nothing of boxfork is left
+        if: ${{ !cancelled() }}
+        run: |
+          left="$(sudo docker ps -aq --filter label=boxfork.managed=true)"
+          if [ -n "$left" ]; then
+            sudo docker ps -a --filter label=boxfork.managed=true
+            exit 1
+          fi
+          echo "no container of boxfork is left"
+
   # The provider of OpenEnv pulls an image of an environment and the openenv
   # package from PyPI. A registry that is down or slow must not block every
   # pull request, so this is a job of its own and not one of the required

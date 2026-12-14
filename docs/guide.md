@@ -208,13 +208,14 @@ Nobody ran a real coding agent with a real key in a sandbox yet.
 ```sh
 $ sb=$(boxfork create --timeout 1h)
 $ boxfork shell "$sb"
-root@f2c1a9b3d4e5:/# ls /etc | wc -l
-94
+root@f2c1a9b3d4e5:/# uname -s
+Linux
 root@f2c1a9b3d4e5:/# exit
 ```
 
 The sandbox starts its own shell: `bash` where the image has it, else `sh`.
-To start a different program, put it after two dashes: `boxfork shell "$sb" -- python3`.
+To start a different program, put it after two dashes: `boxfork shell "$sb" -- top`.
+The program must be in the image. The default image, `ubuntu:24.04`, has `top`, but it has no `python3`.
 
 A terminal is not a command. These are the differences from `boxfork exec`:
 
@@ -230,10 +231,14 @@ A terminal is not a command. These are the differences from `boxfork exec`:
 
 A session also works with a pipe or a file for its input:
 
+<!-- example: sh; first: sb=$(boxfork create --timeout 1h); keeps -->
 ```sh
-$ printf 'ls /etc | wc -l\n' | boxfork shell "$sb"
-94
-$ boxfork shell --no-tty "$sb" -- make 2> errors.txt
+$ printf 'uname -s\n' | boxfork shell "$sb"
+Linux
+$ boxfork shell --no-tty "$sb" -- sh -c 'echo out; echo err >&2' 2> errors.txt
+out
+$ cat errors.txt
+err
 ```
 
 `boxfork shell` asks for a terminal whenever its own standard input is one, and your keyboard is one.
@@ -540,8 +545,10 @@ A model cache lets each sandbox use model weights without a download of its own.
 To fill the model cache, create a sandbox that mounts the same volume at the same path without `:ro`.
 That sandbox can write to the volume.
 
+<!-- example: sh; keeps; time: 900 -->
 ```sh
-# once: download into the shared volume
+# once: make the volume, and download into it
+boxfork mkvolume models
 id=$(boxfork create --image python:3.12-slim --volume models:/models \
        --env HF_HUB_CACHE=/models/hub)
 boxfork exec $id -- pip install -q huggingface_hub
@@ -550,8 +557,13 @@ boxfork exec $id -- python3 -c \
 boxfork kill $id
 
 # every sandbox after that: the model is there, read-only
-id=$(boxfork create --image python:3.12-slim --env HF_HUB_CACHE=/models/hub)
+id=$(boxfork create --image python:3.12-slim --volume models:/models:ro \
+       --env HF_HUB_CACHE=/models/hub)
+boxfork exec $id -- ls /models/hub
 ```
+
+A daemon that runs with `serve --volume models:/models:ro` creates the volume at its start, and mounts it in each new sandbox.
+On such a daemon, leave out `boxfork mkvolume models`, and leave out the `--volume` flag of the second `boxfork create`.
 
 Set `HF_HUB_CACHE` to the shared path.
 Then the library of Hugging Face finds a model that is in the cache and does not download it.
@@ -639,7 +651,7 @@ claude mcp add boxfork -- boxfork mcp --session my-project
 ```
 
 A session with a name takes back the sandboxes and snapshots of an earlier session with that name. It does not kill its sandboxes at its end.
-This needs a daemon of 0.4.2 or later. With an older daemon, the session writes a warning and kills its sandboxes at its end, and the other rules still apply.
+This needs a daemon of 0.5.0 or later. With an older daemon, the session writes a warning and kills its sandboxes at its end, and the other rules still apply.
 They expire when they go unused for the idle time, 30 minutes by default. Give two agents that run at the same time different names.
 
 The rule of the session is not a wall. One API key opens all sandboxes of the daemon, and an agent that reads the key can use it.

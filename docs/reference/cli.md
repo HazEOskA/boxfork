@@ -533,6 +533,7 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
 - **The contents of each file are the work of the program in the sandbox.**
   Read a change before you run it, and read `.git/config` and `.git/hooks` before you run git in such a directory.
 
+<!-- example: none; why: it starts coding agents, which need the key of a model and the package registry -->
 ```sh
 $ boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
 
@@ -547,6 +548,10 @@ $ boxfork run --no-copy --image alpine:3.21 -- sh
 
 The first example keeps the sandbox and says where the work is.
 The second one brings the work to `./work` and removes the sandbox.
+
+The third example has no network, and the setup line of the recipe runs in that same sandbox.
+Thus a first run with `--no-network` cannot install the program, and it stops with the status of the setup.
+Run the recipe one time without `--no-network` first. That run keeps the setup in a snapshot, and a later run with `--no-network` starts from it.
 
 The exit status of `boxfork run`:
 
@@ -1046,9 +1051,11 @@ A directory out of a sandbox:
   A program in the sandbox gives a directory its shape, also the shape of the directory that you ask for.
 - It writes one line that says what came out, and one line for each kind of entry that did not.
 
+<!-- example: sh; sandbox: ubuntu:24.04; first: echo a,b > data.csv; printf 'echo ok\n' > run.sh; mkdir service; echo x > service/main.py; boxfork exec sbx_k3v7q2mzj5xw4n6a -- sh -c 'mkdir -p /work; echo {} > /work/result.json' -->
 ```sh
 $ boxfork cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
 $ boxfork cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
+$ mkdir -p out
 $ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work/result.json ./out/
 $ boxfork cp ./service sbx_k3v7q2mzj5xw4n6a:/work
 $ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work ./work-out
@@ -1056,6 +1063,7 @@ $ boxfork cp --with-git sbx_k3v7q2mzj5xw4n6a:/work ./work-with-git
 ```
 
 A copy of one file prints nothing when it is successful.
+A path that ends in `/` names a directory, and the file goes into it with its own name. Make the directory before the copy.
 A copy of a directory writes its lines on the standard error output.
 
 On a daemon with `--isolation process`, a sandbox writes only in its folder and in the volumes that it mounts read-write.
@@ -1417,7 +1425,7 @@ It accepts flags only. A word that is not a flag stops the command with exit sta
 | `--max-gpus <n>` | 0 | The maximum number of GPUs that the sandboxes of the session hold at one time. `0` means no limit. |
 | `--session <name>` | `BOXFORK_SESSION`, then a new name | The session name. A later session with the same name takes back the sandboxes and snapshots of this session. |
 | `--all-sandboxes` | off | Let the agent see and use all sandboxes of the daemon. Without it, the agent sees and uses only the sandboxes and snapshots of the session. |
-| `--keep` | off; on for a session with a name on a daemon of 0.4.2 or later | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
+| `--keep` | off; on for a session with a name on a daemon of 0.5.0 or later | Do not kill the sandboxes of the session when the session ends. `--keep=false` kills them also in a session with a name. |
 
 The command writes its log on the standard error output. The standard output has only the protocol.
 
@@ -1446,7 +1454,6 @@ The mode is for your own code; [configuration.md](configuration.md#the-process-m
 The CLI does not have a command for each route of the HTTP API. These operations are not in the CLI:
 
 - get one sandbox by its identifier
-- set a new timeout for a sandbox
 - list, describe, remove or rename files, and make a directory
 - give metadata to a sandbox, a snapshot or a fork
 - ask for a GPU by model or by memory

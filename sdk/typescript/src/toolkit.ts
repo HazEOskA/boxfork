@@ -30,7 +30,7 @@ export interface ToolDefinition {
 }
 
 /** The first release of the daemon whose tools keep the marks of a session. */
-const MARK_SINCE = "0.4.2";
+const MARK_SINCE = "0.5.0";
 
 /** The outcome of a tool call. */
 export class ToolResult {

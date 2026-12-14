@@ -101,13 +101,16 @@ The GPU number is one run on Google Cloud. The drain ran on a kind cluster.
 
 ## The same code on one machine or on many
 
+{/* example: python; prints: hello */}
 ```python
 from boxfork import Sandbox
 
 with Sandbox.create("python:3.12") as sbx:
     sbx.files.write("/work/hello.py", "print('hello')")
     print(sbx.run("python3 /work/hello.py").stdout)
-    copies = sbx.fork(2)          # two sandboxes with the same files
+    for copy in sbx.fork(2):      # two sandboxes with the same files
+        print(copy.run("python3 /work/hello.py").stdout)
+        copy.kill()
 ```
 
 On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
