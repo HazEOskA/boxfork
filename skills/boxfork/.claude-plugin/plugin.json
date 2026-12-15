@@ -1,6 +1,6 @@
 {
   "name": "boxfork",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Run code in isolated boxfork sandboxes on a machine that you control: the boxfork skill and the MCP server boxfork mcp.",
   "author": {
     "name": "mvplab.ai",

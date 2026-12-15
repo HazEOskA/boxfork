@@ -27,4 +27,4 @@ __all__ = [
     "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "GPUCheckFailed", "SandboxReset", "DaemonUnreachable",
     "CommandError", "BridgeCut", "CloseNotConfirmed", "StepFailed", "TooManyRestarts", "LeftBehind", "ResetFailed",
 ]
-__version__ = "0.4.1"
+__version__ = "0.5.0"
