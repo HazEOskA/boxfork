@@ -74,11 +74,14 @@ func makeRaw(f *os.File) (restore func(), err error) {
 	return func() { ioctl(f.Fd(), ioctlSetTermios, unsafe.Pointer(&was)) }, nil
 }
 
-// onResize calls back each time this program's terminal changes size, until
-// stop is called.
+// onResize calls back once after it starts to watch the terminal, then each
+// time the size changes, until stop is called.
 func onResize(back func()) (stop func()) {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGWINCH)
+	// The request for a session can take time. Read the size after the
+	// watcher starts, before the next change can run the callback again.
+	back()
 	done := make(chan struct{})
 	go func() {
 		for {

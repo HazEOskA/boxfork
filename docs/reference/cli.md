@@ -11,6 +11,7 @@ Source:
 - [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) has the client commands and `boxfork mcp`.
 - [cmd/boxfork/main.go](../../cmd/boxfork/main.go) has the command selection and `boxfork serve`.
 - [cmd/boxfork/run.go](../../cmd/boxfork/run.go) has `boxfork run`.
+- [cmd/boxfork/shell.go](../../cmd/boxfork/shell.go) and [cmd/boxfork/term_unix.go](../../cmd/boxfork/term_unix.go) join a session to your terminal and handle its signals.
 - [internal/client/client.go](../../internal/client/client.go) has the connection to the daemon.
 
 ## Commands
@@ -476,6 +477,7 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   The run does the setup, copies the project, starts the program, and writes its end to a pipe that nobody reads.
 - A signal during the session puts your terminal back and writes the lines of the end.
   A second signal ends the command at once, with a terminal and without one.
+  For a session through a pipe, this also holds before the daemon answers the request to open it.
   The clean-up after a signal is the one part that a second signal does not cut.
   It is what removes the sandbox, and it has 30 seconds of its own.
 - A run that fails after the setup keeps the snapshot.
@@ -800,6 +802,8 @@ If your own standard input is a terminal **and** the program in the sandbox gets
   Thus `nohup boxfork shell sbx` keeps the session when its terminal closes, which is what `nohup` asks for.
   Your terminal stays in raw mode then, because the session goes on.
 - It sends the size of your terminal at each change of it.
+  It starts to follow these changes before it puts your terminal in raw mode.
+  It reads the size again after the session opens, so a change while the request waits does not need a later notification.
   A size that `--cols` or `--rows` gave is kept: a change of your terminal does not send that value in its place.
 
 ```sh

@@ -141,6 +141,19 @@ The CLI tests run the test binary as the `boxfork` command.
 Thus a test gets the real exit status and the real two output streams.
 The daemon on the other side comes from [internal/apitest](../internal/apitest).
 
+The tests in [cmd/boxfork/pty_test.go](../cmd/boxfork/pty_test.go) use a real local pseudo-terminal and a CLI process.
+The program in the sandbox comes from the test engine.
+The signal tests in [cmd/boxfork/run_end_test.go](../cmd/boxfork/run_end_test.go) use the HTTP stub of [run_stub_test.go](../cmd/boxfork/run_stub_test.go).
+
+| Check | What it checks |
+|---|---|
+| `TestAResizeWhileTheSessionOpensReachesTheSandbox` | The HTTP answer waits while the local size changes. The session gets the new size without a later signal. Each size flag keeps its value. |
+| `TestASizeFromAFlagIsNotChangedByTheLocalTerminal` | A real `SIGWINCH` after raw mode sends the new size and keeps each size flag. |
+| `TestARepeatedResizeStillReachesTheSandbox` | A second `SIGWINCH` reaches the session even when the size is the same. |
+| `TestASecondSignalEndsARunWhoseSessionIsStillOpeningAtOnce` | A signal cancels a held session request. The sandbox stays, and a second signal ends the CLI while the final request waits. |
+
+These checks do not run a program in a real engine. [shell.sh](../scripts/proof/shell.sh) is the separate engine check.
+
 ### The Python SDK
 
 [cmd/boxfork-testserver](../cmd/boxfork-testserver) serves the real HTTP API on the test engine.

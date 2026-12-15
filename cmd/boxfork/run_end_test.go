@@ -761,6 +761,78 @@ func TestASecondSignalEndsARunWithNoTerminalAtOnce(t *testing.T) {
 	}
 }
 
+// The daemon can receive the request before the CLI has a session to join.
+// A signal at that point still keeps the sandbox, and a second signal must
+// end the command while it reports where the sandbox is.
+func TestASecondSignalEndsARunWhoseSessionIsStillOpeningAtOnce(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			defaultSignals(t, sig)
+			c, s := newStub(t, func(s *stub) {
+				s.holdOpen = true
+				s.holdEnd = make(chan struct{})
+			})
+			defer close(s.holdEnd)
+			said, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer said.Close()
+			cmd := exec.Command(os.Args[0], "run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+			cmd.Env = c.env
+			cmd.Stdin = strings.NewReader("")
+			cmd.Stdout, cmd.Stderr = said, said
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				cmd.Process.Kill()
+				cmd.Wait()
+			})
+			asked := func() bool {
+				for _, r := range s.all() {
+					if r.method == "POST" && strings.HasSuffix(r.path, "/shell") {
+						return true
+					}
+				}
+				return false
+			}
+			if !await(t, asked) {
+				t.Fatal("the request for the session did not come")
+			}
+			t.Log("the stub has the session request and holds the upgrade")
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			atTheEnd := func() bool {
+				for _, r := range s.all() {
+					if r.method == "GET" && oneSandbox(r.path) {
+						return true
+					}
+				}
+				return false
+			}
+			if !await(t, atTheEnd) {
+				t.Fatalf("the command did not reach its end after %v", sig)
+			}
+			if kills := s.kills(); len(kills) != 0 {
+				t.Fatalf("the first %v removed %v while the session was opening", sig, kills)
+			}
+			t.Log("the first signal reached the final GET; the stub holds that answer")
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			awaitEnd(t, cmd, "a second "+sig.String()+" after a signal while the session opens")
+			st := cmd.ProcessState
+			ws, ok := st.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != sig {
+				text, _ := os.ReadFile(said.Name())
+				t.Errorf("the second %v left the command with %v, want the end that the signal makes:\n%s", sig, st, text)
+			}
+		})
+	}
+}
+
 // An output that nobody reads does not end the run. The command ignores
 // SIGPIPE, so each write fails and the run goes on to its end: the setup,
 // the snapshot, the copy of the project and the program.

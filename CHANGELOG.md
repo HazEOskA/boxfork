@@ -17,6 +17,13 @@ These changes are planned for release 0.5.1.
   It exited with 1 before. A script that tests for 1 must test for the new value.
   The words `the command was ended by signal` stay on the standard error output.
 
+### Fixed
+
+- The CLI follows terminal size changes before it enters raw mode, and reads the size again after the session opens.
+  A change while the daemon answers no longer leaves the old size in the session. Size flags keep their values.
+- For a run through a pipe, a second signal ends the command even when the first signal canceled the request to open its session.
+  The command keeps the sandbox, as it does when a signal stops an open session.
+
 ## 0.5.0 - 16 December 2026
 
 Read these items before you upgrade:

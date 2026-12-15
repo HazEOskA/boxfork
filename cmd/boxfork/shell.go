@@ -136,6 +136,13 @@ type attach struct {
 // exitError for any other code. An error of a different kind is a session
 // that ended before the program did, or one that could not be opened.
 func session(ctx context.Context, c *client.Client, id string, opts client.ShellOptions, at attach) error {
+	if !at.raw {
+		// A signal can cancel the request before the daemon answers. The
+		// caller still reports where the sandbox is, and a second signal
+		// must end that wait as it ends one after the session opened.
+		stopSignals := onStop()
+		defer stopSignals()
+	}
 	sh, err := c.Shell(ctx, id, opts)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -165,20 +172,14 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 	// newline, Ctrl-D ends the input and Ctrl-C ends this program, which
 	// ends the session.
 	if at.raw {
-		restore, err := makeRaw(at.in)
-		if err != nil {
-			return err
-		}
-		// On every way out: the end of the program, a signal, a lost
-		// connection, or an error of this program's own.
-		defer restore()
-		stopSignals := onDeath(restore, at.report)
-		defer stopSignals()
 		// A size that a flag gave is the size of the session, and a change
 		// of this terminal does not take it away. With both given there is
 		// nothing left to follow.
 		if at.cols == 0 || at.rows == 0 {
+			first := true
 			stopResize := onResize(func() {
+				initial := first
+				first = false
 				cols, rows, err := termSize(at.in)
 				if err != nil {
 					return
@@ -189,14 +190,28 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 				if at.rows != 0 {
 					rows = uint16(at.rows)
 				}
+				if cols == 0 || rows == 0 {
+					return
+				}
+				// Only the first check omits an unchanged size. A later
+				// SIGWINCH can ask the program to draw its screen again.
+				if initial && int(cols) == opts.Cols && int(rows) == opts.Rows {
+					return
+				}
 				sh.Resize(cols, rows)
 			})
 			defer stopResize()
 		}
-	} else {
-		// No terminal to put back, and a second signal must end this
-		// program at once here as well.
-		stopSignals := onStop()
+		// Follow the size before raw mode says the session is ready. The
+		// first size check also sees a change while the request was open.
+		restore, err := makeRaw(at.in)
+		if err != nil {
+			return err
+		}
+		// On every way out: the end of the program, a signal, a lost
+		// connection, or an error of this program's own.
+		defer restore()
+		stopSignals := onDeath(restore, at.report)
 		defer stopSignals()
 	}
 

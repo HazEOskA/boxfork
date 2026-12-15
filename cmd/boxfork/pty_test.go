@@ -3,12 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -290,6 +294,112 @@ func TestASizeFromAFlagIsNotChangedByTheLocalTerminal(t *testing.T) {
 			t.Fatalf("%s: the session was resized although the size was given: %q", tc.what, shown)
 		}
 		reader.Close()
+	}
+}
+
+// The size in the request can be old by the time the daemon opens the
+// session. A change before the CLI follows SIGWINCH must still reach the
+// sandbox, without a later change to make it catch up.
+func TestAResizeWhileTheSessionOpensReachesTheSandbox(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		args []string
+		want string
+	}{
+		{"no flag", nil, "120x48"},
+		{"--cols only", []string{"--cols", "133"}, "133x48"},
+		{"--rows only", []string{"--rows", "51"}, "120x51"},
+		{"--cols and --rows", []string{"--cols", "133", "--rows", "51"}, "133x51"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := newCLI(t)
+			id := c.ok("create")
+			asked, release := make(chan struct{}), make(chan struct{})
+			letOpen := sync.OnceFunc(func() { close(release) })
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/shell") {
+					close(asked)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				c.d.Server.Handler().ServeHTTP(w, r)
+			}))
+			t.Cleanup(ts.Close)
+			t.Cleanup(letOpen)
+			c.env = append(c.env, "BOXFORK_URL="+ts.URL)
+
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			master, slave, cmd := startOnPTY(t, c, id, writer, tc.args...)
+			writer.Close()
+			select {
+			case <-asked:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the request for the session did not come")
+			}
+			// The request already holds the initial size. No resize watcher
+			// can be installed while the answer is held here. Set the new
+			// size without a later SIGWINCH, so the test cannot pass because
+			// a signal happened to arrive after the watcher started.
+			ws := struct{ rows, cols, xpixel, ypixel uint16 }{48, 120, 0, 0}
+			if err := ioctl(master.Fd(), syscall.TIOCSWINSZ, unsafe.Pointer(&ws)); err != nil {
+				t.Fatalf("setting the size while the session opens: %v", err)
+			}
+			t.Log("the session request is held; the local terminal is now 120x48")
+			letOpen()
+			awaitRaw(t, slave)
+			if _, err := io.WriteString(master, "size\rexit\r"); err != nil {
+				t.Fatal(err)
+			}
+			if err := awaitEnd(t, cmd, "the resized session ended"); err != nil {
+				t.Fatalf("the session ended with %v, want 0", err)
+			}
+			shown, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(shown), "\r"+tc.want+"\n") {
+				t.Fatalf("the terminal after the session opened: %q, want size %s", shown, tc.want)
+			}
+		})
+	}
+}
+
+// SIGWINCH can ask a program to draw its screen again without new columns
+// or rows. The first size check must not suppress a later notification.
+func TestARepeatedResizeStillReachesTheSandbox(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	master, slave, cmd := startOnPTY(t, c, id, writer)
+	writer.Close()
+	awaitRaw(t, slave)
+	shown := bufio.NewReader(reader)
+	for n := 1; n <= 2; n++ {
+		resizePTY(t, master, cmd, 120, 48)
+		if err := reader.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		line, err := shown.ReadString('\n')
+		if err != nil || line != "resized 120x48\n" {
+			t.Fatalf("resize %d: the program wrote %q (%v), want resized 120x48", n, line, err)
+		}
+	}
+	if _, err := io.WriteString(master, "exit\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, cmd, "the session after two resize notifications"); err != nil {
+		t.Fatalf("the session ended with %v, want 0", err)
 	}
 }
 
