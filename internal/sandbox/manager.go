@@ -698,25 +698,34 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		bridgeWait: bridgeOpen,
 	}
 	m.setup = m.setupOf()
-	if err := m.ensureDefaultVolumes(ctx); err != nil {
-		return nil, err
-	}
-
 	state, err := loadState(cfg.StatePath)
 	if err != nil {
 		return nil, err
 	}
-	// The mark is settled before the first container, by Mark, where the
-	// daemon starts; here it is again for a caller that did not. The save
-	// below keeps it.
-	copied, _, err := settleMark(&state, cfg.StatePath)
+	// Mark settles the identity where the daemon starts; a caller of New
+	// need not have called it. Keep a changed identity before making a
+	// default volume, so that a later failure does not lose its owner.
+	copied, changed, err := settleMark(&state, cfg.StatePath)
 	if err != nil {
 		return nil, err
+	}
+	if changed && cfg.StatePath != "" {
+		if state.Version == 0 {
+			state.Version = 1
+		}
+		// Save the complete state that was read, not the manager's maps:
+		// they have no records yet.
+		if err := writeState(cfg.StatePath, state); err != nil {
+			return nil, err
+		}
 	}
 	if copied != "" {
 		cfg.Log.Warn(CopiedWarning, "mark", state.Daemon, "mark_of_the_original", copied)
 	}
 	m.daemon, m.folder, m.copiedFrom = state.Daemon, state.Folder, state.CopiedFrom
+	if err := m.ensureDefaultVolumes(ctx); err != nil {
+		return nil, err
+	}
 	saved := state.Sandboxes
 	for id, at := range state.Discarded {
 		if at.IsZero() {
