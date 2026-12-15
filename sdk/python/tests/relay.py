@@ -102,7 +102,10 @@ class Relay:
         finally:
             self._sockets.discard(sock)
             self._clients.discard(writer)
-            writer.close()
+            # A repeated close drops the protocol of some TLS transports.
+            # Keep it for the final abort, even if a close already started.
+            if not writer.is_closing():
+                writer.close()
 
     @staticmethod
     async def _pipe(reader, writer):
@@ -113,7 +116,8 @@ class Relay:
                     break
                 writer.write(data)
                 await writer.drain()
-        writer.close()
+        if not writer.is_closing():
+            writer.close()
 
     def reset_clients(self):
         """Reset the connection of each client, as a network that breaks
