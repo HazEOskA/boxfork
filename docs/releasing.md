@@ -46,7 +46,7 @@ It also stops if the commit of the tag is not on `main`.
 ### The planned release
 
 The pages and the code name the release that first has a feature, for example "This needs a daemon of 0.5.0 or later".
-Before that release exists, the version is a plan. [CHANGELOG.md](../CHANGELOG.md) holds the plan in one line under `## Unreleased`: "These changes are planned for release 0.5.0."
+Before that release exists, the version is a plan. [CHANGELOG.md](../CHANGELOG.md) holds the plan in one line under `## Unreleased`, for example: "These changes are planned for release 0.5.1."
 
 - `make docs-check` runs [scripts/version_check.py](../scripts/version_check.py). The check fails when a page or the code names a release that is not a heading of the changelog and not the planned release.
 - The check reads each Markdown page, `site/public/llms.txt`, and the code and the tests that name a release in their text.
@@ -276,16 +276,18 @@ To take a deploy of the site back, revert the commit on `main`. The workflow the
 
 ## Not proven
 
-The workflow published each tag from `v0.1.0` (6 December 2026) to `v0.4.1` (11 December 2026).
+The workflow published each tag from `v0.1.0` (6 December 2026) to `v0.5.0` (16 December 2026).
 In the run for `v0.3.1` ([run 48483729665](https://github.com/mvplab-ai/boxfork/actions/runs/48483729665)), each job passed. The two jobs of `e2e` that do not run for a release were skipped.
 These jobs include the two uploads to PyPI, the job `OpenEnv package` with `scripts/openenv_package.sh`, and `install and verify the release as a user does`.
+
+In the run for `v0.5.0` ([run 49689611417](https://github.com/mvplab-ai/boxfork/actions/runs/49689611417)), each job passed, and three jobs of `e2e` that do not run for a release were skipped.
+That run was the first with the two jobs `client on macOS` and the two jobs `install and verify the client on macOS <chip> as a user does`.
+
 The workflow `deploy-site` deploys the site from `main`. These items are still not proven:
 
 - The job `install and verify the release as a user does` runs `gh attestation verify` on the archive for x86_64 and on the image `boxfork`.
   It does not run `sha256sum -c SHA256SUMS` of [Verify a release](install.md#verify-a-release), and it does not verify the archive for arm64 or the other three images.
 - The same job imports `boxfork-openenv` from PyPI. No job runs an environment with the package from PyPI: the job `a provider of OpenEnv` of `e2e.yml` uses the source tree.
-- The jobs `client on macOS` and `install and verify the client on macOS <chip> as a user does` are new for release 0.5.0. Until a run of the workflow passed them, they are not proven.
-  On 13 December 2026, `macos_client_check.sh` ran on a Mac with an Apple chip, against a folder of `make dist` from that Mac and not from Linux. The amd64 program ran under Rosetta there.
 - The program for macOS has no signature of Apple, and Apple did not notarize it. No job opens it with the quarantine mark of a browser download.
 - No job sends a tool call from the client for macOS to a daemon. The check of `boxfork mcp` sends `initialize` and `tools/list` only.
 - The archive for amd64 is proven on a Mac with an Intel chip only while GitHub has such a runner. GitHub announced the end of its Intel runners for macOS.
