@@ -348,7 +348,12 @@ Docker and gVisor need new namespaces, and such a container cannot make them.
 The kernel of the machine is open to each sandbox, and nothing stands in front of that kernel.
 The daemon writes a warning at its start, and `boxfork info` reports the isolation `process`.
 
-**Use release 0.4.1 or later for this mode.** Release 0.4.0 had two defects of the mode, and 0.4.1 corrects both ([#156](https://github.com/mvplab-ai/boxfork/issues/156)):
+**Use release 0.5.0 or later for this mode.**
+Releases 0.4.0 and 0.4.1 have a security defect, and 0.5.0 corrects it.
+A sandbox that was killed, removed or reset left a process that ran, with the network of that sandbox.
+This occurred for a program that started a new process at each step and let the old one end ([decision 47](decisions.md#47-a-sandbox-of-the-process-isolation-mode-ends-with-one-kill-as-its-own-user-and-a-removal-that-leaves-a-process-fails)).
+
+Release 0.4.0 had two more defects of the mode, and 0.4.1 corrects both ([#156](https://github.com/mvplab-ai/boxfork/issues/156)):
 
 - A sandbox with a GPU did not get the use of its GPU. See [The GPUs of a sandbox](#the-gpus-of-a-sandbox).
 - A sandbox got the user of an account of the image in one run, and then it owned the files of that account. See [The users of sandboxes](#the-users-of-sandboxes).
