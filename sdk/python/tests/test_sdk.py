@@ -3085,41 +3085,109 @@ class TestPorts(Base):
                     stream.close()
 
     def test_a_cut_that_a_send_takes_is_still_a_cut(self):
-        """The system gives the reset of a connection to the first call after
-        it, and the reads after that get an end of the stream.
+        """Diagnose reset ordering on CI without relaxing the original BridgeCut assertion.
 
-        Here the program sends a part larger than what the async client
-        reads before it stops reading, and then reads all it gets; the
-        client sends and reads nothing until its send failed. So the send
-        takes the reset of the kill. On Linux, without the state of the
-        connection, the sync client read the end after it as a whole
-        answer. Each round must raise BridgeCut.
+        Diagnostic worktree only: the production PR still uses the original
+        two rounds. Record only event types, relative times and transport state.
         """
         port = InTheSandbox(self, _a_big_part_then_reads_all).port
         for url in (None, self.over_https()):
-            for _ in range(2):
+            for trial in range(16 if self.client == "async" else 2):
+                started = time.monotonic_ns()
+                events = []
+
+                def record(event, **fields):
+                    events.append((round((time.monotonic_ns() - started) / 1e6, 3),
+                                   threading.current_thread().name, event, fields))
+
+                record("start", mode="https" if url else "http",
+                       trial=trial, client=self.client)
                 sbx = self.Sandbox.create(url=url)
                 stream = sbx.open_port(port)
+                raw = clients.unwrap(stream)
+                if self.client == "async":
+                    writer = raw._writer
+                    end = raw._end
+                    proto = writer.transport.get_protocol()
+                    record("stream_open", tls=end._tls,
+                           transport_closing=writer.transport.is_closing())
+                    previous_eof = proto.eof_received
+
+                    def traced_eof():
+                        record("eof_received_enter", reset=end._reset)
+                        try:
+                            return previous_eof()
+                        finally:
+                            record("eof_received_exit", reset=end._reset)
+
+                    proto.eof_received = traced_eof
+                    previous_lost = proto.connection_lost
+
+                    def traced_lost(exc):
+                        record("connection_lost", error=type(exc).__name__ if exc else None,
+                               reset=end._reset)
+                        return previous_lost(exc)
+
+                    proto.connection_lost = traced_lost
+                    previous_reset = end.reset
+
+                    def traced_reset():
+                        result = previous_reset()
+                        record("reset_check", result=result, tls=end._tls,
+                               sock_open=(end._sock is not None and end._sock.fileno() >= 0),
+                               transport_closing=writer.transport.is_closing())
+                        return result
+
+                    end.reset = traced_reset
                 failed = []
 
                 def send():
+                    record("send_start")
                     try:
                         while True:
                             stream.sendall(b"u" * 65536)
-                    except OSError as e:
-                        failed.append(e)
-                sender = threading.Thread(target=send, daemon=True)
-                sender.start()
-                time.sleep(0.3)
-                sbx.kill()
-                sender.join(30)
-                self.assertTrue(failed, "the send did not end with the kill")
-                if self.client == "sync":
-                    stream.raw.settimeout(30)
-                with self.assertRaises(BridgeCut):
-                    while stream.recv():
-                        pass
-                stream.close()
+                    except OSError as exc:
+                        record("send_failed", error=type(exc).__name__,
+                               errno=exc.errno)
+                        failed.append(exc)
+                    finally:
+                        record("send_finished")
+
+                try:
+                    sender = threading.Thread(target=send, daemon=True)
+                    sender.start()
+                    record("sender_started")
+                    time.sleep(0.3)
+                    record("kill_start")
+                    sbx.kill()
+                    record("kill_finished")
+                    sender.join(30)
+                    record("sender_joined", alive=sender.is_alive(), errors=len(failed))
+                    self.assertTrue(failed, "the send did not end with the kill")
+                    if self.client == "sync":
+                        stream.raw.settimeout(30)
+                    chunks = 0
+                    received = 0
+                    with self.assertRaises(BridgeCut):
+                        while True:
+                            try:
+                                piece = stream.recv()
+                            except Exception as exc:
+                                record("recv_exception", error=type(exc).__name__,
+                                       chunks=chunks, bytes=received)
+                                raise
+                            if not piece:
+                                record("recv_eof", chunks=chunks, bytes=received)
+                                break
+                            chunks += 1
+                            received += len(piece)
+                    record("bridge_cut_confirmed")
+                    stream.close()
+                finally:
+                    # Emit even on failure, before unittest moves to the next test.
+                    print("BOXFORK_BRIDGECUT_DIAG " + json.dumps(
+                        events, separators=(",", ":"), ensure_ascii=True),
+                        file=sys.stderr, flush=True)
 
     def test_a_forward_resets_its_client_for_a_cut_that_a_send_takes(self):
         """The forward's own send to the bridge takes the reset.
