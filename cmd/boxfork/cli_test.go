@@ -274,6 +274,26 @@ func TestCLIWalkthrough(t *testing.T) {
 	}
 }
 
+// A command that a signal ended leaves boxfork exec with 128 plus the
+// number of the signal, the exit code of the API, and not with 1.
+func TestExecEndsWith128PlusTheSignalThatEndedTheCommand(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	for _, tc := range []struct {
+		command string
+		status  int
+		signal  string
+	}{
+		{"kill -9 $$", 137, "SIGKILL"},
+		{"kill -TERM $$", 143, "SIGTERM"},
+	} {
+		o := c.run("exec", id, tc.command)
+		if o.status != tc.status || !strings.Contains(o.stderr, `ended by signal "`+tc.signal+`"`) {
+			t.Errorf("exec %q gave status %d and stderr %q, want status %d and the signal named", tc.command, o.status, o.stderr, tc.status)
+		}
+	}
+}
+
 func TestCLIMistakes(t *testing.T) {
 	c := newCLI(t)
 	for _, tc := range []struct {
