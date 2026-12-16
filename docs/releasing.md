@@ -190,6 +190,9 @@ A run by hand with `dry_run` off on a branch stops at once. Only a tag makes a r
 
 ## If the workflow fails
 
+- If the daemon of an install job gives no answer, the job prints the log of the daemon after the step that failed.
+  The jobs are `install on amd64`, `install on arm64` and `install and verify the release as a user does`.
+  On 16 December 2026, the daemon of `install on amd64` gave no answer in one minute in a dry run. A second run of the job passed, and the cause is not known.
 - If a job before the publication fails, nothing was published.
   Fix the cause on `main`. Then delete the tag and push it again on the new commit:
 

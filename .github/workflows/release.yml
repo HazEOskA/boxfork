@@ -312,6 +312,16 @@ jobs:
           echo "$out" | grep -qx "hello from $(uname -m)"
           echo "$out" | grep -q gvisor || { echo "the sandbox did not run under gVisor"; exit 1; }
           [ "$(boxfork ls --json | jq length)" = 0 ] || { echo "a sandbox is left"; boxfork ls; exit 1; }
+      # The installer does not print why a daemon gave no answer. The log of
+      # the daemon gives the file of its key and never the key.
+      - &daemon-log
+        name: the log of the daemon, after a step that failed
+        if: failure()
+        run: |
+          sudo systemctl status boxfork --no-pager || true
+          sudo journalctl -u boxfork --no-pager -n 300 || true
+          sudo docker ps -a || true
+          sudo docker images || true
 
   # The client for macOS, on a Mac of each chip type: the checksums, the
   # archive of the chip installed with install-client.sh of the release, and
@@ -644,6 +654,7 @@ jobs:
           curl -fsSL "https://github.com/$REPO/releases/download/$TAG/install.sh" | sudo sh
           echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
       - *run-sandbox
+      - *daemon-log
       # PyPI can need some seconds to list a new version.
       - name: the Python SDK from PyPI runs a sandbox
         working-directory: ${{ runner.temp }}

@@ -6,21 +6,21 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
-## Unreleased
+## 0.5.0 - 16 December 2026
 
-These changes are planned for release 0.5.0.
+Read these items before you upgrade:
+
+- The container of a sandbox no longer has the ID of the sandbox in its name. A script that finds a container by its name must use the label `boxfork.id`. See "Changed".
+- On Kubernetes, apply the custom resources of the chart before `helm upgrade`. See "Security".
+- A cluster behind `boxfork-control` gets a port bridge or a terminal session only after its daemon or API service has this release. See "Added".
+- Releases 0.4.0 and 0.4.1 have a defect in the process isolation mode: a removed sandbox can leave a process that runs. Upgrade a daemon of that mode. See "Security".
+
+### Added
 
 - A client can ask for an empty line in the stream of a command after each 15 seconds without output, with the new header `X-Boxfork-Beat`.
   A proxy or a load balancer that ends a connection with no traffic then keeps the stream, and the command continues. For example, nginx ends such a connection after 60 seconds.
   The SDKs and the CLI of this release ask on each stream. A stream without the header is as before, so a client of 0.4.1 or earlier gets no empty line.
   Behind a proxy with a limit of idle time, upgrade such a client.
-- The Python SDK, the Go client, the CLI and `boxfork mcp` give a new text when a connection ends after a request went out.
-  The text says that the connection was lost before the answer came. It also says that the client sets no time limit, and that the daemon or a proxy ended it.
-  Before, the text said that the daemon was not reachable.
-  A stream that ends early says the same in each client. An answer 502, 503 or 504 that is not an error of the daemon says that something on the way gave it.
-
-### Added
-
 - The field `mark` of `GET /v1/info`, and a line of `boxfork info`: the mark of the daemon, which is on each container that it makes. It is not a secret.
 
 - HTTPS for a domain with one option of the installer: `install.sh --tls-domain box.example.com` ([#63](https://github.com/mvplab-ai/boxfork/issues/63)).
@@ -138,6 +138,10 @@ These changes are planned for release 0.5.0.
 
 ### Changed
 
+- The Python SDK, the Go client, the CLI and `boxfork mcp` give a new text when a connection ends after a request went out.
+  The text says that the connection was lost before the answer came. It also says that the client sets no time limit, and that the daemon or a proxy ended it.
+  Before, the text said that the daemon was not reachable.
+  A stream that ends early says the same in each client. An answer 502, 503 or 504 that is not an error of the daemon says that something on the way gave it.
 - The container of a sandbox has a random name, for example `boxfork-k3z5x2m7q4wb9t1a`, and no longer `boxfork-<sandbox ID>` ([#173](https://github.com/mvplab-ai/boxfork/issues/173)).
   The name server of Docker gives the name of a container to the other containers of its network, and a trusted sandbox can ask it. The ID is now in the label `boxfork.id` only.
   **Change your scripts:** find the container of a sandbox with `docker ps -a --filter label=boxfork.id=<sandbox ID>`, not by its name.

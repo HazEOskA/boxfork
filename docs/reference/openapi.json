@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "boxfork HTTP API",
-    "version": "0.4.1",
+    "version": "0.5.0",
     "summary": "The HTTP API of the boxfork daemon, which gives sandboxes for AI agents.",
     "description": "This file comes from the code of internal/api: go test ./internal/api -run TestOpenAPIFile -update writes it, and the same test fails when the file and the code differ. Do not change it by hand. The API service of the Kubernetes operator runs the same code, so the file is true for it as well; where its engine cannot do an operation, for example a pause, the answer is 501 with the code unsupported. A control service (boxfork-control) serves these routes for many daemons, and adds GET /v1/clusters and codes of its own: https://boxfork.dev/reference/http-api/#through-a-control-service gives the differences. The terminal session and the port bridge are upgrades of the HTTP/1.1 connection. The file gives their requests and their answers before the upgrade, and not the stream after it.",
     "license": {
