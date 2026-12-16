@@ -361,6 +361,12 @@ func init() {
 				return exitError(124)
 			case exit.Signal != "":
 				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", shown(exit.Signal))
+				// The daemon gives 128 plus the number of the signal
+				// as the exit code, as the API and boxfork shell do.
+				// A daemon that gives no exit code leaves the old 1.
+				if exit.ExitCode != nil && *exit.ExitCode != 0 {
+					return exitError(*exit.ExitCode)
+				}
 				return exitError(1)
 			case exit.ExitCode != nil && *exit.ExitCode != 0:
 				return exitError(*exit.ExitCode)

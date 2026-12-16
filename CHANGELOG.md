@@ -10,6 +10,13 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
 These changes are planned for release 0.5.1.
 
+### Changed
+
+- `boxfork exec` now exits with 128 plus the number of the signal that ended the command.
+  That is the `exit_code` of the API, and the status of `boxfork shell`.
+  It exited with 1 before. A script that tests for 1 must test for the new value.
+  The words `the command was ended by signal` stay on the standard error output.
+
 ## 0.5.0 - 16 December 2026
 
 Read these items before you upgrade:

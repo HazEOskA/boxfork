@@ -700,7 +700,7 @@ The exit status of `boxfork exec`:
 | Exit code 0 | 0 | none |
 | A different exit code | That exit code | none |
 | The time limit killed the command | 124 | `boxfork: the command was killed when its timeout ran out` |
-| A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
+| A signal ended the command | 128 plus the number of the signal | `boxfork: the command was ended by signal` and the name of the signal |
 | You stopped `boxfork exec` with a signal | 1 | `boxfork: boxfork exec was asked to stop; the daemon ends the command in the sandbox, with what it started` |
 | The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
