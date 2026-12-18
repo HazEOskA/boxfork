@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -769,6 +770,164 @@ func TestDefaultVolumesAtStartup(t *testing.T) {
 	}
 	if got := e2.eng.VolumeNames(); len(got) != 0 {
 		t.Fatalf("volumes made by a start that failed: %v", got)
+	}
+}
+
+// New can be called without Mark first. A failure after a default volume
+// was made must not leave that volume with a mark the next start has lost.
+func TestADefaultVolumeKeepsItsOwnerAfterAStartFails(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	cfg := e.cfg
+	cfg.StatePath = filepath.Join(t.TempDir(), "state.json")
+	cfg.DefaultVolumes = []Mount{{Name: "models", Path: "/models"}}
+	wantErr := errors.New("cannot list containers")
+	e.eng.SetFail("List", wantErr)
+	if _, err := New(ctx, cfg); !errors.Is(err, wantErr) {
+		t.Fatalf("a start that fails after making its default volume: %v", err)
+	}
+	before, err := e.eng.Volume(ctx, "boxfork-vol-models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := before.Labels[LabelDaemon]
+	if owner == "" {
+		t.Fatalf("the default volume of a failed start has no owner: %v", before.Labels)
+	}
+	st, err := loadState(cfg.StatePath)
+	if err != nil || st.Daemon != owner {
+		t.Fatalf("the saved mark after a failed start: %q, %v; the volume belongs to %q", st.Daemon, err, owner)
+	}
+
+	e.eng.SetFail("List", nil)
+	m, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Mark() != owner {
+		t.Fatalf("the next start has mark %q, the volume belongs to %q", m.Mark(), owner)
+	}
+	after, err := e.eng.Volume(ctx, "boxfork-vol-models")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("the default volume after the next start: %+v, %v; before %+v", after, err, before)
+	}
+	// Taking it out of the defaults permits its owner to delete it. A mark
+	// that was only kept in memory at the failed start would refuse this.
+	cfg.DefaultVolumes = nil
+	m, err = New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteVolume(ctx, "models"); err != nil {
+		t.Fatalf("the owner deletes the volume after taking it out of its defaults: %v", err)
+	}
+}
+
+// Giving an old state file a mark before making a default volume must save
+// all of its records, also when the rest of the start fails.
+func TestSavingANewMarkKeepsAllRecordsWhenAStartFails(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Hour)})
+	snap, err := e.m.Snapshot(ctx, sb.ID, map[string]string{"purpose": "kept over an upgrade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, _, err := e.m.SetPool(ctx, PoolRequest{Snapshot: snap.ID, Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := loadState(e.cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Daemon, before.Folder = "", ""
+	before.Discarded = map[string]time.Time{"snap_discarded": e.clock.Now()}
+	if err := writeState(e.cfg.StatePath, before); err != nil {
+		t.Fatal(err)
+	}
+	containers := containerIDs(e)
+	cfg := e.cfg
+	cfg.DefaultVolumes = []Mount{{Name: "models", Path: "/models"}}
+	wantErr := errors.New("cannot list containers")
+	e.eng.SetFail("List", wantErr)
+	if _, err := New(ctx, cfg); !errors.Is(err, wantErr) {
+		t.Fatalf("the start of the old state file: %v", err)
+	}
+	after, err := loadState(cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Daemon == "" {
+		t.Fatal("the failed start did not keep its new mark")
+	}
+	if !reflect.DeepEqual(after.Sandboxes, before.Sandboxes) ||
+		!reflect.DeepEqual(after.Snapshots, before.Snapshots) ||
+		!reflect.DeepEqual(after.Pools, before.Pools) ||
+		!reflect.DeepEqual(after.Discarded, before.Discarded) {
+		t.Fatalf("saving the mark changed the records: after %+v, before %+v", after, before)
+	}
+	if got := containerIDs(e); !slices.Equal(got, containers) {
+		t.Fatalf("the failed start changed the containers: %v, before %v", got, containers)
+	}
+
+	e.eng.SetFail("List", nil)
+	m, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Get(sb.ID); err != nil {
+		t.Fatalf("the sandbox after the next start: %v", err)
+	}
+	if _, err := m.GetSnapshot(snap.ID); err != nil {
+		t.Fatalf("the snapshot after the next start: %v", err)
+	}
+	if _, err := m.GetPool(pool.ID); err != nil {
+		t.Fatalf("the pool after the next start: %v", err)
+	}
+	if out := say(t, m, sb.ID, "echo still-here"); out != "still-here" {
+		t.Fatalf("the sandbox after the next start said %q", out)
+	}
+}
+
+func TestNoDefaultVolumeIsMadeWhenItsMarkCannotBeSaved(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	cfg := e.cfg
+	// Reading a missing path with a trailing separator says it is absent.
+	// Making its data folder then makes that path a directory, so replacing
+	// it with a state file fails even when the tests run as root.
+	stateDir := filepath.Join(t.TempDir(), "state.json")
+	cfg.StatePath = stateDir + string(os.PathSeparator)
+	cfg.DefaultVolumes = []Mount{{Name: "models", Path: "/models"}}
+	if _, err := New(ctx, cfg); err == nil {
+		t.Fatal("a start that cannot save its mark succeeded")
+	}
+	if info, err := os.Stat(stateDir); err != nil || !info.IsDir() {
+		t.Fatalf("the directory that prevents saving the state file: %v, %v", info, err)
+	}
+	if got := e.eng.VolumeNames(); len(got) != 0 {
+		t.Fatalf("volumes made without a saved mark: %v", got)
+	}
+}
+
+func TestADefaultVolumeHasTheMarkOfAManagerWithoutAStateFile(t *testing.T) {
+	ctx := context.Background()
+	eng := enginetest.New("ubuntu:24.04")
+	m, err := New(ctx, Config{
+		Engine:         eng,
+		Helper:         func(string) ([]byte, error) { return []byte("helper"), nil },
+		DefaultVolumes: []Mount{{Name: "models", Path: "/models"}},
+	})
+	if err != nil {
+		t.Fatalf("a manager without a state file: %v", err)
+	}
+	v, err := eng.Volume(ctx, "boxfork-vol-models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Mark() == "" || v.Labels[LabelDaemon] != m.Mark() {
+		t.Fatalf("the default volume has mark %q, the manager without a state file has %q", v.Labels[LabelDaemon], m.Mark())
 	}
 }
 

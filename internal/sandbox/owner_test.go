@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,6 +69,147 @@ func TestADaemonDoesNotDeleteAVolumeOfAnotherDaemon(t *testing.T) {
 	}
 	if err := a.m.DeleteVolume(ctx, "models"); err != nil {
 		t.Fatalf("A deletes its own volume: %v", err)
+	}
+}
+
+// A default volume is made during New, before any client can ask for one.
+// No container mounts it here: the engine's in-use check must not hide a
+// missing mark of its daemon.
+func TestADaemonDoesNotDeleteADefaultVolumeOfAnotherDaemon(t *testing.T) {
+	ctx := context.Background()
+	a := setup(t, 0, func(cfg *Config) {
+		cfg.DefaultVolumes = []Mount{{Name: "startup", Path: "/models", ReadOnly: true}}
+	})
+	before, err := a.eng.Volume(ctx, "boxfork-vol-startup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Labels = maps.Clone(before.Labels)
+	if a.m.Mark() == "" || before.Labels[LabelDaemon] != a.m.Mark() {
+		t.Errorf("the default volume has labels %v, want the mark %q", before.Labels, a.m.Mark())
+	}
+	cfg := a.cfg
+	cfg.StatePath = filepath.Join(t.TempDir(), "state.json")
+	// B must have no default: otherwise that setting alone refuses the
+	// delete, without testing the owner of the volume.
+	cfg.DefaultVolumes = nil
+	b, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Mark() == "" || b.Mark() == a.m.Mark() {
+		t.Fatalf("the marks of A and B: %q and %q", a.m.Mark(), b.Mark())
+	}
+	if got := a.eng.Containers(); len(got) != 0 {
+		t.Fatalf("containers before the delete: %v", got)
+	}
+	err = b.DeleteVolume(ctx, "startup")
+	var foreign *ForeignError
+	if !errors.As(err, &foreign) || !strings.Contains(err.Error(), a.m.Mark()) {
+		t.Errorf("B deletes the default volume of A: %v", err)
+	}
+	after, err := a.eng.Volume(ctx, "boxfork-vol-startup")
+	if err != nil {
+		t.Fatalf("the default volume after the delete of B: %v", err)
+	}
+	if after.Name != before.Name || !after.CreatedAt.Equal(before.CreatedAt) || !maps.Equal(after.Labels, before.Labels) {
+		t.Fatalf("the default volume changed: before %+v, after %+v", before, after)
+	}
+}
+
+// A restart keeps an existing default volume and gives a new default the
+// same mark. Removing the default setting still lets its daemon delete it.
+func TestADefaultVolumeKeepsItsMarkAtRestart(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, func(cfg *Config) {
+		cfg.DefaultVolumes = []Mount{{Name: "first", Path: "/first"}}
+	})
+	before, err := e.eng.Volume(ctx, "boxfork-vol-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Labels = maps.Clone(before.Labels)
+	cfg := e.cfg
+	cfg.DefaultVolumes = append(slices.Clone(cfg.DefaultVolumes), Mount{Name: "second", Path: "/second"})
+	m, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Mark() == "" || m.Mark() != e.m.Mark() {
+		t.Fatalf("the mark after a restart: %q, before %q", m.Mark(), e.m.Mark())
+	}
+	after, err := e.eng.Volume(ctx, "boxfork-vol-first")
+	if err != nil || after.Name != before.Name || !after.CreatedAt.Equal(before.CreatedAt) || !maps.Equal(after.Labels, before.Labels) {
+		t.Fatalf("the existing default after a restart: %+v, %v; before %+v", after, err, before)
+	}
+	for _, name := range []string{"first", "second"} {
+		v, err := e.eng.Volume(ctx, volumePrefix+name)
+		if err != nil || v.Labels[LabelDaemon] != m.Mark() {
+			t.Errorf("default %s after a restart: %+v, %v; want the mark %q", name, v, err, m.Mark())
+		}
+	}
+	cfg.DefaultVolumes = nil
+	m, err = New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if err := m.DeleteVolume(ctx, name); err != nil {
+			t.Fatalf("the owner deletes %s after removing its default setting: %v", name, err)
+		}
+	}
+}
+
+// An existing default is not taken over. Volumes of an earlier build keep
+// their missing mark; a volume of another daemon keeps that daemon's mark.
+func TestDefaultVolumesKeepExistingOwners(t *testing.T) {
+	for _, tc := range []struct{ name, mark string }{{"legacy", ""}, {"foreign", "another-daemon"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			e := setup(t, 0, nil)
+			labels := map[string]string{LabelManaged: "true", LabelVolume: "models"}
+			if tc.mark != "" {
+				labels[LabelDaemon] = tc.mark
+			}
+			e.eng.AddVolume("boxfork-vol-models", maps.Clone(labels))
+			cfg := e.cfg
+			cfg.DefaultVolumes = []Mount{{Name: "models", Path: "/models", ReadOnly: true}}
+			m, err := New(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := volumes(t, m); len(got) != 1 || got[0].Name != "models" || got[0].DefaultPath != "/models" {
+				t.Fatalf("the existing default is listed as %+v", got)
+			}
+			sb := mustCreate(t, m, CreateRequest{})
+			if !slices.Equal(sb.Volumes, cfg.DefaultVolumes) {
+				t.Fatalf("the existing default is mounted as %+v, want %+v", sb.Volumes, cfg.DefaultVolumes)
+			}
+			if err := m.Kill(ctx, sb.ID); err != nil {
+				t.Fatal(err)
+			}
+			v, err := e.eng.Volume(ctx, "boxfork-vol-models")
+			if err != nil || !maps.Equal(v.Labels, labels) {
+				t.Fatalf("the existing default has labels %v, %v; want %v", v.Labels, err, labels)
+			}
+			cfg.StatePath = filepath.Join(t.TempDir(), "state.json")
+			cfg.DefaultVolumes = nil
+			b, err := New(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = b.DeleteVolume(ctx, "models")
+			if tc.mark == "" {
+				if err != nil || slices.Contains(e.eng.VolumeNames(), "boxfork-vol-models") {
+					t.Fatalf("B deletes the unmarked volume as before: %v", err)
+				}
+			} else {
+				var foreign *ForeignError
+				if !errors.As(err, &foreign) || !slices.Contains(e.eng.VolumeNames(), "boxfork-vol-models") {
+					t.Fatalf("B deletes a volume with another mark: %v", err)
+				}
+			}
+		})
 	}
 }
 

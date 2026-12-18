@@ -4,7 +4,8 @@
 # directory of the first does not start. Each daemon names the other once in
 # its log. Daemon B lists and mounts a volume that daemon A made, as the
 # documentation says: the two share the volumes. B does not delete it: the
-# answer is 409 foreign, with the mark of A, and the data of A stays. B
+# answer is 409 foreign, with the mark of A, and the data of A stays. The
+# same refusal protects a default volume that A makes at its start. B
 # deletes a volume of 0.4.1 or earlier, which has no mark, as before: that is
 # the documented limit. B does not list, start from or delete a snapshot of
 # A, and a restart of B removes no container of A. Then three things that
@@ -20,9 +21,10 @@
 # daemons on 127.0.0.1, on the ports PORT and PORT+1 (7171 and 7172), on the
 # Docker that DOCKER_HOST or the default socket gives, each with a data
 # directory in a new temporary directory. Run it as root on the machine of
-# the Docker: it needs docker, curl and python3. A daemon of the machine can
-# run beside it, as the script touches only what its own daemons make. It
-# removes all of that at the end. Exits 1 if a check failed.
+# the Docker: it needs docker, curl and python3. Use a separate, disposable
+# Docker engine with no data to keep. Older sections use fixed volume names
+# and can change a volume that was already there. A failed or interrupted
+# run can leave resources behind. Exits 1 if a check failed.
 set -u
 BOXFORK="${BOXFORK:-boxfork}"
 PORT="${PORT:-7171}"
@@ -125,6 +127,40 @@ same "the file of A is on its volume after the deletes of B" "$(sum a "$s" /mode
 bx a kill "$s" >/dev/null
 check "A deletes its own volume" bx a rmvolume models
 check "B deletes its own volume" bx b rmvolume of-b
+
+echo "== a default volume made at the start of daemon A"
+default_name="startup-$($PY -c 'import secrets; print(secrets.token_hex(8))')"
+default_engine="boxfork-vol-$default_name"
+if docker volume inspect "$default_engine" >/dev/null 2>&1; then
+	bad "the default volume fixture $default_engine already exists"
+	exit 1
+fi
+up a --volume "$default_name:/models:ro"
+same "A keeps its mark when it starts with a new default volume" "$(mark a)" "$MA"
+same "docker: the new default volume has the mark of A" "$(docker volume inspect -f '{{index .Labels "boxfork.daemon"}}' "$default_engine")" "$MA"
+default_meta="$(docker volume inspect -f '{{.Name}} {{.CreatedAt}} {{json .Labels}}' "$default_engine")"
+s="$(bx a create --timeout 10m --volume "$default_name:/models")"
+check "A writes its file to the default volume through a writable mount" bx a exec "$s" 'echo default-data-of-A > /models/f'
+default_sum="$(sum a "$s" /models/f)"
+check "the file of A has a SHA-256 checksum" [ "${#default_sum}" -eq 64 ]
+check "A removes the sandbox that wrote the file" bx a kill "$s"
+same "docker: no container holds the default volume before B tries to delete it" "$(docker ps -aq --filter "volume=$default_engine")" ""
+bx b rmvolume "$default_name" >"$T/default-delete.out" 2>&1
+check "boxfork rmvolume on B refuses the default volume of A" [ $? -ne 0 ]
+got="$(api b DELETE "/v1/volumes/$default_name")"
+same "DELETE of the default volume on B: 409 foreign" "$(echo "$got" | status) $(echo "$got" | body | j 'd["error"]["code"]')" "409 foreign"
+has "the refusal names the mark of A" "$(echo "$got" | body)" "$MA"
+same "docker: the default volume is unchanged after the deletes of B" "$(docker volume inspect -f '{{.Name}} {{.CreatedAt}} {{json .Labels}}' "$default_engine")" "$default_meta"
+if s="$(bx a create --timeout 10m)"; then
+	same "the default read-only mount still has the file of A" "$(sum a "$s" /models/f)" "$default_sum"
+	check "A removes the sandbox that read the file" bx a kill "$s"
+else
+	bad "A cannot mount its default volume after the deletes of B"
+fi
+up a
+same "A keeps its mark when the default setting is removed" "$(mark a)" "$MA"
+check "A deletes its volume after its default setting is removed" bx a rmvolume "$default_name"
+check "docker: the default volume is gone" sh -c '! docker volume inspect "$1"' sh "$default_engine"
 
 echo "== a volume of 0.4.1 or earlier, which has no mark"
 docker volume create --label boxfork.managed=true --label boxfork.volume=old boxfork-vol-old >/dev/null

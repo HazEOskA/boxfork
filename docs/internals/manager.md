@@ -236,14 +236,16 @@ The engine and the state file can disagree after a stop of the daemon. `New` mak
 `New` does these steps:
 
 1. It fills the defaults of `Config` and calculates the `setup` mark.
-2. It makes the default volumes that do not exist (`ensureDefaultVolumes`).
-3. It reads the state file with `loadState`.
+2. It reads the complete state file and settles the mark.
+   With a changed identity and a nonempty `StatePath`, it writes the loaded state with all records.
+   It then sets `Manager.daemon` from this mark.
+3. It makes each missing default volume with this mark (`ensureDefaultVolumes`).
 4. It copies the `discarded` IDs to `trash`. An entry with the zero time gets the current time.
 5. It keeps each snapshot record, unless the engine says that the image of the snapshot is not there.
 6. It keeps each pool record, unless its size is less than 1 or its snapshot is gone.
 7. It lists the containers that have the label `boxfork.managed=true`.
 8. It examines each sandbox record. The table below gives the rules.
-9. It removes each container that is left without a record.
+9. It removes leftover containers with its mark or named by a dropped record.
 10. It writes the state file.
 11. It calls `sweepSnapshots`, which deletes the temporary snapshots that no sandbox uses.
 
@@ -263,7 +265,8 @@ The name check keeps that container safe from the daemon.
 | A record with a GPU that a different sandbox holds | It drops the record (`Allocator.Restore` returns an error). |
 | A record with a GPU that the driver does not list now | It keeps the record and writes a warning. |
 | A record that says `paused`, but the container is not paused, or the opposite | It believes the engine and corrects the record. |
-| A container with the label and the name prefix, but with no record | It removes the container. |
+| A container with the label and the name prefix, no record and this daemon's mark | It removes the container. |
+| A container with no record and another daemon's mark, or no mark | It leaves the container and writes a warning. |
 | A container that it cannot remove | It puts the container in `orphans` with the owner `leftover-<container ID>`. It holds the GPUs from the label `boxfork.gpus`. |
 | A null entry or an entry with no ID in the state file | It ignores the entry. |
 | A damaged state file | It returns an error. The daemon does not start. |
@@ -632,6 +635,7 @@ The file is one JSON object of the type `stateFile`, with an indent of two space
 | Key | Content |
 |---|---|
 | `version` | The number 1. |
+| `daemon`, `folder`, `copied_from` | The daemon's mark, the identity of its data directory, and the previous mark of a copied directory. |
 | `sandboxes` | All records in `boxes`, sorted by ID. Each entry has the fields of `Sandbox` and the saved private fields. |
 | `snapshots` | All records in `snaps`, sorted by ID. |
 | `pools` | All records in `pools`, sorted by ID. |
@@ -662,6 +666,8 @@ If a step fails, `save` deletes the temporary file and returns the error.
 `os.CreateTemp` makes the file with the mode `0600`, and the test `TestStateFileHoldsNoEnvironment` makes sure of this mode.
 
 The caller of `save` must hold `m.mu`. `save` writes all records each time, also when one field changed.
+With a nonempty `StatePath`, `save` refuses until `New` loads the records into the manager maps.
+An earlier identity write uses the complete `stateFile` from `loadState`, through `writeState`. It does not set `loaded` early.
 
 ### How the callers handle a failed save
 
@@ -904,6 +910,7 @@ Run the Go tests with `make test-go`. The target runs `go vet` and `go test -rac
 | File | Topic |
 |---|---|
 | [internal/sandbox/manager_test.go](../../internal/sandbox/manager_test.go) | Create, kill, timeouts, pause, restart, reconcile, detection |
+| [internal/sandbox/owner_test.go](../../internal/sandbox/owner_test.go), [volume_test.go](../../internal/sandbox/volume_test.go) | Marks before default volumes, existing owners, failed starts and records from a backup |
 | [internal/sandbox/faults_test.go](../../internal/sandbox/faults_test.go) | Failures of the engine and of GPUs |
 | [internal/sandbox/gpucheck_test.go](../../internal/sandbox/gpucheck_test.go) | The GPU check in `boot` |
 | [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go) | `setDNS` |
@@ -944,5 +951,7 @@ The most important tests for this page:
 - The time of 139 ms for a create is from that test machine. Nobody measured it on a server that is not a nested virtual machine.
 - The unit tests do not cut the power during `save`. The atomic write depends on `Sync` and `rename` of the file system, and no test proves it.
 - `loadState` does not examine `version`. No test reads a state file from a different version of the format.
-- No test runs two daemons at the same time on one engine. A test starts a manager beside a container with the mark of another daemon. The code does not refuse the second daemon.
+- [two-daemons.sh](../../scripts/proof/two-daemons.sh), added in [PR #201](https://github.com/mvplab-ai/boxfork/pull/201), starts two daemons on one Docker.
+  It starts A before B, and then both run at the same time. It does not synchronize two starts on an empty engine.
+  The script is a separate manual check, not an automatic CI gate. [testing.md](../testing.md#what-two-daemonssh-proves) gives its scope and limits.
 - No test measures how long `Sweep` waits when `Reconcile` is slow.
