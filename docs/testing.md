@@ -164,6 +164,7 @@ The two Python clients have one set of tests:
   - the limit of connections, and the cancellation.
 - [sdk/python/tests/test_env.py](../sdk/python/tests/test_env.py) has the tests of the environments `Env`, `VecEnv`, `AsyncEnv` and `AsyncVecEnv`. They check an episode, a reset and each kind of failure. They check that the steps of a vector overlap, and that nothing stays after `close()`, an error or Ctrl-C.
 - [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
+- [sdk/python/tests/test_relay.py](../sdk/python/tests/test_relay.py) tests that relay with local TCP and TLS connections. It checks cleanup after closed or reset TLS connections. It also checks that cleanup aborts a TLS shutdown when the client does not finish it.
 
 The TypeScript SDK tests use the same test server.
 
