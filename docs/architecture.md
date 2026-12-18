@@ -984,9 +984,11 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
 3. `gpu.NewAllocator` reads the GPUs one time with `nvidia-smi`. With zero GPUs, the daemon has no GPU allocator.
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.
-5. `sandbox.New` starts. `ensureDefaultVolumes` makes each default volume that does not exist.
-6. `loadState` reads the state file. A file that is not correct JSON stops the start.
-   The file keeps the mark of the daemon and the identity of the data directory. `settleMark` makes a new mark for a file of 0.4.1 or earlier. It also makes one for a copy of a data directory.
+5. `sandbox.New` reads the complete state file with `loadState`. Incorrect JSON stops the start.
+   `settleMark` sets the mark and directory identity.
+   With a changed identity and a nonempty `StatePath`, `New` writes the loaded state, with all records.
+   It then assigns the identity to the manager.
+6. `ensureDefaultVolumes` makes each missing default volume with the settled mark. Existing volumes keep their files and labels.
 7. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
 8. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
 9. `New` keeps each pool record, unless its snapshot is gone.
@@ -1015,8 +1017,8 @@ When the daemon gets `SIGINT` or `SIGTERM`, `serve` stops the HTTP server with a
 The daemon does not stop the sandboxes, and the next start finds them again with the steps above.
 
 The daemon does not list the images of the engine at its start.
-If you delete the state file, the containers go at the next start, but the volumes and the snapshot images stay in the engine.
-The daemon then does not know those images.
+If you delete the state file, the next start gets a new mark and leaves the containers with the old mark.
+The volumes and snapshot images also stay in the engine. The daemon loses their sandbox and snapshot records.
 
 ## Concurrency model
 
@@ -1298,7 +1300,7 @@ Source: [internal/sandbox/bridge.go](../internal/sandbox/bridge.go), [internal/a
 - **Choice.** The daemon keeps all records in memory and writes them to one file, `state.json`, on each change. The engine is the second source: at the start, `New` compares the file with the containers.
 - **Reason.** The system is one daemon on one machine, and a file needs no install and no service. A rename makes each write atomic, and a person can read the file.
 - **Cost.** `save` writes the full file and calls `Sync` while its caller holds `Manager.mu`, so all requests that need the lock wait for the disk. The cost grows with the number of records.
-- **Cost.** Two daemons cannot share the file or the engine.
+- **Cost.** A second daemon cannot use the same data directory. With separate directories on one engine, the volumes, GPUs and network stay shared.
 - **Cost.** The file has no history. If the file is lost, the sandboxes and the knowledge of the snapshots are lost.
 
 Source: [internal/sandbox/state.go](../internal/sandbox/state.go).

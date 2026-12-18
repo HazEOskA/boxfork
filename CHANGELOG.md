@@ -19,6 +19,10 @@ These changes are planned for release 0.5.1.
 
 ### Fixed
 
+- A default volume made by `--volume` at a daemon's start now gets its nonempty `boxfork.daemon` mark.
+  Before, `New` made the volume before it read the mark. A second daemon then treated it as unmarked and permitted its deletion.
+  The start saves a changed mark with all loaded records before it makes a volume.
+  Existing volumes keep their labels and deletion rules. The volumes and network remain shared; see [default volumes](docs/internals/volumes.md#at-the-start-of-the-daemon).
 - The CLI follows terminal size changes before it enters raw mode, and reads the size again after the session opens.
   A change while the daemon answers no longer leaves the old size in the session. Size flags keep their values.
 - For a run through a pipe, a second signal ends the command even when the first signal canceled the request to open its session.

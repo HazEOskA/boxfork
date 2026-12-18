@@ -10,6 +10,7 @@ The engine side is in [internal/engine/docker.go](../../internal/engine/docker.g
 ## In short
 
 - A volume is an engine volume with the name `boxfork-vol-<name>` and the two labels `boxfork.managed=true` and `boxfork.volume=<name>`. The daemon examines all three each time.
+- A new volume also has its daemon's mark in `boxfork.daemon`. An existing volume keeps its labels.
 - The daemon keeps no record of a volume, so a lost state file loses no volume.
 - The daemon gives the engine only the name of a volume, never a path of the host.
 - The daemon deletes a volume only when a client asks, and never while a sandbox mounts it.
@@ -33,16 +34,19 @@ A volume has no size limit. The engine stores it on the disk of the host.
 
 ## What a volume is on the engine
 
-One boxfork volume is one engine volume with a fixed name and two labels.
+One boxfork volume is one engine volume with a fixed name and two labels that identify it.
+New volumes also carry their daemon's mark.
 
 | Property | Value | Constant |
 |---|---|---|
 | Engine name | `boxfork-vol-<name>` | `volumePrefix` |
 | Label | `boxfork.managed=true` | `LabelManaged` |
 | Label | `boxfork.volume=<name>` | `LabelVolume` |
+| Mark on a new volume | `boxfork.daemon=<mark>` | `LabelDaemon` |
 
 The prefix keeps the volumes of boxfork apart from the other volumes on the machine.
-The labels prove that boxfork made the volume. The daemon examines all three properties each time.
+The daemon checks the name, `boxfork.managed` and `boxfork.volume` on each lookup.
+`DeleteVolume` also checks the mark.
 
 Two functions do this check:
 
@@ -52,6 +56,9 @@ Two functions do this check:
   Then it does the check again for each volume: the label, a valid name in `boxfork.volume`, and the engine name `boxfork-vol-<name>`.
 
 `ownVolumes` does not trust the filter of the engine. `Docker.Volumes` also examines the label of each volume that the engine returns.
+
+The mark controls deletion only. Daemons on one engine still list and mount the volumes of each other.
+A volume with no mark, or an empty mark, keeps the deletion rule of an earlier build.
 
 ## Types
 
@@ -106,7 +113,7 @@ A path that only starts with the same letters as a forbidden path, for example `
 1. It examines the name. A wrong name is an `InvalidError`.
 2. It takes `volMu`. Only one creation or deletion runs at a time.
 3. If `MaxVolumes` is larger than zero, `createVolume` counts the volumes with `ownVolumes`. At the limit, it returns a `LimitError`.
-4. It calls `Engine.CreateVolume` with the engine name and the two labels.
+4. It calls `Engine.CreateVolume` with the engine name, the two identifying labels and the daemon's mark.
 5. If the engine reports `ErrExists`, it returns an `ExistsError`.
 6. It returns the `Volume` with the creation time of the engine and an empty list of sandboxes.
 
@@ -116,6 +123,7 @@ If the volume is not one of boxfork, the message tells the client to select a di
 `volMu` is necessary for two reasons. The limit is a count on the engine, and two creations at the same moment can both be below it.
 And the engine answers a second create of a name with the first volume, as if it made a new one.
 `Docker.CreateVolume` thus looks up the name first, and `volMu` keeps two creations apart.
+This lock belongs to one manager. It does not coordinate two daemons.
 
 ### List
 
@@ -138,14 +146,15 @@ It refuses while a sandbox mounts the volume. A sandbox that loses its volume ge
 1. A name that does not match `volumeName` returns `ErrVolumeNotFound`.
 2. It takes `volMu`.
 3. `engineVolume` makes sure that the volume exists and that boxfork made it.
-4. If the volume is a default mount of the host, it returns an `InUseError`.
-5. Under `m.mu`, it reads the users of the volume and `volPending` for the volume.
-6. If there is a user or a create in progress, it returns an `InUseError`.
-7. In the same hold of `m.mu`, it sets `volDeleting` for the name.
-8. It calls `Engine.RemoveVolume`.
-9. A deferred function clears `volDeleting`.
+4. A nonempty mark of another daemon returns a `ForeignError` (`409 foreign`).
+5. If the volume is a default mount of the host, it returns an `InUseError`.
+6. Under `m.mu`, it reads the users of the volume and `volPending` for the volume.
+7. If there is a user or a create in progress, it returns an `InUseError`.
+8. In the same hold of `m.mu`, it sets `volDeleting` for the name.
+9. It calls `Engine.RemoveVolume`.
+10. A deferred function clears `volDeleting`.
 
-The `InUseError` of step 6 has three messages:
+The `InUseError` of step 7 has three messages:
 
 | Case | Message |
 |---|---|
@@ -155,11 +164,11 @@ The `InUseError` of step 6 has three messages:
 
 The message names only sandboxes that the client can see and kill.
 
-Step 8 can fail in three ways:
+Step 9 can fail in three ways:
 
 | Engine answer | Result |
 |---|---|
-| `ErrNotFound` | `ErrVolumeNotFound`. The volume went away between step 3 and step 8. |
+| `ErrNotFound` | `ErrVolumeNotFound`. The volume went away between step 3 and step 9. |
 | `ErrInUse` | An `InUseError`: "still held by a container that is being removed". No sandbox has the volume, thus the holder is a container on its way out, or a container that a person started by hand. |
 | A different error | An error with the text "deleting volume". The volume stays usable. |
 
@@ -265,16 +274,25 @@ Each sandbox then finds the same directory `/models`, read-only. Model files are
 
 ### At the start of the daemon
 
-`ensureDefaultVolumes` runs at the start of `New`, before `New` reads the state file.
+`New` reads the complete state file and settles its mark before `ensureDefaultVolumes` ([manager.go](../../internal/sandbox/manager.go)).
+If the identity changed and `StatePath` is not empty, `New` writes the complete loaded state before it makes a default volume.
+The write uses `writeState` in [state.go](../../internal/sandbox/state.go), with all loaded records, not the empty manager maps.
+
+A failed write stops the start. A later failure does not lose the saved mark.
+Then `ensureDefaultVolumes` does these steps:
 
 1. `checkMounts` examines the default mounts as it examines the mounts of a sandbox.
 2. For each default, `engineVolume` looks for the volume.
-3. If the volume exists, the daemon keeps it and does not change its files.
-4. If the engine answers "not found", `createVolume` makes the volume.
+3. If the volume exists, the daemon keeps its files and labels.
+4. If the engine answers "not found", `createVolume` makes the volume with the daemon's mark.
 5. If the engine fails for a different reason, `New` returns the error.
+
+An existing default without a mark stays unmarked. A default with another daemon's mark keeps that mark.
+The start does not take ownership of either volume.
 
 The daemon does not start in these cases:
 
+- The state file cannot be read, or a changed identity cannot be saved.
 - A default mount has a wrong name or a wrong path.
 - The engine cannot tell if a default volume exists. A wrong guess of "not there" makes a new, empty volume.
 - The engine name of a default is in use by a volume that boxfork did not make.
@@ -377,6 +395,7 @@ One of the two always sees the other.
 | A sandbox names a volume that a different program made | `ErrVolumeNotFound` | 404 `volume_not_found` |
 | A delete of a volume that a sandbox mounts | `InUseError` | 409 `in_use` |
 | A delete of a default volume | `InUseError` | 409 `in_use` |
+| A delete of a volume with another daemon's nonempty mark | `ForeignError` | 409 `foreign` |
 | A delete of a volume that a leftover container holds | `InUseError` | 409 `in_use` |
 | The engine cannot list the volumes | An error "listing the volumes" or "counting the volumes" | 500 `internal` |
 | The helper cannot give a new volume to the user of the sandbox | The create succeeds. The daemon writes a warning. | 201 |
@@ -396,6 +415,7 @@ One of the two always sees the other.
 9. A copy of a fork mounts exactly the volumes of its original.
 10. No function calls the engine while it holds `m.mu`. `volMu` can be held during an engine call.
 11. Take `volMu` before `m.mu`, never in the opposite sequence.
+12. A new default volume gets the settled mark of its daemon. An existing default keeps its labels.
 
 ## How to change it
 
@@ -447,6 +467,7 @@ The test engine answers `guest own` itself. It does not change the owner of a re
 | File | Content |
 |---|---|
 | [internal/sandbox/volume_test.go](../../internal/sandbox/volume_test.go) | The main tests of volumes |
+| [internal/sandbox/owner_test.go](../../internal/sandbox/owner_test.go) | Marks of new defaults, existing owners and refused deletes by another daemon |
 | [internal/sandbox/review5_test.go](../../internal/sandbox/review5_test.go) | `giveVolumes`, the mounts of a copy, hidden sandboxes in a delete |
 | [internal/sandbox/faults_test.go](../../internal/sandbox/faults_test.go) | `TestAnImageThatKeepsFilesInAVolume` |
 | [internal/sandbox/pool_test.go](../../internal/sandbox/pool_test.go) | `TestWaitingSandboxesWithoutTheHostsSharedVolumesAreReplaced` |
@@ -458,7 +479,7 @@ The test engine answers `guest own` itself. It does not change the owner of a re
 
 The most important tests:
 
-| Test | What it proves |
+| Test | What it checks |
 |---|---|
 | `TestAVolumeOutlivesItsSandboxes` | The engine name and labels, the files stay after a kill, the mounts stay after a restart. |
 | `TestVolumeNamesAndMountPathsAreChecked` | Each rule of `volumeName` and `checkMounts`. |
@@ -469,6 +490,9 @@ The most important tests:
 | `TestCopiesAndSnapshotsWithVolumes` | The mounts of a copy and the `ExcludedPaths` of a snapshot. |
 | `TestAnImagesOwnVolumeCoveredByOneOfOurs` | `unsaved` and the exact path match. |
 | `TestDefaultVolumes`, `TestDefaultVolumesAtStartup` | `withDefaults` and `ensureDefaultVolumes`. |
+| `TestADaemonDoesNotDeleteADefaultVolumeOfAnotherDaemon` | A new default has A's mark. B has no default, and no container holds the volume when B tries to delete it. |
+| `TestADefaultVolumeKeepsItsMarkAtRestart`, `TestDefaultVolumesKeepExistingOwners` | A restart keeps the mark. Existing defaults keep their labels and deletion rules. |
+| `TestADefaultVolumeKeepsItsOwnerAfterAStartFails`, `TestSavingANewMarkKeepsAllRecordsWhenAStartFails`, `TestNoDefaultVolumeIsMadeWhenItsMarkCannotBeSaved` | A failure keeps the mark and loaded records. A failed state write creates no default volume. |
 | `TestMaxVolumes` | The limit, also with many creates at the same time. |
 | `TestAVolumeIsNotDeletedFromUnderASandboxThatIsStarting` | `volPending`. |
 | `TestAVolumeBeingDeletedIsNotMounted`, `TestNoSandboxTakesUpAVolumeWhileTheEngineDeletesIt` | `volDeleting`. |
@@ -480,6 +504,8 @@ The most important tests:
 
 ## Limits
 
+- Daemons on one engine still share the volumes and network. A client of either daemon can read or write a mounted volume.
+- An existing unmarked default keeps the legacy deletion rule, including one made by a build that omitted the mark.
 - A volume has no size limit. One sandbox can fill the disk of the host through a writable volume.
 - The daemon does not delete a volume by itself. A volume stays until a client deletes it.
 - The read-only model cache is a default, not a protection. A client with the API key can mount the same volume writable.
@@ -492,6 +518,8 @@ The most important tests:
 ## Not proven
 
 - The unit tests do not use a real engine volume. The test engine keeps volumes in memory.
+- [two-daemons.sh](../../scripts/proof/two-daemons.sh) includes a check of a new default on Docker. It is not a CI gate.
+  A change needs its own recorded run; the script and unit tests alone do not prove the behavior on Docker.
 - Section 7 of [journey.sh](../../scripts/proof/journey.sh) tests volumes through the CLI: a file outlives its sandbox, a read-only mount refuses a write, and `rmvolume` removes the volume. `reset.sh` checks that the volumes stay through a reset.
 - README.md says that the model cache example ran with `huggingface_hub` 2.6.0 on real containers. The repository has no script that repeats it.
 - No unit test changes the owner of a real directory. `own_test.go` tests the decision of the helper with a prepared system.
